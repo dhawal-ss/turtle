@@ -159,11 +159,9 @@ Each is evidenced and costs no upstream hook lines unless noted.
 
 | What | Where | Why it matters |
 | --- | --- | --- |
-| Turtle's radio ranking runs its whole CPU load on the main thread, on both platforms; `rankRadio`, `infinityMix` and `infinityNext` are the only bridge entry points without `withContext`, and the 1.5 s fail-open budget cannot interrupt CPU work anyway | `turtle/bridge/.../TurtleModule.kt` | Jank at every autoplay page and Infinity refill |
-| Shell reads no window-visibility signal, although upstream provides one and gates its own samplers on it; the seek ticker polls every 250 ms, taking the player lock and reading the native audio clock | `turtle/ui/.../ShellQueue.kt`, `turtle/ui/` generally | Desktop idle cost, which matters for an app meant to sit in the background |
-| Fixed timers that never stop: a 1 Hz listening sampler, a 1 Hz spoken-word loop, a 30 s drive-log heartbeat, 15 s save watchers, a 60 s block-list rebuild, a 2 h shelf rebuild | `turtle/bridge/`, `turtle/ui/` | Battery and idle CPU |
+| A cancellation point inside `rankExternal`'s scoring loop, so the 1.5 s fail-open budget actually bounds CPU work. Moving the ranking off the UI thread (done) does not make a cooperative timeout interruptible | `turtle/engines/taste/.../TasteEngine.kt`, `Queue.kt` | The budget HOOKS.md promises is still not enforced |
+| The timers still on bare clocks: a 1 Hz listening sampler and a 2 h shelf rebuild in the bridge, a 1 Hz spoken-word loop in Shell, 15 s save watchers. The listening sampler sits on the code the false-skip bug lived in, so it wants its own careful pass | `turtle/bridge/`, `turtle/ui/` | Battery and idle CPU |
 | `LibrarySync` re-indexes the whole song table on every finished play, off a query the play-time write also triggers | `turtle/bridge/.../LibrarySync.kt` | Cost grows with listening history, not library size |
-| Turtle's own search applies no content blocks: explicit songs, blocked artists and Not-interested songs all come back | `turtle/bridge/.../TurtleSearch.kt` | A setting the listener set does nothing |
 | Offline search offers songs that are not downloaded and cannot play | `turtle/bridge/.../LibrarySync.kt` | Upstream got this right; Shell's takeover regressed it |
 | Songs YouTube mistypes as `PODCAST_EPISODE` are treated as spoken word end to end | `turtle/bridge/.../TurtleSpoken.kt` | 24% of India's weekly top 100 by an earlier count |
 | Desktop Home falls back to upstream's placeholder and a bare "Home unavailable" | `desktopApp/.../HomeScreen.kt` | 2 upstream lines; exactly when the network fails |
