@@ -331,6 +331,8 @@ internal class AndroidQueueTransitions(
                 preCacheJob?.cancel()
                 preCacheJob =
                     scope.launch(Dispatchers.IO) {
+                        // Turtle: let the current track finish filling its buffer first (HOOKS.md #17).
+                        delay(NEXT_TRACK_PRECACHE_DELAY_MS.milliseconds)
                         audioCacheManager.prefetchPlayback(resource)
                     }
             }

@@ -368,10 +368,11 @@ class HttpRangeInputStream(
     private val retainsWholeTrack: Boolean
         get() = mediaSize in 1L..TURTLE_WHOLE_TRACK_MAX_BYTES
 
-    /** Uncached (start, size) ranges in [from, to), split at [chunkSize] and at cached chunk edges. */
+    /** Uncached (start, size) ranges in [from, to), split at [split] and at cached chunk edges. */
     private fun missingRanges(
         from: Long,
         to: Long,
+        split: Int = chunkSize,
     ): List<Pair<Long, Int>> {
         val cached = synchronized(chunkCache) { chunkCache.entries.map { it.key to it.key + it.value.size } }.sortedBy { it.first }
         val missing = mutableListOf<Pair<Long, Int>>()
@@ -382,16 +383,35 @@ class HttpRangeInputStream(
                 p = covering.second
                 continue
             }
-            val end = minOf(p + chunkSize, cached.firstOrNull { it.first > p }?.first ?: to, to)
+            val end = minOf(p + split, cached.firstOrNull { it.first > p }?.first ?: to, to)
             missing += p to (end - p).toInt()
             p = end
         }
         return missing
     }
 
-    /** Turtle: download the rest of the track, then the gaps before it, a few requests at a time. */
+    /**
+     * Turtle: download the rest of the track, then the gaps before it, a few requests at a time.
+     *
+     * Two things keep this off the player's path. The background ranges are split at the demand path's
+     * own adaptive limit rather than at [chunkSize], and the forward ranges start one such window
+     * *after* the position the player reads next, leaving that window to the player itself. That window
+     * is still fetched, last, where it costs nothing: by then the player has read and cached it, and
+     * [getOrDownloadChunk] serves a cached range without a request.
+     *
+     * Both matter because [getOrDownloadChunk] joins an in-flight range by its start offset alone and
+     * ignores the caller's own size. Anchored at the next read position with a [chunkSize] split, the
+     * player's small adaptive read joined a range of up to a megabyte — about a minute of audio —
+     * downloading alongside two sibling ranges, and waited for all of it. On a slow link (a phone on
+     * cellular in a moving car) that stalled playback for seconds a few seconds into every track, and
+     * again after every skip, while a home Wi-Fi link absorbed it unnoticed.
+     */
     private fun triggerWholeTrackPrefetch(resumeAt: Long) {
-        val ranges = missingRanges(resumeAt, mediaSize) + missingRanges(0L, minOf(resumeAt, mediaSize))
+        val split = synchronized(this) { demandChunkLimit }
+        val lead = minOf(split.toLong(), (mediaSize - resumeAt).coerceAtLeast(0L))
+        val forwardFrom = resumeAt + lead
+        val ranges = missingRanges(forwardFrom, mediaSize, split) + missingRanges(0L, minOf(resumeAt, mediaSize), split) +
+            missingRanges(resumeAt, forwardFrom, split)
         if (ranges.isEmpty()) return
         prefetchJob =
             prefetchScope.launch {
