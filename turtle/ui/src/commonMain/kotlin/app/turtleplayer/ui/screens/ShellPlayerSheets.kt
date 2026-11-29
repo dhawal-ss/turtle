@@ -115,6 +115,8 @@ import app.turtleplayer.ui.generated.resources.shell_np_never_song
 import app.turtleplayer.ui.generated.resources.shell_np_never_done
 import app.turtleplayer.ui.generated.resources.shell_np_queue_left
 import app.turtleplayer.ui.generated.resources.shell_np_never_artist
+import app.turtleplayer.ui.generated.resources.shell_np_add_to_queue
+import app.turtleplayer.ui.generated.resources.shell_np_play_next
 import app.turtleplayer.ui.generated.resources.shell_np_start_radio
 import app.turtleplayer.ui.generated.resources.shell_np_this_device
 import app.turtleplayer.ui.generated.resources.shell_next_in_queue
@@ -432,6 +434,10 @@ internal fun ShellMoreActions(
     if (albumId != null && openAlbum != null) {
         ActionRow(Glyphs.Album, stringResource(Res.string.shell_np_go_to_album)) { onDone(); openAlbum(albumId) }
     }
+    // Controlling what plays next is a Premium benefit on Spotify's mobile app and upstream has had it
+    // all along; Shell's menu was the only thing in the way.
+    ActionRow(Glyphs.Next, stringResource(Res.string.shell_np_play_next)) { onDone(); controller.playNext(listOf(song)) }
+    ActionRow(Glyphs.Queue, stringResource(Res.string.shell_np_add_to_queue)) { onDone(); controller.addToQueue(listOf(song)) }
     ActionRow(Glyphs.Radio, stringResource(Res.string.shell_np_start_radio)) { onDone(); ShellActions.startRadio(controller, song) }
     services.download?.let { download ->
         val done = services.isDownloaded(song.id)
