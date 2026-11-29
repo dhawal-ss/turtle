@@ -39,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -207,9 +208,22 @@ object TurtleBridge {
             TurtleLog.info("player observer attached")
             ours.launch { r.crashResume(currentSong, isPlaying) }
             // Drive log heartbeat: a gap between two beats means the system froze or killed the player.
+            // Only while something is playing, which is when a gap means anything; a bare timer wrote to
+            // disk every 30 s for the life of the process, playing or not. A single line on pause keeps a
+            // reader able to tell a pause from a freeze.
+            var beating = false
             while (isActive) {
+                if (!isPlaying.value) {
+                    if (beating) {
+                        beating = false
+                        DriveLog.line("heartbeat", "paused song=${currentSong.value?.let { "${it.id} ${it.title}" }}")
+                    }
+                    isPlaying.first { it }
+                    continue
+                }
+                beating = true
+                DriveLog.line("heartbeat", "playing=true song=${currentSong.value?.let { "${it.id} ${it.title}" }}")
                 delay(HEARTBEAT_MS)
-                DriveLog.line("heartbeat", "playing=${isPlaying.value} song=${currentSong.value?.let { "${it.id} ${it.title}" }}")
             }
         }
     }
@@ -218,13 +232,16 @@ object TurtleBridge {
         runtime
     }
 
-    /** The Infinity Mix's opening queue (empty when our runtime is not available). */
-    suspend fun infinityMix(): List<SongItem> = runtime?.infinityMix().orEmpty()
+    /** The Infinity Mix's opening queue (empty when our runtime is not available). Off the calling thread. */
+    suspend fun infinityMix(): List<SongItem> = withContext(Dispatchers.Default) { runtime?.infinityMix() }.orEmpty()
 
-    /** The Infinity Mix's next songs after the ones already [queued] (empty when unavailable). */
+    /**
+     * The Infinity Mix's next songs after the ones already [queued] (empty when unavailable). Off the
+     * calling thread: Shell asks for this from a MainScope, which is the UI thread on both platforms.
+     */
     suspend fun infinityNext(count: Int, queued: Set<String>): List<SongItem> =
         try {
-            runtime?.infinity?.next(count, queued).orEmpty()
+            withContext(Dispatchers.Default) { runtime?.infinity?.next(count, queued) }.orEmpty()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -590,7 +607,12 @@ object TurtleBridge {
         page: RadioQueuePage,
         seedId: String? = null,
         songsOnly: Boolean = false,
-    ): RadioQueuePage = runtime?.rankRadio(page, seedId, songsOnly) ?: page
+        // Off the calling thread, like every other entry point here. Upstream calls this from a
+        // Dispatchers.Main scope on both platforms (MusicService's serviceScope, desktop's PlayerState),
+        // so the whole radio ranking — scoring, sorting, spacing — ran on the thread drawing the UI,
+        // at every autoplay page. Its own 1.5 s fail-open budget could not help: withTimeoutOrNull is
+        // cooperative, and the scoring section has no suspension point to cancel at.
+    ): RadioQueuePage = withContext(Dispatchers.Default) { runtime?.rankRadio(page, seedId, songsOnly) } ?: page
 
     /**
      * YouTube Music's Explore page (moods and genres, new releases, charts, community playlists) for
