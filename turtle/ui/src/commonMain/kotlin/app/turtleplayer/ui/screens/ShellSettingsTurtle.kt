@@ -207,7 +207,9 @@ private val KEEP_NAVIGATION =
  * Lyrics: Shell draws its own lyrics, so only fetching settings and the text size and line spacing it
  * reads apply (plus the sources, AI and romanization pages).
  */
-private val KEEP_LYRICS_BEHAVIOR = setOf("preferWordSyncedLyrics")
+// The global offset is the one lyrics-behaviour setting Shell's own lyrics still obey (ShellLyrics
+// applies the stored value), so hiding it left a setting that worked with no way to reach it.
+private val KEEP_LYRICS_BEHAVIOR = setOf("preferWordSyncedLyrics", "globalLyricsOffset")
 private val KEEP_LYRICS_DISPLAY = setOf("lyricsTextSize", "lyricsLineSpacing")
 private val HIDE_LYRICS_GROUPS = setOf("alignment", "accessibility")
 
