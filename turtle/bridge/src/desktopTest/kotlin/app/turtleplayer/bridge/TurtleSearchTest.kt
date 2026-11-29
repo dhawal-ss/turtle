@@ -39,6 +39,46 @@ class TurtleSearchTest {
     private fun search(library: LocalLibrary = LocalLibrary()) = TurtleSearch(library, InMemoryPlayEventStore(), SongCache())
 
     @Test
+    fun whatTheListenerBlockedStaysOutOfEveryResultSection() = runBlocking {
+        // Search was the one Turtle surface that applied no content blocks, so a hidden song, a blocked
+        // artist or an explicit song came back on the first paint of every search.
+        val hidden = setOf("q1", "UCqueen", "v9")
+        val turtle = TurtleSearch(LocalLibrary(), InMemoryPlayEventStore(), SongCache(), blocked = { items -> items.filterNot { it.id in hidden } })
+        val result = assertNotNull(turtle.rerank("bohemian rhapsody", page))
+        val ids = result.summaries.flatMap { it.items }.map { it.id }
+        assertTrue(hidden.none { it in ids }, "a blocked item came back: $ids")
+        // What is left still ranks: the live version takes the top spot the official upload would have had.
+        assertEquals("q2", result.summaries.first().items.single().id)
+        // A section emptied by the block list is dropped rather than drawn bare.
+        assertTrue(result.summaries.none { it.title == "Videos" }, "an emptied section was kept")
+        assertTrue(result.summaries.none { it.title == "Artists" })
+    }
+
+    @Test
+    fun blocksAlsoCoverTheLocalStageAndFailOpen() = runBlocking {
+        val library = LocalLibrary()
+        val mine = song("lib1", "Under Pressure", "Queen")
+        library.upsert(mine.toTrackMeta(), setOf(LocalSource.LIBRARY))
+        val cache = SongCache().apply { replaceLibrary(listOf(mine)) }
+
+        // The local stage takes its songs from the library index and the cache, not from upstream's page,
+        // so filtering only the input would have missed them.
+        val blockedLocal = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { items -> items.filterNot { it.id == "lib1" } })
+        // An empty page, deliberately, and not null: null means "use upstream's page", which on the
+        // online path would put the blocked songs straight back on screen.
+        val empty = assertNotNull(blockedLocal.rerank("under pressure", SearchSummaryPage(emptyList())))
+        assertTrue(empty.summaries.flatMap { it.items }.isEmpty(), "a blocked library song came back: $empty")
+        val onlineAllBlocked = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { emptyList() })
+        val nothing = assertNotNull(onlineAllBlocked.rerank("bohemian rhapsody", page), "search fell back to the unfiltered page")
+        assertTrue(nothing.summaries.flatMap { it.items }.isEmpty(), "unfiltered results came back: $nothing")
+
+        // Block lists failing leaves the results as they are, as everywhere else Turtle applies them.
+        val broken = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { error("settings not ready") })
+        val open = assertNotNull(broken.rerank("under pressure", SearchSummaryPage(emptyList())))
+        assertEquals("lib1", open.summaries.first().items.single().id)
+    }
+
+    @Test
     fun officialSongBecomesTopResultAndOtherSectionsPassThrough() = runBlocking {
         val result = assertNotNull(search().rerank("bohemian rhapsody", page))
         val top = result.summaries.first()
