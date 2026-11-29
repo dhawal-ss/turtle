@@ -48,6 +48,7 @@ import app.turtleplayer.ui.screens.ShellBrowse
 import app.turtleplayer.ui.screens.ShellDesktop
 import app.turtleplayer.ui.screens.ShellDesktopPlayerBar
 import app.turtleplayer.ui.screens.ShellExploreSource
+import app.turtleplayer.ui.screens.ShellMoodsSource
 import app.turtleplayer.ui.screens.ShellInfinity
 import app.turtleplayer.ui.screens.ShellMixDetails
 import app.turtleplayer.ui.screens.ShellNavigation
@@ -267,6 +268,8 @@ fun resetShellState() {
     ShellSearchLocal.search = ShellSearchLocal.bridge
     // Explore's own load never reaches the network in tests: an idle source unless a test sets one.
     ShellExploreSource.source = FakeExploreSource()
+    // The same for the Moods & genres page, which Explore asks for every time it is drawn.
+    ShellMoodsSource.source = FakeMoodsSource()
     ShellThemes.active = ShellColors()
     TurtleUiSlots.desktopLibrary = null
     TurtleUiSlots.desktopExtras = null

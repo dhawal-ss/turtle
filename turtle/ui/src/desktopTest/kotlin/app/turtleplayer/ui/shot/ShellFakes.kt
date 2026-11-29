@@ -24,8 +24,11 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import app.turtleplayer.bridge.ExploreData
 import app.turtleplayer.bridge.ExploreState
+import app.turtleplayer.bridge.MoodsData
+import app.turtleplayer.bridge.MoodsState
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.screens.ExploreSource
+import app.turtleplayer.ui.screens.MoodsSource
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.AlbumTiny
 import com.metrolist.shared.model.ArtistItem
@@ -305,6 +308,30 @@ internal class FakeExploreSource(var answer: (() -> ExploreData?)? = null) : Exp
         val data = respond()
         mutable.value =
             if (data == null || data.isEmpty) mutable.value.copy(loading = false, failed = true) else ExploreState(data = data, loadedAtMs = 0L)
+    }
+}
+
+/**
+ * The Moods & genres page without the network (set `ShellMoodsSource.source` before rendering). As
+ * [FakeExploreSource], but for the categories page: with no [answer] it stays idle, as if the load
+ * never finished, which is what every test that does not care about the grid wants. Without it the
+ * real bridge loader would reach YouTube Music during a test.
+ */
+internal class FakeMoodsSource(var answer: (() -> MoodsData?)? = null) : MoodsSource {
+    val mutable = MutableStateFlow(MoodsState())
+    override val state: StateFlow<MoodsState> get() = mutable
+    val loads = mutableListOf<Boolean>()
+
+    override fun load(force: Boolean) {
+        loads += force
+        val respond = answer ?: return
+        val data = respond()
+        mutable.value =
+            if (data == null || data.isEmpty) {
+                mutable.value.copy(loading = false, failed = true)
+            } else {
+                MoodsState(data = data, loadedAtMs = 0L)
+            }
     }
 }
 

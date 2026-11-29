@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import app.turtleplayer.bridge.ExploreData
 import app.turtleplayer.bridge.ExploreState
+import app.turtleplayer.bridge.MoodsState
 import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
@@ -98,6 +99,36 @@ internal object ShellExploreSource {
 @Composable
 internal fun rememberExploreState(wanted: Boolean): ExploreState {
     val source = ShellExploreSource.source
+    val flow = remember(source) { source.state }
+    val state by flow.collectAsState()
+    LaunchedEffect(wanted, source) { if (wanted) source.load(false) }
+    return state
+}
+
+/** YouTube Music's whole Moods & genres page as Shell reaches it, in the same shape as [ExploreSource]. */
+internal interface MoodsSource {
+    val state: StateFlow<MoodsState>
+
+    fun load(force: Boolean)
+}
+
+/** Where the categories come from: the bridge in the app, a fake in headless UI tests. */
+internal object ShellMoodsSource {
+    val bridge: MoodsSource = object : MoodsSource {
+        override val state: StateFlow<MoodsState> get() = TurtleBridge.moods
+
+        override fun load(force: Boolean) = TurtleBridge.loadMoods(force)
+    }
+    var source: MoodsSource = bridge
+}
+
+/**
+ * The Moods & genres page, asked for while [wanted]. Separate from Explore's own load, so the grid
+ * fills even when Explore's page fails and a failure here costs Explore nothing.
+ */
+@Composable
+internal fun rememberMoodsState(wanted: Boolean): MoodsState {
+    val source = ShellMoodsSource.source
     val flow = remember(source) { source.state }
     val state by flow.collectAsState()
     LaunchedEffect(wanted, source) { if (wanted) source.load(false) }
