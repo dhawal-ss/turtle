@@ -48,7 +48,9 @@ class UpstreamBlocks(
     fun start(scope: CoroutineScope): Job =
         scope.launch {
             launch { BlockedContent.version.collect { rebuild() } }
-            // Settings can change without a version bump (a backup restore, for one).
+            // Settings can change without a version bump (a backup restore, for one). This is only that
+            // safety net, so it runs rarely: every minute it re-read the block list and queried the
+            // database for the whole life of the process, and a restore is not a once-a-minute event.
             launch {
                 while (isActive) {
                     delay(RECHECK_MS)
@@ -87,7 +89,7 @@ class UpstreamBlocks(
     }
 
     private companion object {
-        const val RECHECK_MS = 60_000L
+        const val RECHECK_MS = 15 * 60_000L
     }
 }
 
