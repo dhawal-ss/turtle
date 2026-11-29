@@ -60,6 +60,14 @@ object TurtleUiSlots {
     var libraryPage: (@Composable (LibraryPageSlot) -> Unit)? = null
     var podcastPage: (@Composable (PodcastPageSlot) -> Unit)? = null
 
+    /**
+     * Shell's listening page in place of upstream's statistics screen, on every platform and from
+     * every way in (the account menu on phones, the sidebar on desktop). Turtle's own event log
+     * records more than upstream's history table does, so two pages would show two sets of figures
+     * for the same listening; null keeps upstream's.
+     */
+    var statisticsPage: (@Composable (StatisticsPageSlot) -> Unit)? = null
+
     /** True hides upstream's "support the Metrolist developers" launch prompt. */
     var hideSupportPrompt: Boolean = false
 
@@ -246,4 +254,15 @@ class DialogSlot(
     val title: (@Composable () -> Unit)?,
     val text: (@Composable () -> Unit)?,
     val properties: androidx.compose.ui.window.DialogProperties,
+)
+
+/**
+ * What Shell's listening page needs from upstream's statistics screen: how to go back, where the
+ * page sits, and how much room the mini player takes at the bottom. Upstream's own figures are not
+ * passed on — Shell reads Turtle's event log instead.
+ */
+class StatisticsPageSlot(
+    val onNavigateBack: (() -> Unit)?,
+    val modifier: Modifier,
+    val bottomContentPadding: Dp,
 )

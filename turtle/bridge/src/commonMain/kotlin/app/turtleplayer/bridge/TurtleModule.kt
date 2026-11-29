@@ -5,6 +5,7 @@ import app.turtleplayer.core.Clock
 import app.turtleplayer.events.HistoryLens
 import app.turtleplayer.events.LensedPlayEventStore
 import app.turtleplayer.events.ListeningSessionTracker
+import app.turtleplayer.events.ListeningWindow
 import app.turtleplayer.events.PlayContext
 import app.turtleplayer.events.LocalTimeResolver
 import app.turtleplayer.events.PlayEventStore
@@ -132,6 +133,15 @@ val turtleModule: Module = module {
             upstream = YouTubeRadioSource(get(), get()), localDay = deviceDay,
             contextAt = { ms -> deviceTime.hourAndWeekday(ms).let { (hour, weekday) -> PlayContext(hour, weekday) } },
             blocks = get<UpstreamBlocks>(),
+        )
+    }
+    // Shell's listening page. Reads the stored history on demand; nothing runs until it is opened.
+    single {
+        TurtleListening(
+            store = { get<SqlitePlayEventStore>() },
+            resolve = { id -> get<SongCache>().get(id) },
+            dayOf = deviceDay,
+            time = deviceTime,
         )
     }
     single { TurtleSearch(get(), get(), get()) }
@@ -663,6 +673,36 @@ object TurtleBridge {
     }
 
     private val noMoods: StateFlow<MoodsState> = kotlinx.coroutines.flow.MutableStateFlow(MoodsState(failed = true))
+
+    /**
+     * What the listener played, for Shell's listening page (TurtleListening.kt). Reads the stored
+     * history when a window is asked for and keeps each window's summary briefly; nothing is computed
+     * or watched until the page opens.
+     */
+    val listening: StateFlow<ListeningState>
+        get() =
+            try {
+                listeningLoader()?.state ?: noListening
+            } catch (e: Exception) {
+                TurtleLog.error("listening unavailable", e)
+                noListening
+            }
+
+    /** Shows [window], computing its summary unless a fresh one is kept; [force] recomputes (Retry). */
+    fun loadListening(
+        window: ListeningWindow,
+        force: Boolean = false,
+    ) {
+        try {
+            listeningLoader()?.select(window, force)
+        } catch (e: Exception) {
+            TurtleLog.error("listening: could not start the ${window.name} summary", e)
+        }
+    }
+
+    private fun listeningLoader(): TurtleListening? = GlobalContext.getOrNull()?.getOrNull<TurtleListening>()
+
+    private val noListening: StateFlow<ListeningState> = kotlinx.coroutines.flow.MutableStateFlow(ListeningState(failed = true))
 
     // Spoken word (TurtleSpoken.kt): podcast shelves, the audiobook catalog and per-book resume.
     /** Podcasts and audiobooks for Shell; independent of the runtime, so it works before it starts. */

@@ -48,6 +48,7 @@ object TurtleUi {
         TurtleUiSlots.menuActionGroup = { app.turtleplayer.ui.screens.ShellMenuActionGroup(it) }
         TurtleUiSlots.menuSurface = { app.turtleplayer.ui.screens.ShellMenuSurface(it) }
         TurtleUiSlots.podcastPage = { app.turtleplayer.ui.screens.ShellPodcastPage(it) }
+        TurtleUiSlots.statisticsPage = { app.turtleplayer.ui.screens.ShellListeningPage(it) }
     }
 
     /** Shell's scheme for the whole app; reading [ShellThemes.active] recomposes the app when the theme changes. */

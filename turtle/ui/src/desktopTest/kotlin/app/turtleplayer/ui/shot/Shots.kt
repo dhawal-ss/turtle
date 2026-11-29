@@ -48,6 +48,7 @@ import app.turtleplayer.ui.screens.ShellBrowse
 import app.turtleplayer.ui.screens.ShellDesktop
 import app.turtleplayer.ui.screens.ShellDesktopPlayerBar
 import app.turtleplayer.ui.screens.ShellExploreSource
+import app.turtleplayer.ui.screens.ShellListeningSource
 import app.turtleplayer.ui.screens.ShellMoodsSource
 import app.turtleplayer.ui.screens.ShellInfinity
 import app.turtleplayer.ui.screens.ShellMixDetails
@@ -270,6 +271,8 @@ fun resetShellState() {
     ShellExploreSource.source = FakeExploreSource()
     // The same for the Moods & genres page, which Explore asks for every time it is drawn.
     ShellMoodsSource.source = FakeMoodsSource()
+    // And for the listening page, whose bridge source would read the device's own history.
+    ShellListeningSource.source = FakeListeningSource()
     ShellThemes.active = ShellColors()
     TurtleUiSlots.desktopLibrary = null
     TurtleUiSlots.desktopExtras = null

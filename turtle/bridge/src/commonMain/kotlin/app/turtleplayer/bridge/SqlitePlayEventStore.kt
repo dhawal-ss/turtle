@@ -114,6 +114,13 @@ class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore,
                 connection.execSQL("PRAGMA user_version = 7")
             }
         }
+        if (version < 8) {
+            // The listening page counts artists first heard since a date, which groups the whole log by
+            // artist: with this index that is one index scan instead of a lookup per row. Additive, so a
+            // database whose version was set back (a restored backup) only rebuilds the index.
+            connection.execSQL("CREATE INDEX IF NOT EXISTS idx_play_event_artist_heard ON play_event(artist_key, ms_played, started_at_ms)")
+            connection.execSQL("PRAGMA user_version = 8")
+        }
     }
 
     private fun hasColumn(
@@ -337,6 +344,62 @@ class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore,
     suspend fun lastPlayId(): Long? = db {
         connection.prepare("SELECT MAX(id) FROM play_event").use { if (it.step() && !it.isNull(0)) it.getLong(0) else null }
     }
+
+    /**
+     * One page of plays that started at or after [fromMs], oldest first, continuing after the play at
+     * ([afterStartedAtMs], [afterId]). The cursor is the whole sort key because imported history
+     * carries many plays with the same start time, which an offset or a plain `started_at_ms >` would
+     * skip or repeat. Pass [Long.MIN_VALUE] for both to start at the beginning.
+     *
+     * A summary of years of listening reads the log this way so neither the rows nor the lock are
+     * held for the whole scan: appending the play in progress waits for one page, not for all of them.
+     */
+    suspend fun playsAfter(
+        fromMs: Long,
+        afterStartedAtMs: Long,
+        afterId: Long,
+        limit: Int,
+    ): List<PlayEvent> =
+        db {
+            query(
+                "SELECT * FROM play_event WHERE started_at_ms >= ? AND (started_at_ms > ? OR (started_at_ms = ? AND id > ?)) " +
+                    "ORDER BY started_at_ms ASC, id ASC LIMIT ?",
+            ) {
+                it.bindLong(1, fromMs)
+                it.bindLong(2, afterStartedAtMs)
+                it.bindLong(3, afterStartedAtMs)
+                it.bindLong(4, afterId)
+                it.bindLong(5, limit.toLong())
+            }
+        }
+
+    /**
+     * How many artists were heard for the first time at or after [sinceMs]: an artist heard before
+     * then is not new, however much they were played since. Only plays of at least
+     * [PlayEvent.LISTEN_MS] count, so skipping past an unknown artist does not make them one the
+     * listener discovered. Grouped in SQL over `idx_play_event_artist_heard`, so it is an index scan
+     * rather than a read of the history the caller has no use for.
+     */
+    suspend fun artistsFirstHeardSince(sinceMs: Long): Int =
+        db {
+            connection
+                .prepare(
+                    "SELECT COUNT(*) FROM (SELECT artist_key FROM play_event WHERE ms_played >= ? " +
+                        "GROUP BY artist_key HAVING MIN(started_at_ms) >= ?)",
+                ).use {
+                    it.bindLong(1, PlayEvent.LISTEN_MS)
+                    it.bindLong(2, sinceMs)
+                    if (it.step()) it.getLong(0).toInt() else 0
+                }
+        }
+
+    /** When the oldest stored play started, imports included, or null with no history at all. */
+    suspend fun firstStoredPlayMs(): Long? =
+        db {
+            connection.prepare("SELECT MIN(started_at_ms) FROM play_event").use {
+                if (it.step() && !it.isNull(0)) it.getLong(0) else null
+            }
+        }
 
     /** Every play recorded on this device (no imports), oldest first. */
     suspend fun localPlays(): List<PlayEvent> = db {

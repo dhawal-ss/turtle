@@ -228,6 +228,7 @@ fun StatisticsScreen(
     bottomContentPadding: Dp = 0.dp,
     onArtistVisible: (suspend (StatisticsItem) -> Unit)? = null,
 ) {
+    com.metrolist.shared.turtle.TurtleUiSlots.statisticsPage?.let { return it(com.metrolist.shared.turtle.StatisticsPageSlot(onNavigateBack, modifier, bottomContentPadding)) }
     var detail by remember { mutableStateOf<StatisticsDetail?>(null) }
     val openDetail: (StatisticsDetail) -> Unit = onOpenDetail ?: { detail = it }
     val motion = rememberNavigationMotion()
