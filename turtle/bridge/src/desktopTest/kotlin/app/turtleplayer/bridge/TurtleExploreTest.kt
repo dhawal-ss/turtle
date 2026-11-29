@@ -306,4 +306,155 @@ class TurtleExploreTest {
         val broken = loader(backgroundScope, filter = { error("settings not ready") })
         assertEquals(2, broken.refresh().data?.newReleases?.size, "block lists failing hid Explore")
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Moods & genres: the whole categories page (TurtleMoods.kt), loaded apart from Explore.
+    //
+    // The fixture is the shape upstream's parser produces for a page of grids: one HomeSection per
+    // grid, its title the grid's heading, its items the category tiles. It is reduced by hand from
+    // that parser's contract, not captured from a live response, so it pins the mapping and not
+    // YouTube's wording.
+    // ---------------------------------------------------------------------------------------------
+
+    private val moodsPage = listOf(
+        HomeSection(
+            title = "Moods & moments",
+            items = listOf(genre("Chill", "p-chill"), genre("Commute", "p-commute"), genre("Energy boosters", "p-energy")),
+        ),
+        HomeSection(
+            title = "Genres",
+            items = listOf(
+                genre("Hip-hop", "p-hiphop"),
+                genre("Indian", "p-indian"),
+                // The same tile can appear in two grids; the page shows it once.
+                genre("Chill", "p-chill"),
+            ),
+        ),
+    )
+
+    private val moodsCalls = mutableListOf<String>()
+    private var moodsContext = "en|US|false"
+
+    private fun moodsLoader(
+        scope: CoroutineScope,
+        page: List<HomeSection> = moodsPage,
+        gate: CompletableDeferred<Unit>? = null,
+        failWith: () -> Exception? = { null },
+        filter: (List<HomeSection>) -> List<HomeSection> = { it },
+        context: () -> String = { moodsContext },
+    ) = TurtleMoods(
+        fetch = {
+            moodsCalls += MoodsMapping.MOODS
+            gate?.await()
+            failWith()?.let { throw it }
+            page
+        },
+        filter = filter,
+        context = context,
+        clock = clock,
+        scope = scope,
+    )
+
+    @Test
+    fun changingTheContentRegionOrSigningInDropsTheKeptCategories() = runTest {
+        val l = moodsLoader(backgroundScope)
+        l.refresh()
+        l.refresh()
+        assertEquals(1, moodsCalls.size, "a fresh page was fetched again")
+        // YouTube names its own groups in the content language and offers a different set per country,
+        // so a kept page belongs to the region it was fetched for, however recently that was.
+        moodsContext = "hi|IN|false"
+        l.refresh()
+        assertEquals(2, moodsCalls.size, "the kept page survived a content-region change")
+        moodsContext = "hi|IN|true"
+        l.refresh()
+        assertEquals(3, moodsCalls.size, "the kept page survived signing in")
+    }
+
+    @Test
+    fun anUnreadableContentRegionOnlyCostsFreshness() = runTest {
+        val l = moodsLoader(backgroundScope, context = { error("settings not ready") })
+        assertEquals(5, l.refresh().data?.all?.size, "a failing region read hid every category")
+    }
+
+    @Test
+    fun theCategoriesPageKeepsYouTubesGroupsAndDropsRepeats() {
+        val data = MoodsMapping.from(moodsPage)
+        assertEquals(listOf("Moods & moments", "Genres"), data.groups.map { it.title })
+        assertEquals(listOf("Chill", "Commute", "Energy boosters"), data.groups[0].items.map { it.title })
+        // "Chill" belongs to the grid that sent it first and is not repeated in the second.
+        assertEquals(listOf("Hip-hop", "Indian"), data.groups[1].items.map { it.title })
+        assertEquals(5, data.all.size)
+        assertFalse(data.isEmpty)
+    }
+
+    @Test
+    fun aPageOfOneUngroupedGridStillShowsEveryCategory() {
+        // The grouped shape is what upstream's parser can produce, not something observed: a page that
+        // sends one grid with no heading must still render, with no invented name for it.
+        val ungrouped = listOf(HomeSection(title = "", items = listOf(genre("Chill", "p-chill"), genre("Focus", "p-focus"))))
+        val data = MoodsMapping.from(ungrouped)
+        assertEquals(1, data.groups.size)
+        assertNull(data.groups.single().title)
+        assertEquals(2, data.groups.single().items.size)
+    }
+
+    @Test
+    fun sectionsWithoutCategoriesAreNotGroups() {
+        val songs = HomeSection(title = "Trending", browseId = "VLPLtrend", items = listOf(song("t1")))
+        assertTrue(MoodsMapping.from(listOf(songs)).isEmpty)
+        assertEquals(listOf("Genres"), MoodsMapping.from(listOf(songs, moodsPage[1])).groups.map { it.title })
+    }
+
+    @Test
+    fun theCategoriesPageIsFetchedOnceAndKeptForADay() = runTest {
+        val l = moodsLoader(backgroundScope)
+        assertEquals(5, l.refresh().data?.all?.size)
+        l.refresh()
+        assertEquals(1, moodsCalls.size, "a fresh page was fetched again: $moodsCalls")
+        now += TurtleMoods.MAX_AGE_MS + 1
+        l.refresh()
+        assertEquals(2, moodsCalls.size, "an old page was not reloaded")
+        l.refresh(force = true)
+        assertEquals(3, moodsCalls.size, "Retry did not reload")
+    }
+
+    @Test
+    fun theCategoriesPageFailingLeavesExploresOwnLoadAlone() = runTest {
+        // The reason it has its own loader: Explore's page and request counts are untouched by it.
+        val moods = moodsLoader(backgroundScope, failWith = { IOException("offline") })
+        assertTrue(moods.refresh().failed)
+        val explore = loader(backgroundScope)
+        val state = explore.refresh()
+        assertFalse(state.failed)
+        assertEquals(4, state.data?.genres?.size)
+        assertEquals(listOf(ExploreMapping.EXPLORE, ExploreMapping.CHARTS), calls)
+    }
+
+    @Test
+    fun categoryLoadsAskedForTogetherJoinOneRequest() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val l = moodsLoader(backgroundScope, gate = gate)
+        val a = async { l.refresh() }
+        val b = async { l.refresh() }
+        runCurrent()
+        assertTrue(l.state.value.loading)
+        gate.complete(Unit)
+        assertEquals(a.await(), b.await())
+        assertEquals(1, moodsCalls.size, "joined loads made more than one request: $moodsCalls")
+    }
+
+    @Test
+    fun blockedCategoriesAreDroppedAndBlockListsFailOpen() = runTest {
+        var blocked = emptySet<String>()
+        val drop = { sections: List<HomeSection> -> sections.map { s -> s.copy(items = s.items.filterNot { it.title in blocked }) } }
+        val l = moodsLoader(backgroundScope, filter = drop)
+        assertEquals(5, l.refresh().data?.all?.size)
+        blocked = setOf("Chill")
+        assertEquals(4, l.refresh().data?.all?.size, "blocks made since the fetch were not applied")
+        assertEquals(1, moodsCalls.size, "re-filtering made a request")
+
+        val broken = moodsLoader(backgroundScope, filter = { error("settings not ready") })
+        assertEquals(5, broken.refresh().data?.all?.size, "block lists failing hid every category")
+    }
 }

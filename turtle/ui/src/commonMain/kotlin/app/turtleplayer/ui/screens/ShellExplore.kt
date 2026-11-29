@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +52,7 @@ import app.turtleplayer.ui.components.HoverPlayButton
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.SectionHeader
 import app.turtleplayer.ui.components.ShellArt
+import app.turtleplayer.bridge.MoodGroup
 import app.turtleplayer.ui.components.cardHover
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.shellPressable
@@ -78,7 +81,6 @@ import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.displayThumbnailUrl
 import com.metrolist.shared.turtle.HomeSlot
 import com.metrolist.shared.ui.playback.LocalPlaybackController
-import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
 /** Tile colors for moods and genres; [genreTint] picks one per grid cell. */
@@ -121,6 +123,15 @@ internal fun ShellExplorePage(home: HomeSlot?, listState: LazyListState, rise: R
         val ownLoad = homeGenres.isEmpty()
         val explore = rememberExploreState(ownLoad)
         val own = explore.data
+        // YouTube Music's whole Moods & genres page, on its own loader: the Explore page carries only the
+        // few tiles YouTube chose to put on it, this one carries every category it offers. Asked for
+        // whenever Explore is drawn, and a failure here costs the rest of the page nothing.
+        val moods = rememberMoodsState(true)
+        val moodGroups = moods.data?.groups.orEmpty()
+        // Only a load that is actually running counts as pending. An idle source — one that was never
+        // asked, or has not started yet — must not hold the page on placeholders, whose pulse never
+        // settles.
+        val moodsPending = moods.loading
         val genres = remember(homeGenres, own) { homeGenres.ifEmpty { own?.genres.orEmpty().distinctBy { it.id to it.params } } }
         val newReleases = remember(s.newReleases, own) { s.newReleases.ifEmpty { own?.newReleases.orEmpty() }.distinctBy { it.id } }
         val trending = remember(s.trending, own) { s.trending.ifEmpty { own?.trending.orEmpty() }.distinctBy { it.id }.take(10) }
@@ -130,6 +141,22 @@ internal fun ShellExplorePage(home: HomeSlot?, listState: LazyListState, rise: R
         // page says so and offers Retry, rather than pulse placeholders forever.
         val ownPending = ownLoad && genres.isEmpty() && (explore.loading || (!explore.failed && explore.data == null))
         val ownFailed = ownLoad && genres.isEmpty() && !explore.loading && explore.failed
+        // Every label the lazy items draw is read here, in the page's own composition, and passed down.
+        // On JVM `stringResource` loads through `runResourceBlocking`, which parks the calling thread
+        // until the resource arrives; called from an item composed during a scroll it can deadlock, and
+        // it repeats the lookup on every pass. Read once, up front.
+        val labels = ExploreLabels(
+            moods = stringResource(Res.string.shell_moods_genres),
+            newReleases = stringResource(Res.string.shell_new_releases),
+            charts = stringResource(Res.string.shell_charts),
+            community = stringResource(Res.string.shell_community),
+            popular = stringResource(Res.string.shell_popular_picks),
+            popularSource = stringResource(Res.string.shell_popular_picks_source),
+            loading = stringResource(Res.string.shell_explore_loading),
+            retry = stringResource(Res.string.shell_explore_retry),
+            failed = stringResource(Res.string.shell_explore_failed),
+            offline = stringResource(Res.string.shell_explore_offline),
+        )
         // Held by the caller, so Back from a page opened here finds the list where it was.
         SettleRiseIn(rise, listState)
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -139,6 +166,9 @@ internal fun ShellExplorePage(home: HomeSlot?, listState: LazyListState, rise: R
                 maxWidth > 760.dp -> 4
                 else -> 2
             }
+            // Every category YouTube sends, grouped as it groups them; the flat list Home or Explore
+            // carries is the fallback when the categories page itself is unavailable.
+            val grid = remember(moodGroups, genres, columns) { genreBlocks(moodGroups, genres, columns) }
             // A cool, out-of-taste glow (the opposite of Home's lime): the page reads as "somewhere else".
             Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(lerp(c.panel, Color(0xFF3E6FD8), 0.22f), c.panel))))
             LazyColumn(state = listState, contentPadding = PaddingValues(top = 28.dp, bottom = 32.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
@@ -152,60 +182,103 @@ internal fun ShellExplorePage(home: HomeSlot?, listState: LazyListState, rise: R
                     }
                 }
                 when {
-                    genres.isNotEmpty() -> item(key = "genres") { GenreGrid(genres, columns, home, rise) }
-                    ownPending -> item(key = "genres_loading") { GenrePlaceholders(columns) }
-                    ownFailed -> item(key = "failed") {
-                        val offline = !s.error.isNullOrBlank()
-                        ExploreFailed(if (offline) Res.string.shell_explore_offline else Res.string.shell_explore_failed) {
+                    grid.isNotEmpty() -> genreGrid(grid, columns, home, rise, labels.moods)
+                    ownPending || moodsPending -> item(key = "genres_loading") { GenrePlaceholders(columns, labels) }
+                    ownFailed || moods.failed -> item(key = "failed") {
+                        ExploreFailed(if (!s.error.isNullOrBlank()) labels.offline else labels.failed, labels.retry) {
                             ShellExploreSource.source.load(true)
+                            ShellMoodsSource.source.load(true)
                         }
                     }
                 }
-                if (newReleases.isNotEmpty()) item(key = "new") { ExploreRow(stringResource(Res.string.shell_new_releases), newReleases, home) }
-                if (trending.isNotEmpty()) item(key = "trending") { PopularPicks(trending, home, twoColumns = maxWidth > 1000.dp) }
-                if (albumCharts.isNotEmpty()) item(key = "charts") { ExploreRow(stringResource(Res.string.shell_charts), albumCharts, home) }
-                if (community.isNotEmpty()) item(key = "community") { ExploreRow(stringResource(Res.string.shell_community), community, home) }
+                if (newReleases.isNotEmpty()) item(key = "new") { ExploreRow(labels.newReleases, newReleases, home) }
+                if (trending.isNotEmpty()) item(key = "trending") { PopularPicks(trending, home, maxWidth > 1000.dp, labels) }
+                if (albumCharts.isNotEmpty()) item(key = "charts") { ExploreRow(labels.charts, albumCharts, home) }
+                if (community.isNotEmpty()) item(key = "community") { ExploreRow(labels.community, community, home) }
             }
         }
     }
 }
 
-@Composable
-private fun GenreGrid(genres: List<BrowseItem>, columns: Int, home: HomeSlot, rise: RiseIn) {
-    val rows = remember(genres, columns) { genres.take(columns * 3).chunked(columns) }
-    Column {
-        Spacer(Modifier.height(28.dp))
-        SectionHeader(stringResource(Res.string.shell_moods_genres))
-        Spacer(Modifier.height(12.dp))
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            rows.forEachIndexed { row, tiles ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    tiles.forEachIndexed { col, g ->
-                        val id = "genre:${g.id}:${g.params}"
-                        key(id) {
-                            GenreTile(g, genreTint(row, col), { home.onItemClick(g) }, Modifier.weight(1f).riseIn(rise, id, row * columns + col))
-                        }
-                    }
-                    repeat(columns - tiles.size) { Spacer(Modifier.weight(1f)) }
+/** Explore's own labels, read once in the page's composition (see [ShellExplorePage]). */
+internal class ExploreLabels(
+    val moods: String,
+    val newReleases: String,
+    val charts: String,
+    val community: String,
+    val popular: String,
+    val popularSource: String,
+    val loading: String,
+    val retry: String,
+    val failed: String,
+    val offline: String,
+)
+
+/** One grid of category tiles: YouTube's own group heading (null for an ungrouped page) and its rows. */
+internal class GenreBlock(val title: String?, val rows: List<List<BrowseItem>>)
+
+/**
+ * The categories as grids. [groups] is YouTube Music's own grouping of its whole Moods & genres page;
+ * [flat] is the shorter list Home or the Explore page carries, used only when that page is
+ * unavailable. Nothing is capped: the point of the page is every category there is.
+ */
+internal fun genreBlocks(groups: List<MoodGroup>, flat: List<BrowseItem>, columns: Int): List<GenreBlock> = when {
+    groups.isNotEmpty() -> groups.mapNotNull { g -> g.items.takeIf { it.isNotEmpty() }?.let { GenreBlock(g.title, it.chunked(columns)) } }
+    flat.isNotEmpty() -> listOf(GenreBlock(null, flat.chunked(columns)))
+    else -> emptyList()
+}
+
+/**
+ * Draws the category grids as lazy rows, so a page of fifty tiles composes only the rows on screen
+ * (the old grid composed every tile at once, which is why it was capped at three rows). Tile keys carry
+ * the group and the row, because YouTube repeats a category across groups.
+ */
+private fun LazyListScope.genreGrid(blocks: List<GenreBlock>, columns: Int, home: HomeSlot, rise: RiseIn, sectionTitle: String) {
+    var rowsBefore = 0
+    blocks.forEachIndexed { block, grid ->
+        item(key = "moods_head_$block") {
+            Column {
+                Spacer(Modifier.height(if (block == 0) 28.dp else 20.dp))
+                // Shell names the section once; each group then carries YouTube's own heading, which
+                // arrives in the listener's content language.
+                if (block == 0) SectionHeader(sectionTitle)
+                grid.title?.let { title ->
+                    if (block == 0) Spacer(Modifier.height(10.dp))
+                    Text(title, style = Shell.type.label, color = Shell.colors.ink2, modifier = Modifier.padding(horizontal = 16.dp))
                 }
+                Spacer(Modifier.height(12.dp))
             }
         }
+        val base = rowsBefore
+        itemsIndexed(grid.rows, key = { row, tiles -> "moods_${block}_${row}_${tiles.first().id}_${tiles.first().params}" }) { row, tiles ->
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                tiles.forEachIndexed { col, g ->
+                    val id = "genre:${g.id}:${g.params}"
+                    key(id) {
+                        val tile = Modifier.weight(1f).riseIn(rise, id, (base + row) * columns + col)
+                        GenreTile(g, genreTint(base + row, col), { home.onItemClick(g) }, tile)
+                    }
+                }
+                repeat(columns - tiles.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        rowsBefore += grid.rows.size
     }
 }
 
 /** Explore's own load ended with nothing to show: [message] and a Retry that loads again. */
 @Composable
-private fun ExploreFailed(message: StringResource, onRetry: () -> Unit) {
+private fun ExploreFailed(message: String, retry: String, onRetry: () -> Unit) {
     val c = Shell.colors
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(message), style = Shell.type.body, color = c.ink2)
+        Text(message, style = Shell.type.body, color = c.ink2)
         // A button, not a chip (a chip reads as an unselected tab): a 48 dp target around the 32 dp pill.
         Box(
             Modifier.heightIn(min = 48.dp).clip(CircleShape).shellPressable(onRetry, focusShape = CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.height(32.dp).clip(CircleShape).background(c.surface2).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                Text(stringResource(Res.string.shell_explore_retry), style = Shell.type.label, color = c.ink)
+                Text(retry, style = Shell.type.label, color = c.ink)
             }
         }
     }
@@ -213,13 +286,13 @@ private fun ExploreFailed(message: StringResource, onRetry: () -> Unit) {
 
 /** Two pulsing rows of genre-sized tiles while YouTube Music's Explore data is still on its way. */
 @Composable
-private fun GenrePlaceholders(columns: Int) {
+private fun GenrePlaceholders(columns: Int, labels: ExploreLabels) {
     val c = Shell.colors
     val pulse = rememberShellPulse()
-    val label = stringResource(Res.string.shell_explore_loading)
+    val label = labels.loading
     Column {
         Spacer(Modifier.height(28.dp))
-        SectionHeader(stringResource(Res.string.shell_moods_genres))
+        SectionHeader(labels.moods)
         Spacer(Modifier.height(12.dp))
         Column(
             Modifier.padding(horizontal = 16.dp).semantics { contentDescription = label }.graphicsLayer { alpha = pulse.value },
@@ -285,13 +358,13 @@ private fun ExploreRow(title: String, items: List<YTItem>, home: HomeSlot) {
  * verified source (roadmap, "Publish an honest chart experience"). Lime marks the song that is playing.
  */
 @Composable
-private fun PopularPicks(songs: List<SongItem>, home: HomeSlot, twoColumns: Boolean) {
+private fun PopularPicks(songs: List<SongItem>, home: HomeSlot, twoColumns: Boolean, labels: ExploreLabels) {
     val c = Shell.colors
     val playback = LocalPlaybackController.current
     Spacer(Modifier.height(28.dp))
-    SectionHeader(stringResource(Res.string.shell_popular_picks))
+    SectionHeader(labels.popular)
     Text(
-        stringResource(Res.string.shell_popular_picks_source), style = Shell.type.bodySmall, color = c.ink2,
+        labels.popularSource, style = Shell.type.bodySmall, color = c.ink2,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
     )
     Spacer(Modifier.height(8.dp))

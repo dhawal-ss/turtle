@@ -617,6 +617,31 @@ object TurtleBridge {
 
     private val noExplore: StateFlow<ExploreState> = kotlinx.coroutines.flow.MutableStateFlow(ExploreState(failed = true))
 
+    /**
+     * YouTube Music's whole Moods & genres page, grouped as YouTube groups it (TurtleMoods.kt). Its own
+     * loader, so a failure here leaves the rest of Explore alone. Explore's page carries only the few
+     * tiles YouTube puts on it; this one carries every category it offers.
+     */
+    val moods: StateFlow<MoodsState>
+        get() =
+            try {
+                TurtleMoods.shared.state
+            } catch (e: Exception) {
+                TurtleLog.error("moods unavailable", e)
+                noMoods
+            }
+
+    /** Loads the categories in the background unless a fresh set is kept; [force] reloads (Retry). Never throws. */
+    fun loadMoods(force: Boolean = false) {
+        try {
+            TurtleMoods.shared.load(force)
+        } catch (e: Exception) {
+            TurtleLog.error("moods: could not start a load", e)
+        }
+    }
+
+    private val noMoods: StateFlow<MoodsState> = kotlinx.coroutines.flow.MutableStateFlow(MoodsState(failed = true))
+
     // Spoken word (TurtleSpoken.kt): podcast shelves, the audiobook catalog and per-book resume.
     /** Podcasts and audiobooks for Shell; independent of the runtime, so it works before it starts. */
     val spoken: TurtleSpoken get() = TurtleSpoken

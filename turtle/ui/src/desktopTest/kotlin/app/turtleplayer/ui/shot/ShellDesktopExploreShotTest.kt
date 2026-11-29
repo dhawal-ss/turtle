@@ -160,7 +160,9 @@ class ShellDesktopExploreShotTest {
         // A prefetched (composed, not yet placed) item reports empty bounds, so only placed headers count.
         fun headerTop() = ui.onAllNodes(hasText(POPULAR_HEADER)).fetchSemanticsNodes().map { it.boundsInRoot }.firstOrNull { it.height > 0f }?.top
         while (state.canScrollForward && (headerTop() ?: Float.MAX_VALUE) > list.fetchSemanticsNode().boundsInRoot.top + 120f) {
-            check(wheel++ < 80) { "Popular picks never scrolled into view" }
+            // The categories grid shows every category YouTube sends instead of three rows, so the page
+            // above Popular picks is taller; this is a loop-safety bound, not an assertion about layout.
+            check(wheel++ < 240) { "Popular picks never scrolled into view" }
             list.performMouseInput { moveTo(center); scroll(1f) }
             idle()
         }
