@@ -137,6 +137,15 @@ import com.metrolist.shared.generated.resources.start_radio as sharedStartRadio
 // Turtle: pre-open the next track 1.5 s in (was 5 s) so manual skips land on a ready track (HOOKS.md #17).
 internal const val NEXT_TRACK_PRELOAD_DELAY_MS = 1_500L
 internal const val NEXT_TRACK_PRELOAD_SETTLE_DELAY_MS = 500L
+
+/**
+ * Turtle: how long after the next track is resolved its bytes may start downloading (HOOKS.md #17).
+ * The resolve stays early, because that is what makes a manual skip instant; the bytes wait, because
+ * downloading a megabyte of the next track while the current one is still filling its own buffer
+ * starves it. 1.5 s resolve + 0.5 s settle + this delay puts the bytes back at the 5 s mark the
+ * pre-cache used before #17 moved the resolve earlier.
+ */
+internal const val NEXT_TRACK_PRECACHE_DELAY_MS = 3_000L
 internal const val CROSSFADE_UPDATE_INTERVAL_MS = 16L
 
 internal typealias AndroidCrossfadeState = PlaybackCrossfadeState<SongItem>
