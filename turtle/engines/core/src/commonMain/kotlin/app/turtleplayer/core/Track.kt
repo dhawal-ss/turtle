@@ -86,8 +86,17 @@ data class TrackMeta(
     val popularity: Float? = null,
 ) {
     val primaryArtist: String get() = artists.firstOrNull().orEmpty()
-    val artistKey: ArtistKey get() = ArtistKey.of(primaryArtist)
-    val albumKey: String? get() = album?.let { "${artistKey.value}|${TextNormalizer.normalize(it).folded}" }
+
+    // Both keys cost a regex plus a full Unicode normalization, and the ranking, spacing and shuffle
+    // loops read them per candidate per slot — hundreds of thousands of times while one shelf is
+    // built. Computed once per instance instead. Declared in the class body, so they take no part in
+    // equals, hashCode, copy or serialization: a TrackMeta stays comparable by its own data.
+    private val memoizedArtistKey = lazy(LazyThreadSafetyMode.PUBLICATION) { ArtistKey.of(primaryArtist) }
+    private val memoizedAlbumKey =
+        lazy(LazyThreadSafetyMode.PUBLICATION) { album?.let { "${memoizedArtistKey.value.value}|${TextNormalizer.normalize(it).folded}" } }
+
+    val artistKey: ArtistKey get() = memoizedArtistKey.value
+    val albumKey: String? get() = memoizedAlbumKey.value
 }
 
 /** Injectable time source so engines are deterministic under test. */
