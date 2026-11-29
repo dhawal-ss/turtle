@@ -28,6 +28,10 @@ import app.turtleplayer.bridge.MoodsData
 import app.turtleplayer.bridge.MoodsState
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.screens.ExploreSource
+import app.turtleplayer.bridge.ListeningState
+import app.turtleplayer.bridge.ListeningSummary
+import app.turtleplayer.events.ListeningWindow
+import app.turtleplayer.ui.screens.ListeningSource
 import app.turtleplayer.ui.screens.MoodsSource
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.AlbumTiny
@@ -331,6 +335,38 @@ internal class FakeMoodsSource(var answer: (() -> MoodsData?)? = null) : MoodsSo
                 mutable.value.copy(loading = false, failed = true)
             } else {
                 MoodsState(data = data, loadedAtMs = 0L)
+            }
+    }
+}
+
+/**
+ * An idle listening source: the page asks for a period and nothing answers, so a shot test draws the
+ * loading state instead of reading the device's own history (or none, in a test's fresh database).
+ * [answer] makes it respond, as the bridge would.
+ */
+internal class FakeListeningSource(
+    var answer: ((ListeningWindow) -> ListeningSummary?)? = null,
+) : ListeningSource {
+    val mutable = MutableStateFlow(ListeningState())
+    override val state: StateFlow<ListeningState> get() = mutable
+    val loads = mutableListOf<Pair<ListeningWindow, Boolean>>()
+
+    override fun load(
+        window: ListeningWindow,
+        force: Boolean,
+    ) {
+        loads += window to force
+        val respond = answer
+        if (respond == null) {
+            mutable.value = ListeningState(window, loading = true)
+            return
+        }
+        val summary = respond(window)
+        mutable.value =
+            if (summary == null) {
+                ListeningState(window, loading = false, failed = true)
+            } else {
+                ListeningState(window, summary, loading = false, failed = false, loadedAtMs = 0L)
             }
     }
 }

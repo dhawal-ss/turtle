@@ -153,6 +153,61 @@ While doing this, two things came out that are worth naming on their own:
   exploration posterior at once — and the next play wrote the empty state back over the stored text,
   which made one damaged character permanent. Each field is now read on its own.
 
+## The listening page
+
+Upstream's statistics screen reads its own history table. Turtle's event log holds more: how much of
+each song was heard, what was skipped and how soon, which surface a play came from, sessions, and
+imported Spotify, Last.fm and ListenBrainz history. Two pages over the same listening would have
+shown two sets of figures, so Shell's page replaces upstream's through one slot (hook #72, taking the
+ledger to 86 of under 90) rather than sitting beside it. Both platforms' stats screens render the one
+shared composable, so a single line covers the account menu on phones and the sidebar on desktop.
+
+The figures come from `ListeningStats` in `turtle/engines/events`, a fold rather than a query: the
+bridge reads the log a page at a time (`SqlitePlayEventStore.playsAfter`, a keyset cursor on
+`(started_at_ms, id)` because imported history carries many plays at the same instant) and feeds
+`ListeningStatsBuilder`. A hundred thousand imported plays therefore never sit in memory at once, and
+the store's mutex — the one the play in progress is written through — is taken per page rather than
+for the whole read. Measured on the JVM against a 100,000-play database: the whole-history read is
+about 900 ms in 50 pages of 2,000, so roughly 18 ms of held lock at a time, off the main thread, with
+`yield()` between pages. Each period's summary is kept for five minutes; nothing is computed or
+watched while the page is closed.
+
+One query does look at the whole log: the new-artist count groups it by artist to find each one's
+first play. Migration 8 adds `idx_play_event_artist_heard (artist_key, ms_played, started_at_ms)` so
+that is an index scan — about 10 ms on the same 100,000-play database, against roughly 300 ms before
+the index. Both numbers are from a scratch timing run, not a test: the suite pins no timings.
+
+Four decisions are worth recording, because each could reasonably have gone the other way:
+
+- **Stored rows are read as they are, not through the taste lens.** Resetting what the
+  recommendations learn must not rewrite what the listener actually played.
+- **Skip and finish rates count only plays this device labelled under the current revision**
+  (`labelVersion`), and are hidden below twenty of them. Plays from before label versioning carry the
+  false-skip mislabel, and imports carry no end reason at all; including either would have published
+  a wrong number rather than no number.
+- **Songs are grouped by name-based identity, not by the stored key.** The same song is `yt:…` from
+  this device and `spotify:…` or `meta:…` from an import, so grouping by the stored key would have
+  split a favourite in two and ranked both halves low. The representative keeps a YouTube id where
+  one exists, so the row stays playable; a song only imported history knows is listed and counted but
+  has no play action, because nothing on the device can play it and guessing an artwork URL is not a
+  substitute for knowing. A song the listener hid, a blocked artist and (with explicit hidden)
+  an explicit song are listed and counted too, for the same reason, and are likewise unplayable —
+  they must not arrive through Play or Shuffle.
+- **Every count is of listens, not of starts.** A play counts when it reaches half a minute or half
+  the song (`PlayEvent.isListen`), so whatever autoplay keeps serving and the listener keeps skipping
+  cannot become their own top song. Listening time still includes the parts that were skipped,
+  because that time was spent. The same rule is in the new-artist SQL: skipping past an unknown
+  artist does not make them one the listener discovered.
+- **A streak the period cannot see is not reported.** The fold only knows the days inside the window,
+  so a 300-day streak would read as 28 under "Day streak" on the four-week period. When the streak
+  runs back to the window's first day and there is older history, the tile is left out instead; All
+  time always shows the real number.
+
+Not carried over from upstream's page: sharing the summary as an image, and the song, artist and
+album menus (those need an upstream menu callback the slot does not pass). The page was verified
+headless — it renders, switches periods and plays its top list in `ShellListeningShotTest` — and has
+not been seen on a phone or a desktop window.
+
 ## Known, not fixed
 
 Each is evidenced and costs no upstream hook lines unless noted.
@@ -165,7 +220,7 @@ Each is evidenced and costs no upstream hook lines unless noted.
 | Offline search offers songs that are not downloaded and cannot play | `turtle/bridge/.../LibrarySync.kt` | Upstream got this right; Shell's takeover regressed it |
 | Songs YouTube mistypes as `PODCAST_EPISODE` are treated as spoken word end to end | `turtle/bridge/.../TurtleSpoken.kt` | 24% of India's weekly top 100 by an earlier count |
 | Desktop Home falls back to upstream's placeholder and a bare "Home unavailable" | `desktopApp/.../HomeScreen.kt` | 2 upstream lines; exactly when the network fails |
-| Turtle never builds a queue: seven engine generators have no production caller, and the gap is a `TrackMeta`-to-`SongItem` resolver, not the generators | `turtle/engines/taste/`, `turtle/bridge/` | Turtle can only reorder the page YouTube returned |
+| Turtle never builds a queue: seven engine generators have no production caller, and the gap is a `TrackMeta`-to-`SongItem` resolver, not the generators. The listening page now resolves its top songs that way (`SongCache`, then the play's own metadata), which is the narrow case; the generators still have no caller | `turtle/engines/taste/`, `turtle/bridge/` | Turtle can only reorder the page YouTube returned |
 | About fifteen upstream capabilities are reachable by widening `HomeSlot`/`SearchSlot` — but a callback upstream *declares* is not always one its callers *pass*, and `selectQueueChip` and `removeQueueItems` are unimplemented on both shipping platforms | `shared/.../turtle/TurtleUiSlots.kt` | Check each call site before building UI on it |
 
 ## Waiting on the product owner

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shell_listen_title">Your listening</string>
+    <string name="shell_listen_label">LISTENING</string>
+
+    <string name="shell_listen_window_week">Last 7 days</string>
+    <string name="shell_listen_window_four_weeks">Last 4 weeks</string>
+    <string name="shell_listen_window_six_months">Last 6 months</string>
+    <string name="shell_listen_window_year">Last year</string>
+    <string name="shell_listen_window_all">All time</string>
+
+    <string name="shell_listen_time">Listening time</string>
+    <!-- Hours and minutes, e.g. "14 h 05 min". -->
+    <string name="shell_listen_hours_minutes">%1$d h %2$d min</string>
+    <string name="shell_listen_minutes">%1$d min</string>
+    <string name="shell_listen_plays">Plays</string>
+    <string name="shell_listen_songs">Songs</string>
+    <string name="shell_listen_artists">Artists</string>
+    <string name="shell_listen_albums">Albums</string>
+
+    <string name="shell_listen_habits">Your habits</string>
+    <string name="shell_listen_streak">Day streak</string>
+    <string name="shell_listen_days">Days listened</string>
+    <string name="shell_listen_new_artists">New artists</string>
+    <string name="shell_listen_finished">Heard to the end</string>
+    <string name="shell_listen_skipped">Skipped</string>
+    <string name="shell_listen_repeats">Replays</string>
+    <string name="shell_listen_longest_session">Longest session</string>
+    <!-- A share, as a percentage. Read as it is written, so the percent sign is not doubled. -->
+    <string name="shell_listen_percent">%1$d%</string>
+
+    <string name="shell_listen_when">When you listen</string>
+    <string name="shell_listen_by_hour">By hour</string>
+    <string name="shell_listen_by_weekday">By day</string>
+    <string name="shell_listen_weekday_mon">Mon</string>
+    <string name="shell_listen_weekday_tue">Tue</string>
+    <string name="shell_listen_weekday_wed">Wed</string>
+    <string name="shell_listen_weekday_thu">Thu</string>
+    <string name="shell_listen_weekday_fri">Fri</string>
+    <string name="shell_listen_weekday_sat">Sat</string>
+    <string name="shell_listen_weekday_sun">Sun</string>
+
+    <string name="shell_listen_top_songs">Top songs</string>
+    <string name="shell_listen_top_artists">Top artists</string>
+    <string name="shell_listen_top_albums">Top albums</string>
+    <string name="shell_listen_top_songs_queue">Your top songs</string>
+    <string name="shell_listen_play">Play</string>
+    <string name="shell_listen_shuffle">Shuffle</string>
+    <string name="shell_listen_show_all">Show all</string>
+    <string name="shell_listen_show_less">Show less</string>
+    <!-- How many times one song was played in the chosen period. -->
+    <plurals name="shell_listen_play_count">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+
+    <string name="shell_listen_source">Most plays from</string>
+    <string name="shell_listen_source_search">Search</string>
+    <string name="shell_listen_source_autoplay">Autoplay</string>
+    <string name="shell_listen_source_shelf">Home</string>
+    <string name="shell_listen_source_radio">Radio</string>
+    <string name="shell_listen_source_playlist">Playlists</string>
+    <string name="shell_listen_source_album">Albums</string>
+    <string name="shell_listen_source_artist">Artist pages</string>
+    <string name="shell_listen_source_library">Your library</string>
+    <string name="shell_listen_source_queue">The queue</string>
+    <string name="shell_listen_source_external">Other apps</string>
+
+    <string name="shell_listen_empty">Nothing to show yet</string>
+    <string name="shell_listen_empty_body">Play something and this page fills up. Imported history counts too.</string>
+    <string name="shell_listen_paused">History is paused, so new plays are not being counted.</string>
+    <string name="shell_listen_failed">Could not read your listening history</string>
+    <string name="shell_listen_retry">Try again</string>
+    <string name="shell_listen_back">Back</string>
+</resources>

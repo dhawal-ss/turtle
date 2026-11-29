@@ -19,10 +19,10 @@ with Turtle DJ on 22 Nov 2026);
 every further screen takeover goes
 through `shared/.../turtle/TurtleUiSlots.kt` as a single line with fully qualified names, so it
 needs no import lines.)
-Current total: **85** hook lines (the sum of the Lines column below; it read 69 while #60 sat
+Current total: **86** hook lines (the sum of the Lines column below; it read 69 while #60 sat
 outside the table, #61 was added 23 Nov 2026 with the owner's approval, and #63 to #71 added 14 the
-same day for release identity), plus about 67 lines of behavior patches below (#15 and #17
-amended 29 Nov 2026). Behavior patches do not count toward the hook budget.
+same day for release identity, and #72 for the listening page on 29 Nov 2026), plus about 67 lines
+of behavior patches below (#15 and #17 amended 29 Nov 2026). Behavior patches do not count toward the hook budget.
 
 Paths below abbreviate `androidApp/src/main/kotlin/com/metrolist/android/` as `android/`,
 `desktopApp/src/jvmMain/kotlin/com/metrolist/desktop/` as `desktop/`, and
@@ -92,6 +92,7 @@ Paths below abbreviate `androidApp/src/main/kotlin/com/metrolist/android/` as `a
 | 69 | `desktopApp/build.gradle.kts` | 1 | Windows `cdsCache` is `$LOCALAPPDATA/TurtlePlayer/cds` | The packaged launcher's class-data-sharing archive no longer lands in Metrolist's folder | Windows and performance engineer |
 | 70 | `desktop/Main.kt` | 1 | First line of `main(args)`: `app.turtleplayer.bridge.migrateDesktopDataAtStartup()` (runs `DesktopDataMigration`) | One-time copy of the data Turtle kept in upstream's folders (`metrolist/` and `turtleplayer/` trees of the data, config and state homes) into #67's folder, before settings, Koin or any database opens. Copy-then-rename, never deletes or changes the source, a no-op once the destination exists, skips caches, lock files and `-shm` files, checks every copied SQLite database before using it, resets the copied update cache, rewrites download paths. Covered by `DesktopDataMigrationTest` | Windows and performance engineer |
 | 71 | `.github/README.md` | 0 | New file: Turtle's download links, credits and license | GitHub shows `.github/README.md` instead of the root README, so upstream's README stays untouched and merges cleanly | Product designer |
+| 72 | `shared/ui/screens/StatisticsScreen.kt` | 1 | First line: `TurtleUiSlots.statisticsPage?.let { return it(StatisticsPageSlot(onNavigateBack, modifier, bottomContentPadding)) }`, fully qualified, no imports | Shell's listening page replaces upstream's statistics screen on every platform and from every way in (the account menu on phones, the sidebar on desktop). Turtle's own event log records what upstream's history table does not — skips, how much of a song was heard, where a play came from, sessions, and imported Spotify, Last.fm and ListenBrainz history — so a second page beside upstream's would show two different sets of figures for the same listening. Both platforms' stats screens render this one shared composable, so one line covers them all; each still runs its own history load before the slot returns (Android's `StatsViewModel`, desktop's `StatsScreen`), which is one read per open and nothing while the page is closed. Upstream's share-as-image is not carried over yet | Product designer |
 
 ## Behavior patches
 

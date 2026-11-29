@@ -1,5 +1,6 @@
 package app.turtleplayer.bridge
 
+import androidx.sqlite.execSQL
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
@@ -12,7 +13,6 @@ import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
-import androidx.sqlite.execSQL
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -23,7 +23,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SqlitePlayEventStoreTest {
-    private fun event(id: String, at: Long, source: EventSource = EventSource.LOCAL) = PlayEvent(
+    private fun event(
+        id: String,
+        at: Long,
+        source: EventSource = EventSource.LOCAL,
+    ) = PlayEvent(
         track = TrackMeta(TrackKey.youtube(id), "Title $id", listOf("Artist A", "Artist B"), album = "Album", durationMs = 200_000),
         sessionId = "s1",
         position = 0,
@@ -41,47 +45,61 @@ class SqlitePlayEventStoreTest {
     )
 
     @Test
-    fun roundTripsEventsAcrossReopenAndReplacesImports() = runTest {
-        val file = File.createTempFile("turtle", ".db").apply { delete(); deleteOnExit() }
-        val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
-        val original = event("a", 1_000)
-        store.append(original)
-        store.appendAll(listOf(event("b", 2_000, EventSource.SPOTIFY_IMPORT), event("c", 3_000, EventSource.SPOTIFY_IMPORT)))
-        store.close()
+    fun roundTripsEventsAcrossReopenAndReplacesImports() =
+        runTest {
+            val file =
+                File.createTempFile("turtle", ".db").apply {
+                    delete()
+                    deleteOnExit()
+                }
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val original = event("a", 1_000)
+            store.append(original)
+            store.appendAll(listOf(event("b", 2_000, EventSource.SPOTIFY_IMPORT), event("c", 3_000, EventSource.SPOTIFY_IMPORT)))
+            store.close()
 
-        val reopened = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
-        val all = reopened.since(0)
-        assertEquals(listOf("yt:a", "yt:b", "yt:c"), all.map { it.trackKey.value })
-        assertEquals(original.copy(id = all[0].id), all[0])
-        assertEquals(3, reopened.forArtist(ArtistKey.of("Artist A")).size)
+            val reopened = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val all = reopened.since(0)
+            assertEquals(listOf("yt:a", "yt:b", "yt:c"), all.map { it.trackKey.value })
+            assertEquals(original.copy(id = all[0].id), all[0])
+            assertEquals(3, reopened.forArtist(ArtistKey.of("Artist A")).size)
 
-        reopened.deleteSource(EventSource.SPOTIFY_IMPORT)
-        assertEquals(1, reopened.count())
-        reopened.close()
-    }
-    @Test
-    fun upgradedDatabaseKeepsThePlayInProgressAcrossARestart() = runTest {
-        val file = File.createTempFile("turtle", ".db").apply { delete(); deleteOnExit() }
-        SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath).apply { append(event("old", 500)); close() }
-        // Turn it back into a version 2 database, as installed before the play-in-progress table.
-        JdbcSQLiteDriver().open(file.absolutePath).apply {
-            execSQL("DROP TABLE open_play")
-            execSQL("PRAGMA user_version = 2")
-            close()
+            reopened.deleteSource(EventSource.SPOTIFY_IMPORT)
+            assertEquals(1, reopened.count())
+            reopened.close()
         }
 
-        val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
-        val inProgress = event("playing", 4_000).copy(endReason = EndReason.STOPPED)
-        store.save(inProgress)
-        store.save(inProgress.copy(msPlayed = 30_000)) // replaces, never accumulates
-        store.close()
+    @Test
+    fun upgradedDatabaseKeepsThePlayInProgressAcrossARestart() =
+        runTest {
+            val file =
+                File.createTempFile("turtle", ".db").apply {
+                    delete()
+                    deleteOnExit()
+                }
+            SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath).apply {
+                append(event("old", 500))
+                close()
+            }
+            // Turn it back into a version 2 database, as installed before the play-in-progress table.
+            JdbcSQLiteDriver().open(file.absolutePath).apply {
+                execSQL("DROP TABLE open_play")
+                execSQL("PRAGMA user_version = 2")
+                close()
+            }
 
-        val restarted = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
-        assertEquals(inProgress.copy(msPlayed = 30_000), restarted.take())
-        assertNull(restarted.take())
-        assertEquals(listOf("yt:old"), restarted.since(0).map { it.trackKey.value })
-        restarted.close()
-    }
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val inProgress = event("playing", 4_000).copy(endReason = EndReason.STOPPED)
+            store.save(inProgress)
+            store.save(inProgress.copy(msPlayed = 30_000)) // replaces, never accumulates
+            store.close()
+
+            val restarted = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            assertEquals(inProgress.copy(msPlayed = 30_000), restarted.take())
+            assertNull(restarted.take())
+            assertEquals(listOf("yt:old"), restarted.since(0).map { it.trackKey.value })
+            restarted.close()
+        }
 
     @Test
     fun shelfSongsSurviveAReopenAndAnUpgradeFromVersionFour() =
@@ -233,10 +251,16 @@ class SqlitePlayEventStoreTest {
             val again = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
             assertEquals(PlayEvent.LABEL_VERSION, again.since(0).single().labelVersion)
             again.close()
-            val version = JdbcSQLiteDriver().open(file.absolutePath).let { c ->
-                c.prepare("PRAGMA user_version").use { it.step(); it.getLong(0) }.also { c.close() }
-            }
-            assertEquals(7L, version)
+            val version =
+                JdbcSQLiteDriver().open(file.absolutePath).let { c ->
+                    c
+                        .prepare("PRAGMA user_version")
+                        .use {
+                            it.step()
+                            it.getLong(0)
+                        }.also { c.close() }
+                }
+            assertEquals(8L, version)
         }
 
     private fun tempDbFile() =
@@ -307,6 +331,7 @@ class SqlitePlayEventStoreTest {
     fun sourceRangeCountsOneSource() =
         runTest {
             val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+            assertNull(store.firstStoredPlayMs())
             assertNull(store.sourceRange(EventSource.SPOTIFY_IMPORT))
             assertNull(store.firstStartedAt(EventSource.LOCAL))
             store.append(event("a", 1_000))
@@ -340,8 +365,77 @@ class SqlitePlayEventStoreTest {
             store.close()
             val version =
                 JdbcSQLiteDriver().open(file.absolutePath).let { c ->
-                    c.prepare("PRAGMA user_version").use { it.step(); it.getLong(0) }.also { c.close() }
+                    c
+                        .prepare("PRAGMA user_version")
+                        .use {
+                            it.step()
+                            it.getLong(0)
+                        }.also { c.close() }
                 }
             assertEquals(99L, version, "older code never sets a newer schema's version back")
+        }
+
+    /**
+     * Imported history carries many plays with the same start time, so a page cursor has to be the
+     * whole sort key: on `started_at_ms` alone a page boundary inside one timestamp either repeats
+     * those plays forever or skips the rest of them.
+     */
+    @Test
+    fun pagingCoversEveryPlayExactlyOnceAcrossTiedTimestamps() =
+        runTest {
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+            // Nine plays at the same instant, then one later, so a page of 2 splits the tie twice.
+            store.appendAll((1..9).map { event("tied$it", 5_000, EventSource.SPOTIFY_IMPORT) })
+            store.append(event("later", 9_000))
+
+            val seen = ArrayList<String>()
+            var at = Long.MIN_VALUE
+            var id = Long.MIN_VALUE
+            while (true) {
+                val page = store.playsAfter(0, at, id, 2)
+                if (page.isEmpty()) break
+                page.mapTo(seen) { it.trackKey.value }
+                at = page.last().startedAtMs
+                id = page.last().id
+            }
+
+            assertEquals(10, seen.size)
+            assertEquals(seen.size, seen.distinct().size, "no play is read twice")
+            assertEquals("yt:later", seen.last())
+            assertEquals(store.since(0).map { it.trackKey.value }.toSet(), seen.toSet())
+            store.close()
+        }
+
+    @Test
+    fun pagingStartsAtTheWindowAndReportsNewArtistsFromAllHistory() =
+        runTest {
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+
+            // Long enough to count as a listen; the base event is a 12-second start, which is not one.
+            fun by(
+                artist: String,
+                id: String,
+                at: Long,
+            ) = event(id, at).let {
+                it.copy(track = it.track.copy(key = TrackKey.youtube(id), artists = listOf(artist)), msPlayed = 180_000)
+            }
+            store.appendAll(
+                listOf(
+                    by("Old Favourite", "a", 1_000),
+                    by("Old Favourite", "b", 8_000),
+                    by("Just Found", "c", 8_000),
+                ),
+            )
+
+            assertEquals(listOf("yt:b", "yt:c"), store.playsAfter(5_000, Long.MIN_VALUE, Long.MIN_VALUE, 10).map { it.trackKey.value })
+            // The old favourite was played before the window, so only one artist is new in it.
+            assertEquals(1, store.artistsFirstHeardSince(5_000))
+            assertEquals(2, store.artistsFirstHeardSince(0))
+            assertEquals(1_000L, store.firstStoredPlayMs())
+
+            // Skipping past an unknown artist does not make them one the listener discovered.
+            store.append(by("Barely Sampled", "d", 9_000).let { it.copy(msPlayed = 4_000) })
+            assertEquals(1, store.artistsFirstHeardSince(5_000))
+            store.close()
         }
 }
