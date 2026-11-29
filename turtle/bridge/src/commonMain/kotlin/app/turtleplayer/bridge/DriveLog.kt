@@ -49,7 +49,7 @@ internal object DriveLog {
                     lastId = event.id
                     // Upstream samples the audio position every 5 s; one in six is enough to see it move.
                     if (event.message.startsWith(POSITION_SAMPLE) && positionSamples++ % POSITION_SAMPLE_EVERY != 0) continue
-                    lines.trySend(event.toLogLine().take(MAX_EVENT_CHARS))
+                    lines.trySend(event.toLogLine().clipEvent())
                 }
             }
         }
@@ -67,11 +67,23 @@ internal object DriveLog {
         }
     }
 
+    /**
+     * Stream resolutions carry kilobytes of details, so an event is clipped — but from the middle, not
+     * the end. Upstream builds an event's details as its own ~37 standard keys plus the caller's, so
+     * the keys that name *why* something happened come last: `outputRecoverySignal`, which says which
+     * Bluetooth reason rebuilt the audio sink, was being cut off entirely, leaving a drive log that
+     * could not tell an output rebuild from data starvation. The head keeps the standard keys
+     * (`playerState`, `playbackPositionMs`, `bufferedPositionMs` among them) and the tail keeps the
+     * caller's.
+     */
+    private fun String.clipEvent(): String =
+        if (length <= MAX_EVENT_CHARS) this else take(MAX_EVENT_CHARS - EVENT_TAIL_CHARS) + " …… " + takeLast(EVENT_TAIL_CHARS)
+
     private const val BUFFERED_LINES = 2_000
     private const val POSITION_SAMPLE = "Android audio position sample"
     private const val POSITION_SAMPLE_EVERY = 6
-    // Stream resolutions carry kilobytes of details; the head of each event is what explains a stop.
     private const val MAX_EVENT_CHARS = 1_500
+    private const val EVENT_TAIL_CHARS = 500
 }
 
 /** Where [DriveLog] writes; null where there is nothing worth keeping (desktop has its own logs). */
