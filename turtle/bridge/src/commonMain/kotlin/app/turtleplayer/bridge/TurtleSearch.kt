@@ -25,6 +25,7 @@ import com.metrolist.shared.model.SearchSummary
 import com.metrolist.shared.model.SearchSummaryPage
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.settings.BlockedContent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -40,6 +41,13 @@ class TurtleSearch(
     private val library: LocalLibrary,
     private val events: PlayEventStore,
     private val cache: SongCache,
+    /**
+     * Upstream's content blocks: hidden songs, blocked artists, its own local dislikes and, with "hide
+     * explicit" on, explicit songs. Every other surface Turtle fills runs them (Home rows, Explore,
+     * radio, the player sheets); search did not, so a listener's own setting did nothing there and
+     * blocked songs came back on the first paint of every search. Injected so a test can drive it.
+     */
+    private val blocked: (List<YTItem>) -> List<YTItem> = { BlockedContent.filterItems(it) },
 ) {
     private val affinity by lazy { HistoryAffinityProvider(events) }
 
@@ -47,7 +55,11 @@ class TurtleSearch(
     suspend fun historyChanged() = affinity.invalidate()
 
     suspend fun rerank(query: String, page: SearchSummaryPage): SearchSummaryPage? {
-        val items = page.summaries.flatMap { it.items }
+        // Blocked items are dropped before the engine sees them, so none can be ranked or become the
+        // top result, and again on the way out, which is what catches the songs the local stage takes
+        // from the library index and the song cache rather than from this page.
+        val visible = withoutBlocked(page)
+        val items = visible.summaries.flatMap { it.items }
         val songs = items.filterIsInstance<SongItem>().distinctBy { it.id }
         val artists = items.filterIsInstance<ArtistItem>().distinctBy { it.id }
         val albums = items.filterIsInstance<AlbumItem>().distinctBy { it.id }
@@ -74,7 +86,7 @@ class TurtleSearch(
         }
 
         val ourTop = itemOf(results.top)
-        val upstreamTop = page.summaries.firstOrNull { it.isTopResult }?.items?.firstOrNull()
+        val upstreamTop = visible.summaries.firstOrNull { it.isTopResult }?.items?.firstOrNull()
         // Title collisions: upstream's top is something our engine cannot rank (a playlist) whose title is
         // what was typed, typos allowed ("lofi lof" for the playlist "Lofi Loft"). It stays on top: our
         // pick there would be a same-name artist or another song, which is not what was asked for.
@@ -84,8 +96,14 @@ class TurtleSearch(
         val rankedSongs = (listOfNotNull(demoted as? SongItem) + results.songs.mapNotNull { songOf(it) }).filter { it.id != top?.id }.distinctBy { it.id }
         val rankedArtists = (listOfNotNull(demoted as? ArtistItem) + results.artists.mapNotNull(::artistOf)).filter { it.id != top?.id }.distinctBy { it.id }
         val rankedAlbums = (listOfNotNull(demoted as? AlbumItem) + results.albums.mapNotNull(::albumOf)).filter { it.id != top?.id }.distinctBy { it.id }
-        // Nothing ranked (an emoji, or text our matching cannot read): keep upstream's page rather than drop its sections.
-        if (ourTop == null && rankedSongs.isEmpty() && rankedArtists.isEmpty() && rankedAlbums.isEmpty()) return null
+        // Nothing ranked (an emoji, or text our matching cannot read): keep upstream's page rather than drop
+        // its sections — but only when the block lists took nothing, because returning null here means
+        // upstream draws its own unfiltered page, which would put the blocked items straight back on
+        // screen. `withoutBlocked` returns the page itself when it filtered nothing, so this compares by
+        // identity.
+        if (ourTop == null && rankedSongs.isEmpty() && rankedArtists.isEmpty() && rankedAlbums.isEmpty()) {
+            return if (visible === page) null else visible
+        }
 
         val ours = setOf(SONGS, ARTISTS, ALBUMS)
         val summaries = buildList {
@@ -93,12 +111,30 @@ class TurtleSearch(
             if (rankedSongs.isNotEmpty()) add(SearchSummary(SONGS, rankedSongs))
             if (rankedArtists.isNotEmpty()) add(SearchSummary(ARTISTS, rankedArtists))
             if (rankedAlbums.isNotEmpty()) add(SearchSummary(ALBUMS, rankedAlbums))
-            page.summaries.filterNot { it.isTopResult || it.title in ours }.forEach(::add)
+            visible.summaries.filterNot { it.isTopResult || it.title in ours }.forEach(::add)
         }
         val topFrom = if (top === upstreamTop && top !== ourTop) "upstream" else results.top?.kind ?: "upstream"
         TurtleLog.info("search: ${rankedSongs.size} songs, ${rankedArtists.size} artists, top=$topFrom")
-        return page.copy(summaries = summaries)
+        return withoutBlocked(visible.copy(summaries = summaries))
     }
+
+    /** [page] without what the listener blocked; a section left empty by it is dropped, not shown bare. */
+    private fun withoutBlocked(page: SearchSummaryPage): SearchSummaryPage {
+        val summaries = page.summaries.mapNotNull { summary ->
+            val items = safeBlocked(summary.items)
+            if (items.isEmpty()) null else summary.copy(items = items)
+        }
+        return if (summaries == page.summaries) page else page.copy(summaries = summaries)
+    }
+
+    /** The block lists failing leaves the results as they are, as everywhere else Turtle applies them. */
+    private fun safeBlocked(items: List<YTItem>): List<YTItem> =
+        try {
+            blocked(items)
+        } catch (e: Exception) {
+            TurtleLog.error("search: block lists unavailable; showing results unfiltered", e)
+            items
+        }
 
     /**
      * The local stage: the listener's own library for [query] before (or without) the network, as a
