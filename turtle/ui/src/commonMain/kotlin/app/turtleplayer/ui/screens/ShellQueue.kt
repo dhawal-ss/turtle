@@ -128,9 +128,14 @@ internal class LivePosition(initial: Long) {
 @androidx.compose.runtime.Composable
 internal fun rememberLivePosition(controller: PlaybackController, playing: Boolean, songId: String?): LivePosition {
     val live = androidx.compose.runtime.remember(controller) { LivePosition(controller.currentPositionMs()) }
-    androidx.compose.runtime.LaunchedEffect(controller, songId, playing) {
+    // Only while a window is actually showing. On desktop this poll is not the cheap default: it takes
+    // the player lock and reads the native audio clock, four times a second, and it was undoing
+    // upstream's own backoff for a hidden window. Nothing is drawing the seek bar then anyway; the
+    // position is read once more as soon as a window comes back.
+    val visible = app.turtleplayer.ui.components.shellVisible()
+    androidx.compose.runtime.LaunchedEffect(controller, songId, playing, visible) {
         live.ms = controller.currentPositionMs()
-        while (playing) {
+        while (playing && visible) {
             kotlinx.coroutines.delay(250)
             live.ms = controller.currentPositionMs()
         }
