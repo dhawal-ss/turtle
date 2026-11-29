@@ -461,6 +461,42 @@ class TasteEngineTest {
     }
 
     @Test
+    fun oneDamagedFieldCostsOnlyThatFieldAndNotEveryControl() {
+        val state = TasteState(
+            UserControls(
+                mutedArtists = setOf(ArtistKey("a")),
+                mutedClusters = listOf(ClusterAnchor(listOf(0.6f, 0.8f))),
+                lessLikeThisArtists = mapOf(ArtistKey("c") to 3),
+                suppressedReasons = setOf("weekly"),
+            ),
+            ExplorationState(3.5, 7.25),
+            listOf(TrackKey("yt:1")),
+        )
+        val text = state.encode()
+
+        // A damaged value used to throw out of the whole decode, so every mute, every "less like this"
+        // and the exploration posterior went at once — and the next play wrote the empty state back,
+        // making one bad character permanent. Each field is read on its own now.
+        val badFloat = text.replace("0.6,0.8", "0.6,not-a-float")
+        val afterBadFloat = assertNotNull(TasteState.decode(badFloat), "a bad cluster float discarded the whole state")
+        assertEquals(setOf(ArtistKey("a")), afterBadFloat.controls.mutedArtists)
+        assertEquals(mapOf(ArtistKey("c") to 3), afterBadFloat.controls.lessLikeThisArtists)
+        assertEquals(ExplorationState(3.5, 7.25), afterBadFloat.exploration)
+        assertTrue(afterBadFloat.controls.mutedClusters.isEmpty(), "the damaged cluster survived")
+
+        val badPair = text.replace("c\u001d3", "c-with-no-separator")
+        val afterBadPair = assertNotNull(TasteState.decode(badPair), "a missing pair separator discarded the whole state")
+        assertEquals(setOf(ArtistKey("a")), afterBadPair.controls.mutedArtists)
+        assertEquals(setOf("weekly"), afterBadPair.controls.suppressedReasons)
+        assertTrue(afterBadPair.controls.lessLikeThisArtists.isEmpty(), "the damaged pair survived")
+
+        val badExploration = text.replace("3.5", "three-point-five")
+        val afterBadExploration = assertNotNull(TasteState.decode(badExploration), "a bad posterior discarded the whole state")
+        assertEquals(setOf(ArtistKey("a")), afterBadExploration.controls.mutedArtists)
+        assertEquals(ExplorationState(), afterBadExploration.exploration)
+    }
+
+    @Test
     fun undoRestoresWhatWasRuledOut() {
         val a = ArtistKey("a")
         val t = TrackKey.youtube("t")

@@ -53,22 +53,29 @@ data class TasteState(
                 if (tab < 0) l to emptyList() else l.substring(0, tab) to l.substring(tab + 1).split(ITEM).filter { it.isNotEmpty() }
             }
             fun items(key: String) = fields[key].orEmpty()
-            fun anchors(key: String) = items(key).map { a -> ClusterAnchor(a.split(',').map { it.toFloat() }) }
+            // Each field is read on its own, so one unreadable value costs that value and not every
+            // control the listener ever set. Before, a single bad float or a missing pair separator
+            // threw out of the whole decode: every mute, every "less like this", every dismissed shelf
+            // and the exploration posterior went at once, and the next play wrote the empty state back
+            // over the stored text, which made one damaged character permanent.
+            fun anchors(key: String) = items(key).mapNotNull { a ->
+                val parts = a.split(',').map { it.toFloatOrNull() }
+                if (parts.isEmpty() || parts.any { it == null }) null else ClusterAnchor(parts.filterNotNull())
+            }
             val controls = UserControls(
                 mutedArtists = items("muted").mapTo(LinkedHashSet(), ::ArtistKey),
                 boostedArtists = items("boosted").mapTo(LinkedHashSet(), ::ArtistKey),
                 lessLikeThisTracks = items("lessTracks").mapTo(LinkedHashSet(), ::TrackKey),
-                lessLikeThisArtists = items("lessArtists").associate { p ->
-                    val (a, n) = p.split(PAIR)
-                    ArtistKey(a) to n.toInt()
-                },
+                lessLikeThisArtists = items("lessArtists").mapNotNull { p ->
+                    p.split(PAIR).takeIf { it.size == 2 }?.let { (a, n) -> n.toIntOrNull()?.let { ArtistKey(a) to it } }
+                }.toMap(),
                 suppressedReasons = items("suppressed").toSet(),
                 onboardingArtists = items("onboarding").map(::ArtistKey),
                 mutedClusters = anchors("mutedClusters"),
                 boostedClusters = anchors("boostedClusters"),
             )
             val exploration = items("exploration").takeIf { it.size == 2 }
-                ?.let { (a, b) -> ExplorationState(a.toDouble(), b.toDouble()) }
+                ?.let { (a, b) -> ExplorationState(a.toDoubleOrNull() ?: return@let null, b.toDoubleOrNull() ?: return@let null) }
                 ?: ExplorationState()
             val kept = runCatching { KeptShelvesCodec.decode(lines.drop(1)) }.getOrDefault(emptyList())
             TasteState(controls, exploration, items("recent").map(::TrackKey), kept)
