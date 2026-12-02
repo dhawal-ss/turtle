@@ -28,21 +28,44 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 
 /**
  * [PlayEventStore] in our own SQLite file, separate from upstream's `MusicDatabase` so upstream's
  * schema version and migrations never collide with ours. Plain androidx.sqlite (no Room codegen)
  * keeps the bridge build simple on every platform.
+ *
+ * The file is opened and migrated on first use, off the calling thread, so resolving the store on
+ * the UI thread costs no disk I/O.
  */
-class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore, OpenPlayCheckpoint {
-    private val connection: SQLiteConnection = driver.open(path)
+class SqlitePlayEventStore(
+    private val driver: SQLiteDriver,
+    private val path: String,
+) : PlayEventStore,
+    OpenPlayCheckpoint {
+    private var opened: SQLiteConnection? = null
+
+    /** Set by [close]; a closed store stays closed rather than quietly reopening the file. */
+    @Volatile private var closed = false
+    private val connection: SQLiteConnection get() = checkNotNull(opened) { "turtle.db used outside db{}" }
     private val mutex = Mutex()
     private val stream = MutableSharedFlow<PlayEvent>(extraBufferCapacity = 64)
 
     override val newEvents: SharedFlow<PlayEvent> = stream.asSharedFlow()
 
-    init {
-        migrate()
+    /** Call under [mutex]. A failed migration closes the file, so the next call tries again. */
+    private fun openLocked() {
+        if (opened != null) return
+        check(!closed) { "turtle.db is closed" }
+        val c = driver.open(path)
+        opened = c
+        try {
+            migrate()
+        } catch (t: Throwable) {
+            opened = null
+            runCatching { c.close() }
+            throw t
+        }
     }
 
     private fun migrate() {
@@ -279,7 +302,13 @@ class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore,
         saved?.copy(id = 0)
     }
 
-    private suspend fun <T> db(block: () -> T): T = withContext(Dispatchers.IO) { mutex.withLock { block() } }
+    private suspend fun <T> db(block: () -> T): T =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                openLocked()
+                block()
+            }
+        }
 
     override suspend fun append(event: PlayEvent): Long {
         val id = db { insert(event) }
@@ -307,6 +336,49 @@ class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore,
                 batchInsert(events)
             }
         }
+    }
+
+    /**
+     * Two steps: the stored songs are read first and matched outside the lock (a name-based match
+     * costs a regex and a Unicode normalization per song), then the matching keys go in one transaction.
+     */
+    override suspend fun deleteTracks(matching: (TrackMeta) -> Boolean): Int {
+        val metas =
+            db {
+                connection.prepare("SELECT DISTINCT track_key, title, artists FROM play_event").use { s ->
+                    val out = ArrayList<TrackMeta>()
+                    while (s.step()) {
+                        out += TrackMeta(TrackKey(s.getText(0)), s.getText(1), s.getText(2).split(ARTIST_SEPARATOR).filter { it.isNotEmpty() })
+                    }
+                    out
+                }
+            }
+        // A key goes only when every name it is stored under matches.
+        val keys = metas.groupBy { it.key.value }.filterValues { variants -> variants.all(matching) }.keys
+        if (keys.isEmpty()) return 0
+        return db {
+            var n = 0
+            transaction {
+                connection.prepare("DELETE FROM play_event WHERE track_key = ?").use { s ->
+                    for (k in keys) {
+                        s.bindText(1, k)
+                        s.step()
+                        s.reset()
+                        n += connection.prepare("SELECT changes()").use { if (it.step()) it.getLong(0).toInt() else 0 }
+                    }
+                }
+            }
+            n
+        }
+    }
+
+    override suspend fun deleteAllPlays(): Int = db {
+        var n = 0
+        transaction {
+            n = connection.prepare("SELECT COUNT(*) FROM play_event").use { if (it.step()) it.getLong(0).toInt() else 0 }
+            connection.execSQL("DELETE FROM play_event")
+        }
+        n
     }
 
     override suspend fun sourceRange(source: EventSource): SourceRange? = db {
@@ -479,7 +551,12 @@ class SqlitePlayEventStore(driver: SQLiteDriver, path: String) : PlayEventStore,
             }
         }
 
-    fun close() = connection.close()
+    /** Closing a store that was never used opens nothing; either way, later calls fail as before. */
+    fun close() {
+        closed = true
+        opened?.close()
+        opened = null
+    }
 
     private fun insert(e: PlayEvent, table: String = "play_event"): Long {
         connection.prepare(insertInto(table)).use { s ->

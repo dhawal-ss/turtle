@@ -45,6 +45,7 @@ import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
+import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_inf_fresh
@@ -60,11 +61,18 @@ import app.turtleplayer.ui.generated.resources.shell_set_advanced
 import app.turtleplayer.ui.generated.resources.shell_set_advanced_sub
 import app.turtleplayer.ui.generated.resources.shell_set_app_name
 import app.turtleplayer.ui.generated.resources.shell_set_built_on_body
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening_action
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening_body
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening_confirm
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening_done
+import app.turtleplayer.ui.generated.resources.shell_set_clear_listening_failed
 import app.turtleplayer.ui.generated.resources.shell_set_content
 import app.turtleplayer.ui.generated.resources.shell_credit_innertune_creator
 import app.turtleplayer.ui.generated.resources.shell_credit_metrolist_creator
 import app.turtleplayer.ui.generated.resources.shell_credit_turtle_creator
 import app.turtleplayer.ui.generated.resources.shell_credits_open
+import app.turtleplayer.ui.generated.resources.shell_set_crash_reports_body
 import app.turtleplayer.ui.generated.resources.shell_set_creator_name
 import app.turtleplayer.ui.generated.resources.shell_set_creator_role
 import app.turtleplayer.ui.generated.resources.shell_set_credits
@@ -199,22 +207,25 @@ private val KEEP_DISPLAY = listOf("densityScaleFactor", "enableLandscapeScaling"
 /** Desktop window behaviour (frame, Wayland scaling, tray) and the search shortcut. */
 private val KEEP_WINDOW = listOf("systemWindowFrame", "disableWaylandScaleFix", "minimizeToTrayOnClose", "desktopTrayToggleOnClick", "floatingSearch")
 
-/** Tabs Shell's navigation shows, the start tab, tablet bottom bar, song-row swipes and haptics. */
+/**
+ * Tabs Shell's navigation shows, the start tab, tablet bottom bar (Android only; desktop always shows
+ * Shell's layout), song-row swipes and haptics.
+ */
 private val KEEP_NAVIGATION =
     listOf("defaultOpenTab", "showHomeTab", "showSearchTab", "showLibraryTab", "forceBottomNavBar", "swipeToSong", "swipeToRemoveSong", "haptics")
+
+/** [KEEP_NAVIGATION] for this platform: desktop ignores the bottom-bar switch (ShellNavigation). */
+internal fun navigationKeep(desktop: Boolean): List<String> = if (desktop) KEEP_NAVIGATION - "forceBottomNavBar" else KEEP_NAVIGATION
 
 /**
  * Lyrics: Shell draws its own lyrics, so only fetching settings and the text size and line spacing it
  * reads apply (plus the sources, AI and romanization pages).
  */
-// The global offset is the one lyrics-behaviour setting Shell's own lyrics still obey (ShellLyrics
-// applies the stored value), so hiding it left a setting that worked with no way to reach it.
+// The global offset is the one lyrics-behaviour setting Shell's own lyrics obey: ShellLyricsFor adds it
+// to the song's own offset for the active line, word fill and tap-to-seek.
 private val KEEP_LYRICS_BEHAVIOR = setOf("preferWordSyncedLyrics", "globalLyricsOffset")
 private val KEEP_LYRICS_DISPLAY = setOf("lyricsTextSize", "lyricsLineSpacing")
 private val HIDE_LYRICS_GROUPS = setOf("alignment", "accessibility")
-
-/** Metrolist's Sentry crash reports go to Metrolist's servers. */
-private val HIDE_PRIVACY = setOf("sentry")
 
 /** Upstream pages kept as they are (reached from the pages above). */
 private val KEEP_SUBPAGES =
@@ -581,8 +592,36 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
     // Turtle stores no play while history is paused, the one playing when it is paused included; explicit votes still count.
     val pauseHistoryBody = stringResource(Res.string.shell_set_pause_history_body)
 
+    // The crash-report switch is upstream's; its toggle reaches SentryManager.setEnabled through the host.
+    // Upstream's description doesn't say who receives the reports: Metrolist's Sentry project, until
+    // Turtle has its own DSN.
+    val crashReportsBody = stringResource(Res.string.shell_set_crash_reports_body)
+
     fun SettingsItemRegistration.turtleDescribed() =
-        if (id == "pauseListenHistory" && description == null) copy(description = pauseHistoryBody) else this
+        when {
+            id == "pauseListenHistory" && description == null -> copy(description = pauseHistoryBody)
+            id == "sentry" -> copy(description = crashReportsBody)
+            else -> this
+        }
+    val clearTitle = stringResource(Res.string.shell_set_clear_listening)
+    val clearBody = stringResource(Res.string.shell_set_clear_listening_body)
+    val clearConfirm = stringResource(Res.string.shell_set_clear_listening_confirm)
+    val clearAction = stringResource(Res.string.shell_set_clear_listening_action)
+    val clearDone = stringResource(Res.string.shell_set_clear_listening_done)
+    val clearFailed = stringResource(Res.string.shell_set_clear_listening_failed)
+    // Turtle's own plays, deleted beside upstream's history settings; not offered where Turtle's module is not loaded.
+    val clearListening =
+        if (TurtleBridge.listeningAvailable) {
+            actionItem(
+                id = "clearTurtleListening",
+                title = clearTitle,
+                description = clearBody,
+                valueLabel = clearAction,
+                confirmationMessage = clearConfirm,
+            ) { settingsScope.launch { ShellSnackbar.show(if (TurtleBridge.clearListeningHistory()) clearDone else clearFailed) } }
+        } else {
+            null
+        }
     val privacy =
         raw[SettingsPageId.PRIVACY]?.let { page ->
             page.copy(
@@ -590,11 +629,16 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                 groups =
                     page.groups
                         .map { g ->
+                            val items = g.items.map { it.turtleDescribed() }
+                            // Right under "Pause listening history", or last when upstream drops that row.
+                            val extra = clearListening?.takeIf { g.id == "history" }
                             g.copy(
                                 items =
-                                    g.items
-                                        .filter { it.id !in HIDE_PRIVACY }
-                                        .map { it.turtleDescribed() },
+                                    when {
+                                        extra == null -> items
+                                        items.none { it.id == "pauseListenHistory" } -> items + extra
+                                        else -> items.flatMap { if (it.id == "pauseListenHistory") listOf(it, extra) else listOf(it) }
+                                    },
                             )
                         }.filter { it.items.isNotEmpty() },
             )
@@ -631,7 +675,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                 group(
                     "navigation",
                     stringResource(Res.string.shell_set_navigation),
-                    raw.pick(KEEP_NAVIGATION, SettingsPageId.APPEARANCE_NAVIGATION, SettingsPageId.APPEARANCE),
+                    raw.pick(navigationKeep(ShellPlatform.desktop), SettingsPageId.APPEARANCE_NAVIGATION, SettingsPageId.APPEARANCE),
                 ),
                 group("window", stringResource(Res.string.shell_set_window), raw.pick(KEEP_WINDOW, SettingsPageId.APPEARANCE)),
                 group("more", stringResource(Res.string.shell_set_more), moreLinks),

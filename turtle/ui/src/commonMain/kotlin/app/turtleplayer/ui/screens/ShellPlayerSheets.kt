@@ -68,6 +68,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,7 +114,13 @@ import app.turtleplayer.ui.generated.resources.shell_np_sleep_end_of_song
 import app.turtleplayer.ui.generated.resources.shell_np_sleep_on
 import app.turtleplayer.ui.generated.resources.shell_np_sleep_timer
 import app.turtleplayer.ui.generated.resources.shell_np_never_song
-import app.turtleplayer.ui.generated.resources.shell_np_never_done
+import app.turtleplayer.ui.generated.resources.shell_np_never_song_done
+import app.turtleplayer.ui.generated.resources.shell_np_never_artist_done
+import app.turtleplayer.ui.generated.resources.shell_np_play_again_next
+import app.turtleplayer.ui.generated.resources.shell_np_queue_plays_next
+import app.turtleplayer.ui.generated.resources.shell_np_queue_move_failed
+import app.turtleplayer.ui.generated.resources.shell_np_queued
+import app.turtleplayer.ui.generated.resources.shell_np_queued_next
 import app.turtleplayer.ui.generated.resources.shell_np_queue_left
 import app.turtleplayer.ui.generated.resources.shell_np_never_artist
 import app.turtleplayer.ui.generated.resources.shell_np_add_to_queue
@@ -124,10 +132,13 @@ import app.turtleplayer.ui.generated.resources.shell_sp_hours_minutes
 import app.turtleplayer.ui.generated.resources.shell_sp_minutes
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
+import com.metrolist.shared.api.lyrics.LyricsUtils
 import com.metrolist.shared.cast.CastConnectionStatus
 import com.metrolist.shared.model.LyricsEntry
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.displayThumbnailUrl
+import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.ui.menu.onSecondaryClick
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
 import org.jetbrains.compose.resources.stringResource
@@ -203,6 +214,8 @@ internal fun ShellQueueList(
     val removedText = stringResource(Res.string.shell_np_queue_removed)
     val clearedText = stringResource(Res.string.shell_np_queue_cleared)
     val undoText = stringResource(Res.string.shell_undo)
+    val playsNextText = stringResource(Res.string.shell_np_queue_plays_next)
+    val moveFailedText = stringResource(Res.string.shell_np_queue_move_failed)
     fun remove(indices: Set<Int>, message: String): Boolean {
         val edit = editor ?: return false
         // Settle the last undo first: the platforms keep one pending undo at a time.
@@ -211,14 +224,16 @@ internal fun ShellQueueList(
         ShellSnackbar.show(message, undoText, onAction = undo.restore, onDismiss = undo.discard)
         return true
     }
-    fun commit(order: List<Int>) {
+    // False when nothing moved: no reorder here, the same order, or the platform refused it.
+    fun commit(order: List<Int>): Boolean {
         val apply = editor?.reorder
         if (apply == null || order == upcoming || !apply(played + order)) {
             localOrder = null
-            return
+            return false
         }
         localOrder = order
         localFor = queue
+        return true
     }
 
     val scope = rememberCoroutineScope()
@@ -280,11 +295,16 @@ internal fun ShellQueueList(
             val key = rowKeys[position]
             val dragging = reorder.draggingKey == key
             val canReorder = editor?.reorder != null
+            val song = queue[index]
             QueueRow(
-                queue[index], playing = false, isPlaying = false,
+                song, playing = false, isPlaying = false,
                 onClick = { controller.playQueueIndex(index) },
                 onRemove = if (editor != null) ({ remove(setOf(index), removedText) }) else null,
                 onMove = if (canReorder) ({ to: Int -> commit(shown.moved(position, to)) }) else null,
+                // The snackbar is a polite live region, so screen readers hear the move too, or that it failed.
+                onPlayNext = if (canReorder && position > 0) ({ ShellSnackbar.show(if (commit(shown.moved(position, 0))) playsNextText else moveFailedText) }) else null,
+                onArtist = song.artists.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { id -> { services.openArtist(id) } },
+                onAddToPlaylist = { services.addToPlaylist(song) },
                 position = position,
                 count = shown.size,
                 handle = if (canReorder) ({ ReorderHandle(key, reorder, position, shown.size) { from, to -> commit(shown.moved(from, to)) } }) else null,
@@ -309,6 +329,9 @@ private fun QueueRow(
     position: Int = 0,
     count: Int = 0,
     handle: (@Composable () -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onArtist: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     val c = Shell.colors
     val (source, hovered) = rememberHover()
@@ -316,8 +339,14 @@ private fun QueueRow(
     val removeLabel = stringResource(Res.string.shell_np_remove_from_queue)
     val upLabel = stringResource(Res.string.shell_col_move_up)
     val downLabel = stringResource(Res.string.shell_col_move_down)
+    val playNextLabel = stringResource(Res.string.shell_np_play_next)
+    // Long-press or right-click: the row's own menu, as song rows elsewhere have.
+    var menu by remember { mutableStateOf(false) }
+    val hasMenu = onPlayNext != null || onArtist != null || onAddToPlaylist != null
+    val openMenu: (() -> Unit)? = if (hasMenu) ({ menu = true }) else null
     // Screen readers can't drag or swipe: the same edits as custom actions.
     val actions = buildList {
+        if (onPlayNext != null) add(CustomAccessibilityAction(playNextLabel) { onPlayNext(); true })
         if (onRemove != null) add(CustomAccessibilityAction(removeLabel) { onRemove() })
         if (onMove != null && position > 0) add(CustomAccessibilityAction(upLabel) { onMove(position - 1); true })
         if (onMove != null && position < count - 1) add(CustomAccessibilityAction(downLabel) { onMove(position + 1); true })
@@ -328,8 +357,10 @@ private fun QueueRow(
                 // The playing row pauses and resumes, so it says so rather than "activate".
                 .shellPressable(
                     onClick, label = song.title,
+                    onLongClick = openMenu,
                     onClickLabel = if (playing) stringResource(if (isPlaying) Res.string.shell_pause else Res.string.shell_play) else null,
                 )
+                .onSecondaryClick(openMenu)
                 .semantics { if (actions.isNotEmpty()) customActions = actions }
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -350,7 +381,23 @@ private fun QueueRow(
             }
             handle?.invoke()
         }
+        if (hasMenu) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                onPlayNext?.let { QueueMenuItem(Glyphs.Next, playNextLabel) { menu = false; it() } }
+                onAddToPlaylist?.let { QueueMenuItem(Glyphs.Add, stringResource(Res.string.shell_np_add_to_playlist)) { menu = false; it() } }
+                onArtist?.let { QueueMenuItem(Glyphs.Artist, stringResource(Res.string.shell_np_go_to_artist)) { menu = false; it() } }
+            }
+        }
     }
+}
+
+@Composable
+private fun QueueMenuItem(glyph: ImageVector, label: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Glyph(glyph, Shell.colors.ink2, 20.dp) },
+        onClick = onClick,
+    )
 }
 
 /**
@@ -422,8 +469,21 @@ internal fun ShellMoreActions(
     onToast: (String) -> Unit,
 ) {
     val sleepOn = services.sleepTimerActive()
-    // Blocking takes effect at once, so say so (and where to undo it) rather than closing silently.
-    val blockedText = stringResource(Res.string.shell_np_never_done)
+    // Queueing and blocking take effect at once, so say so, with Undo, rather than closing silently.
+    val undoText = stringResource(Res.string.shell_undo)
+    val queuedText = stringResource(Res.string.shell_np_queued)
+    val queuedNextText = stringResource(Res.string.shell_np_queued_next)
+    val neverSongText = stringResource(Res.string.shell_np_never_song_done)
+    fun confirmQueued(message: String, next: Boolean, before: List<SongItem>) {
+        val editor = services.queueEditor
+        if (editor == null) {
+            onToast(message)
+            return
+        }
+        ShellSnackbar.show(message, undoText, onAction = {
+            addedQueueIndex(controller.state.value, song.id, next, before)?.let { i -> editor.remove(setOf(i))?.discard?.invoke() }
+        })
+    }
     SheetHeader(song)
     ActionRow(Glyphs.Add, stringResource(Res.string.shell_np_add_to_playlist)) { onDone(); services.addToPlaylist(song) }
     song.artists.firstOrNull()?.id?.let { artistId ->
@@ -435,9 +495,22 @@ internal fun ShellMoreActions(
         ActionRow(Glyphs.Album, stringResource(Res.string.shell_np_go_to_album)) { onDone(); openAlbum(albumId) }
     }
     // Controlling what plays next is a Premium benefit on Spotify's mobile app and upstream has had it
-    // all along; Shell's menu was the only thing in the way.
-    ActionRow(Glyphs.Next, stringResource(Res.string.shell_np_play_next)) { onDone(); controller.playNext(listOf(song)) }
-    ActionRow(Glyphs.Queue, stringResource(Res.string.shell_np_add_to_queue)) { onDone(); controller.addToQueue(listOf(song)) }
+    // all along; Shell's menu was the only thing in the way. This is the song playing, so "Play next"
+    // plays it again; with Prevent duplicates on, the queue drops it and both rows would do nothing.
+    if (!com.metrolist.shared.settings.Settings.shared.preventDuplicateTracksInQueue) {
+        ActionRow(Glyphs.Next, stringResource(Res.string.shell_np_play_again_next)) {
+            onDone()
+            val before = controller.state.value.queue
+            controller.playNext(listOf(song))
+            confirmQueued(queuedNextText, next = true, before)
+        }
+        ActionRow(Glyphs.Queue, stringResource(Res.string.shell_np_add_to_queue)) {
+            onDone()
+            val before = controller.state.value.queue
+            controller.addToQueue(listOf(song))
+            confirmQueued(queuedText, next = false, before)
+        }
+    }
     ActionRow(Glyphs.Radio, stringResource(Res.string.shell_np_start_radio)) { onDone(); ShellActions.startRadio(controller, song) }
     services.download?.let { download ->
         val done = services.isDownloaded(song.id)
@@ -446,18 +519,40 @@ internal fun ShellMoreActions(
     services.share?.let { share -> ActionRow(Glyphs.Share, stringResource(Res.string.shell_np_share)) { onDone(); share(song) } }
     ActionRow(Glyphs.Sleep, stringResource(if (sleepOn) Res.string.shell_np_sleep_on else Res.string.shell_np_sleep_timer), accent = sleepOn) { onShow(PlayerSurface.SLEEP) }
     // Spicetify's Trash Bin, built in: a hard block that holds everywhere (radio, mixes, search), unlike "less like this".
+    // Undo puts back only what this tap changed (a like it removed, a block it added, a Turtle mark it
+    // made), then the song.
     ActionRow(Glyphs.Less, stringResource(Res.string.shell_np_never_song)) {
         onDone()
-        com.metrolist.shared.state.SongLikeState.dislike(song)
+        val likes = com.metrolist.shared.state.SongLikeState
+        val wasLiked = likes.isLiked(song.id)
+        val wasCurrent = controller.state.value.currentSong?.id == song.id
+        val wasMarked = app.turtleplayer.bridge.TurtleBridge.isMarked(song)
+        val disliked = likes.dislike(song)
         ShellActions.lessLikeThis(controller, song)
-        onToast(blockedText)
+        ShellSnackbar.show(neverSongText, undoText, onAction = {
+            // Unblocked before the replay: the platforms filter blocked songs out of play().
+            if (disliked) {
+                likes.removeDislike(song.id)
+                if (wasLiked) likes.addLike(song)
+            }
+            ShellActions.undoLessLikeThis(controller, song, returnTo = wasCurrent, takeBackMark = !wasMarked)
+        })
     }
     song.artists.firstOrNull()?.takeIf { !it.id.isNullOrBlank() }?.let { artist ->
+        val neverArtistText = stringResource(Res.string.shell_np_never_artist_done, artist.name)
         ActionRow(Glyphs.Close, stringResource(Res.string.shell_np_never_artist, artist.name)) {
             onDone()
-            com.metrolist.shared.settings.BlockedContent.blockArtist(artist)
+            val blocked = com.metrolist.shared.settings.BlockedContent
+            val artistId = artist.id.orEmpty()
+            val wasBlocked = blocked.isArtistBlocked(artistId)
+            val wasCurrent = controller.state.value.currentSong?.id == song.id
+            val wasMarked = app.turtleplayer.bridge.TurtleBridge.isMarked(song)
+            blocked.blockArtist(artist)
             ShellActions.lessLikeThis(controller, song)
-            onToast(blockedText)
+            ShellSnackbar.show(neverArtistText, undoText, onAction = {
+                if (!wasBlocked) blocked.unblockArtist(artistId)
+                ShellActions.undoLessLikeThis(controller, song, returnTo = wasCurrent, takeBackMark = !wasMarked)
+            })
         }
     }
 }
@@ -600,7 +695,10 @@ internal fun SurfaceHeader(title: String, subtitle: String?, onClose: () -> Unit
     }
 }
 
-/** Lyrics for whatever is playing, loading them on first show. */
+/**
+ * Lyrics for whatever is playing, loading them on first show. The offset is the song's own plus the
+ * global lyrics offset from Settings, as upstream's lyrics apply them.
+ */
 @Composable
 internal fun ShellLyricsFor(song: SongItem, services: ShellPlayerServices, live: LivePosition, onSeek: (Long) -> Unit, modifier: Modifier, compact: Boolean, contentPadding: PaddingValues = PaddingValues(0.dp)) {
     LaunchedEffect(song.id) { services.ensureLyrics(song) }
@@ -608,7 +706,7 @@ internal fun ShellLyricsFor(song: SongItem, services: ShellPlayerServices, live:
         entries = services.lyrics(),
         loading = services.lyricsLoading(),
         position = { live.ms },
-        offsetMs = services.lyricsOffsetMs(),
+        offsetMs = LyricsUtils.combinedLyricsOffsetMs(services.lyricsOffsetMs(), Settings.shared.globalLyricsOffsetMs),
         onSeek = onSeek,
         modifier = modifier,
         contentPadding = contentPadding,

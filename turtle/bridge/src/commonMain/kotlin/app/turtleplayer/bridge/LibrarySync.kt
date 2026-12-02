@@ -10,6 +10,7 @@ import app.turtleplayer.taste.SavedTrack
 import app.turtleplayer.taste.TrackCatalog
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.toSongItem
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.FlowPreview
@@ -27,7 +28,8 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Mirrors upstream's song table into our search index and the taste engine's catalog. Songs in the
  * library are indexed as LIBRARY, songs only played before as HISTORY. Re-runs whenever the table
- * changes (debounced), so edits, likes and downloads show up without app restarts.
+ * changes, so edits, likes and downloads show up without app restarts: the first snapshot at once,
+ * later changes debounced.
  */
 class LibrarySync(
     private val database: () -> MusicDatabase,
@@ -39,8 +41,12 @@ class LibrarySync(
     private var byArtist: Map<ArtistKey, List<TrackMeta>> = emptyMap()
     // What is in the search index now, so a table change (which happens on every play) only re-indexes the diff.
     private var indexed: Map<TrackKey, Pair<TrackMeta, Set<LocalSource>>> = emptyMap()
+    // What can play offline, for search's local stage (see playableOffline).
+    private var localIds: Set<String> = emptySet()
+    private var storedIds: Set<String> = emptySet()
     private var synced = false
     private val savedFlow = MutableStateFlow<List<SavedTrack>?>(null)
+    private val firstSync = CompletableDeferred<Unit>()
 
     /**
      * The listener's liked and library songs (YouTube Music likes sync into the same table), for the
@@ -51,9 +57,24 @@ class LibrarySync(
     /** True once the first full sync finished, so searches never see a half-built index. */
     suspend fun isReady(): Boolean = mutex.withLock { synced }
 
+    /** Returns once the first full sync finished. */
+    suspend fun awaitReady() {
+        firstSync.await()
+    }
+
     @OptIn(FlowPreview::class)
     fun start(scope: CoroutineScope): Job = scope.launch {
-        database().dao().allSongs().debounce(DEBOUNCE_MS).collect { rows ->
+        // The first snapshot is mirrored at once (a zero timeout emits immediately), so Home's fresh
+        // shelves need not wait out the debounce; later changes stay debounced.
+        var first = true
+        database().dao().allSongs().debounce {
+            if (first) {
+                first = false
+                0L
+            } else {
+                DEBOUNCE_MS
+            }
+        }.collect { rows ->
             val songs = rows.map { it.toSongItem() to sourcesOf(it.song.inLibrary != null, it.song.totalPlayTime) }
             val metas = songs.map { (song, sources) -> Triple(song, song.toTrackMeta(), sources) }
             cache.replaceLibrary(songs.map { it.first })
@@ -75,14 +96,26 @@ class LibrarySync(
                 val at = (if (song.liked) song.likedDate else null) ?: song.inLibrary ?: song.dateModified ?: song.date
                 SavedTrack(metas[i].second, kind, at?.epochMs() ?: 0L)
             }.sortedBy { it.meta.key.value }
+            val local = rows.filter { it.song.isLocal }.mapTo(HashSet()) { it.song.id }
+            val stored = rows.filter { it.song.isDownloaded || it.song.isCached }.mapTo(HashSet()) { it.song.id }
             mutex.withLock {
                 indexed = current
+                localIds = local
+                storedIds = stored
                 synced = true
                 byKey = metas.associate { it.second.key to it.second }
                 byArtist = metas.map { it.second }.groupBy { it.artistKey }
             }
+            firstSync.complete(Unit)
         }
     }
+
+    /**
+     * Song ids that can play offline, as upstream's internal `Song.isAvailableOffline` decides
+     * (OfflineMedia.kt): local files always; otherwise desktop's OfflineSongAvailability ids when
+     * [available] is given, else the song table's downloaded or cached flags.
+     */
+    suspend fun playableOffline(available: Set<String>?): Set<String> = mutex.withLock { localIds + (available ?: storedIds) }
 
     override suspend fun meta(key: TrackKey): TrackMeta? = mutex.withLock { byKey[key] }
         ?: if (key.scheme == TrackKey.YOUTUBE) cache.get(key.id)?.toTrackMeta() else null
@@ -96,7 +129,8 @@ class LibrarySync(
         if (playTimeMs > 0 || !inLibrary) add(LocalSource.HISTORY)
     }
 
-    private fun LocalDateTime.epochMs(): Long = toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+    /** Upstream writes likedDate, inLibrary and dateModified as UTC wall time. */
+    private fun LocalDateTime.epochMs(): Long = toInstant(TimeZone.UTC).toEpochMilliseconds()
 
     private companion object {
         const val DEBOUNCE_MS = 2_000L

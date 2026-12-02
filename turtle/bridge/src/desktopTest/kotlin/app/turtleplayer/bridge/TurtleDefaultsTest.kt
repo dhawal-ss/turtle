@@ -1,8 +1,12 @@
 package app.turtleplayer.bridge
 
+import com.metrolist.shared.model.LyricsProvider
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.fail
 
 class TurtleDefaultsTest {
     private val prefs = HashMap<String, String>()
@@ -32,5 +36,51 @@ class TurtleDefaultsTest {
         run(listOf(broken, fine))
         assertEquals("applied", prefs["broken"])
         assertEquals(1, later)
+    }
+
+    private val allButPaxsenix = LyricsProvider.userConfigurable.toSet() - LyricsProvider.PAXSENIX
+    private val defaultOrder = LyricsProvider.userConfigurable.joinToString(",") { it.name }
+
+    private fun withoutPaxsenix(orderCsv: String, enabledCsv: String) =
+        TurtleDefaults.enabledLyricsProvidersWithout(LyricsProvider.PAXSENIX, orderCsv, enabledCsv)
+
+    @Test
+    fun paxsenixIsOffWhenTheListenerNeverChoseSources() {
+        val csv = withoutPaxsenix(defaultOrder, "")
+        assertEquals(allButPaxsenix, LyricsProvider.parseEnabledFromStoredCsv(csv))
+        assertFalse("PAXSENIX" in csv)
+    }
+
+    @Test
+    fun aLegacyDefaultCsvAlsoLosesOnlyPaxsenix() {
+        // Upstream reads this old default as all on.
+        val csv = withoutPaxsenix(defaultOrder, "BETTERLYRICS,UNISON,LRCLIB,KUGOU,PAXSENIX,LYRICSPLUS,ZEMER")
+        assertEquals(allButPaxsenix, LyricsProvider.parseEnabledFromStoredCsv(csv))
+    }
+
+    @Test
+    fun theListenersOwnChoiceIsKeptApartFromPaxsenix() {
+        assertEquals("LRCLIB", withoutPaxsenix(defaultOrder, "LRCLIB,PAXSENIX"))
+        assertTrue(withoutPaxsenix("KUGOU,LRCLIB", "").startsWith("KUGOU,LRCLIB"), "the listener's order is kept")
+    }
+
+    @Test
+    fun onlyPaxsenixEnabledBecomesNone() {
+        val csv = withoutPaxsenix(defaultOrder, "PAXSENIX")
+        assertEquals("NONE", csv)
+        assertTrue(LyricsProvider.parseEnabledFromStoredCsv(csv).isEmpty(), "none on, not all on")
+    }
+
+    @Test
+    fun aStoredSpotifySessionIsForgotten() {
+        var saved: String? = null
+        val forgot = TurtleDefaults.forgetSpotifySession({ "{\"cookies\":{\"sp_dc\":\"x\"}}" }, { saved = it })
+        assertTrue(forgot)
+        assertEquals("", saved)
+    }
+
+    @Test
+    fun noSpotifySessionMeansNoWrite() {
+        assertFalse(TurtleDefaults.forgetSpotifySession({ "" }, { fail("wrote $it") }))
     }
 }

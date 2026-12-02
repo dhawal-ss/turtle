@@ -185,4 +185,55 @@ class TurtleSearchTest {
         assertTrue(local.summaries.first().isTopResult)
         assertNull(turtle.local("zzzz qqqq"), "nothing in the library matches")
     }
+
+    @Test
+    fun offlineLocalStageKeepsOnlyPlayableSongs() = runBlocking {
+        // Offline, the library index still holds every song the listener ever browsed or queued; only
+        // downloaded, cached or local ones can play.
+        val library = LocalLibrary()
+        val studio = song("lib1", "Under Pressure", "Queen")
+        val live = song("lib2", "Under Pressure (Live)", "Queen")
+        listOf(studio, live).forEach { library.upsert(it.toTrackMeta(), setOf(LocalSource.LIBRARY)) }
+        val cache = SongCache().apply { replaceLibrary(listOf(studio, live)) }
+        val turtle = TurtleSearch(library, InMemoryPlayEventStore(), cache)
+
+        val offline = assertNotNull(turtle.local("under pressure", playable = setOf("lib2")))
+        val ids = offline.summaries.flatMap { it.items }.map { it.id }
+        assertTrue(ids.isNotEmpty() && ids.all { it == "lib2" }, "a song that cannot play offline came back: $ids")
+        // The engine's top (the studio take) cannot play, so the best one that can takes the top spot.
+        assertTrue(offline.summaries.first().isTopResult)
+        assertEquals("lib2", offline.summaries.first().items.single().id)
+
+        // Nothing playable: null, so Search falls back to upstream's own offline page.
+        assertNull(turtle.local("under pressure", playable = emptySet()))
+        // Online, nothing is filtered.
+        val online = assertNotNull(turtle.local("under pressure")).summaries.flatMap { it.items }.map { it.id }
+        assertEquals(setOf("lib1", "lib2"), online.toSet())
+    }
+
+    @Test
+    fun localizedSectionsAreReplacedNotDuplicated() = runBlocking {
+        // Content language Spanish: YouTube titles its shelves "Canciones" and "Artistas", which no English
+        // title match catches, so they once passed through beside our own Songs and Artists.
+        val clip = song("v8", "Reacción en directo", "Some Channel", type = "MUSIC_VIDEO_TYPE_UGC")
+        val videos = SearchSummary("Vídeos", listOf(clip))
+        val playlists = SearchSummary("Listas de la comunidad", listOf(PlaylistItem(id = "VLbr", title = "Queen hits", thumbnail = null)))
+        val spanish = SearchSummaryPage(
+            listOf(
+                SearchSummary("", listOf(karaoke), isTopResult = true),
+                SearchSummary("Canciones", listOf(live, official)),
+                SearchSummary("Artistas", listOf(queen)),
+                videos,
+                playlists,
+            ),
+        )
+        val result = assertNotNull(search().rerank("bohemian rhapsody", spanish))
+        val ids = result.summaries.flatMap { it.items }.map { it.id }
+        for (id in listOf("k1", "q1", "q2", "UCqueen")) assertEquals(1, ids.count { it == id }, "$id shown more than once: ${result.summaries}")
+        assertTrue(result.summaries.none { it.title == "Canciones" || it.title == "Artistas" }, "a localized duplicate section was kept")
+        assertTrue(result.summaries.any { it.title == "Songs" })
+        // Video and playlist shelves are not ours to replace.
+        assertTrue(videos in result.summaries, "the videos shelf was dropped")
+        assertTrue(playlists in result.summaries, "the playlists shelf was dropped")
+    }
 }

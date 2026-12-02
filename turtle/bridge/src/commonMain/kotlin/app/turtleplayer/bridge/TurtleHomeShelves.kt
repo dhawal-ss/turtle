@@ -76,11 +76,24 @@ class TurtleHomeShelves(
     @Volatile
     private var abouts: Map<String, MixAbout> = emptyMap()
 
-    fun start(scope: CoroutineScope) {
+    // Set from start() until the library's first sync: fresh builds resolve through the library
+    // mirror, so a half-mirrored library is never kept as the day's shelves.
+    @Volatile
+    private var buildsHeld = false
+
+    /**
+     * Shows the saved kept shelves at once (they need only our database), then builds fresh ones once
+     * [libraryReady] returns. Refreshes asked for in between do nothing; the build after it covers them.
+     */
+    fun start(
+        scope: CoroutineScope,
+        libraryReady: suspend () -> Unit = {},
+    ) {
         scope.launch {
             // Saved songs, then Turtle's rows from disk, in one hold of the lock: a refresh() from
             // elsewhere (fresh releases) cannot slip a network build in before the first paint.
             refreshLock.withLock {
+                buildsHeld = true
                 restoreLocked()
                 try {
                     publishLocked(taste.keptShelves())
@@ -91,6 +104,8 @@ class TurtleHomeShelves(
                 }
                 ready = true
             }
+            libraryReady()
+            refreshLock.withLock { buildsHeld = false }
             refresh()
             var playsSinceRefresh = 0
             events.newEvents.collect {
@@ -108,9 +123,25 @@ class TurtleHomeShelves(
         }
     }
 
-    /** Builds, shows and saves the shelves. Does nothing until [restore] has run, so startup never saves defaults over the saved state. */
+    /**
+     * Builds, shows and saves the shelves. Does nothing until [restore] has run, so startup never saves
+     * defaults over the saved state, nor while [start] waits for the library's first sync.
+     */
     suspend fun refresh() = refreshLock.withLock {
-        if (!restored) return@withLock
+        if (!restored || buildsHeld) return@withLock
+        val fromEngine = taste.homeShelves()
+        publishLocked(fromEngine)
+        persistLocked(fromEngine)
+    }
+
+    /**
+     * Forgets the kept shelves and builds them again, in one hold of the lock: a build already running
+     * finishes first, so its shelves, planned from the history before, are not kept over this one.
+     * While [start] holds builds, does nothing: the first build comes after and reads the history as it is.
+     */
+    suspend fun rebuild() = refreshLock.withLock {
+        if (!restored || buildsHeld) return@withLock
+        taste.refreshShelves()
         val fromEngine = taste.homeShelves()
         publishLocked(fromEngine)
         persistLocked(fromEngine)

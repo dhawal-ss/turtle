@@ -479,6 +479,45 @@ class PlayerObserverTest {
             assertEquals(listOf("home-yt/-/-/row1", null), store.since(0).map { it.surfaceDetail })
         }
 
+    @Test
+    fun extendedAttributionTagsAppendedSongs() =
+        runBlocking {
+            val store = InMemoryPlayEventStore()
+            val observer = observer(store)
+            val current = MutableStateFlow<SongItem?>(null)
+            observer.attach(scope, current, MutableStateFlow(true), MutableSharedFlow<Unit>())
+            observer.attribute(mapOf("a" to "smart-shuffle/-/-", "b" to "smart-shuffle/-/-"))
+            current.value = song("a")
+            observer.settle("a")
+            // Smart Shuffle appends its recommendations once they are in.
+            assertTrue(observer.extendAttribution(mapOf("r" to radioTag), observer.occurrence()))
+            current.value = song("r")
+            observer.settle("r")
+            current.value = song("b")
+            observer.settle("b")
+            current.value = null
+            observer.settle(null)
+            assertEquals(listOf("smart-shuffle/-/-", radioTag, "smart-shuffle/-/-"), store.since(0).map { it.surfaceDetail })
+        }
+
+    @Test
+    fun extendingAfterANewOccurrenceDoesNothing() =
+        runBlocking {
+            val store = InMemoryPlayEventStore()
+            val observer = observer(store)
+            val current = MutableStateFlow<SongItem?>(null)
+            observer.attach(scope, current, MutableStateFlow(true), MutableSharedFlow<Unit>())
+            observer.attribute(mapOf("a" to "smart-shuffle/-/-"))
+            val gen = observer.occurrence()
+            observer.beginOccurrence() // the listener started something else first
+            assertTrue(!observer.extendAttribution(mapOf("r" to radioTag), gen))
+            current.value = song("r")
+            observer.settle("r")
+            current.value = null
+            observer.settle(null)
+            assertEquals(listOf<String?>(null), store.since(0).map { it.surfaceDetail })
+        }
+
     /** The play in progress as last saved; starts as a play saved by an earlier checkpoint. */
     private class SavedPlay : OpenPlayCheckpoint {
         @Volatile

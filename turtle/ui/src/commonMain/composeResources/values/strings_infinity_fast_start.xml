@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Infinity Mix play button while the mix's opening songs are starting (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_inf_opening">Starting the Infinity Mix</string>
+</resources>

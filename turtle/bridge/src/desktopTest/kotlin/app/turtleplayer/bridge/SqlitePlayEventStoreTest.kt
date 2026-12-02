@@ -13,12 +13,14 @@ import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
+import app.turtleplayer.events.listeningIdentity
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -263,6 +265,30 @@ class SqlitePlayEventStoreTest {
             assertEquals(8L, version)
         }
 
+    @Test
+    fun constructingTheStoreTouchesNoDisk() =
+        runTest {
+            val file = tempDbFile()
+            // Koin may resolve the store on the UI thread: the open and the migrations wait for first use.
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            assertFalse(file.exists())
+            assertEquals(0L, store.count())
+            assertTrue(file.exists())
+            store.close()
+            val version =
+                JdbcSQLiteDriver().open(file.absolutePath).let { c ->
+                    c
+                        .prepare("PRAGMA user_version")
+                        .use {
+                            it.step()
+                            it.getLong(0)
+                        }.also { c.close() }
+                }
+            assertEquals(8L, version)
+            // Closing a store that was never used is a no-op.
+            SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath).close()
+        }
+
     private fun tempDbFile() =
         File.createTempFile("turtle", ".db").apply {
             delete()
@@ -436,6 +462,73 @@ class SqlitePlayEventStoreTest {
             // Skipping past an unknown artist does not make them one the listener discovered.
             store.append(by("Barely Sampled", "d", 9_000).let { it.copy(msPlayed = 4_000) })
             assertEquals(1, store.artistsFirstHeardSince(5_000))
+            store.close()
+        }
+
+    @Test
+    fun deleteTracksDeletesMatchingKeysAtomicallyAcrossSources() =
+        runTest {
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+            val a = event("a", 1_000)
+            // The same song as an import keys it: by name, not by YouTube id.
+            val importedA = a.copy(track = a.track.copy(key = TrackKey.fromMeta(a.track.primaryArtist, a.track.title)), source = EventSource.SPOTIFY_IMPORT)
+            store.append(a)
+            store.append(event("a", 2_000))
+            store.append(event("b", 3_000))
+            store.replaceSource(EventSource.SPOTIFY_IMPORT, listOf(importedA.copy(startedAtMs = 500)))
+            store.appendFeedback(TrackFeedback(track = a.track, kind = TrackFeedbackKind.NOT_INTERESTED, atMs = 4_000))
+
+            val deleted = store.deleteTracks { listeningIdentity(it) == listeningIdentity(a.track) }
+
+            assertEquals(3, deleted)
+            assertEquals(listOf("yt:b"), store.since(0).map { it.trackKey.value })
+            assertNull(store.sourceRange(EventSource.SPOTIFY_IMPORT))
+            assertEquals(1, store.feedbackSince(0).size)
+            assertEquals(0, store.deleteTracks { false })
+            store.close()
+        }
+
+    @Test
+    fun deleteTracksKeepsAKeyAlsoStoredUnderAnotherSongsName() =
+        runTest {
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+            val a = event("abc", 1_000)
+            store.append(a)
+            // The same upload under a later name, which is another upload's.
+            store.append(event("abc", 2_000).let { it.copy(track = it.track.copy(title = "Title xyz")) })
+            val b = event("xyz", 3_000)
+            store.append(b)
+
+            assertEquals(1, store.deleteTracks { listeningIdentity(it) == listeningIdentity(b.track) })
+            assertEquals(listOf("yt:abc", "yt:abc"), store.since(0).map { it.trackKey.value })
+            // Named by its key, as the listening page grouped it, the upload goes whole.
+            assertEquals(2, store.deleteTracks { it.key == a.track.key || listeningIdentity(it) == listeningIdentity(a.track) })
+            assertEquals(0L, store.count())
+            store.close()
+        }
+
+    @Test
+    fun deleteAllPlaysLeavesFeedbackPrefsAndThePlayInProgress() =
+        runTest {
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+            store.append(event("a", 1_000))
+            store.appendAll(listOf(event("b", 2_000, EventSource.SPOTIFY_IMPORT)))
+            // The Metrolist import's state, which keeps a cleared history from coming back.
+            store.setPref("metrolist_history_mark_v2", "3:9")
+            store.setPref("metrolist_history_cutoff", "1")
+            store.setPref("metrolist_history_cleared_at", "5")
+            store.appendFeedback(TrackFeedback(track = event("a", 0).track, kind = TrackFeedbackKind.ADDED_TO_PLAYLIST, atMs = 3_000))
+            val open = event("playing", 4_000).copy(endReason = EndReason.STOPPED)
+            store.save(open)
+
+            assertEquals(2, store.deleteAllPlays())
+
+            assertEquals(0L, store.count())
+            assertEquals("3:9", store.pref("metrolist_history_mark_v2"))
+            assertEquals("1", store.pref("metrolist_history_cutoff"))
+            assertEquals("5", store.pref("metrolist_history_cleared_at"))
+            assertEquals(1, store.feedbackSince(0).size)
+            assertEquals(open, store.take())
             store.close()
         }
 }

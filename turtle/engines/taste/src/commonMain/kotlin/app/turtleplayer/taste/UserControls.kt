@@ -51,8 +51,10 @@ data class UserControls(
     val boostedClusters: List<ClusterAnchor> = emptyList(),
     /** Tracks marked "less like this": never recommended again. */
     val lessLikeThisTracks: Set<TrackKey> = emptySet(),
-    /** Artists marked "less like this" with how many times; each mark lowers their score further. */
+    /** Artists marked "less like this": one mark per marked track, two per artist mark; each lowers their score further. */
     val lessLikeThisArtists: Map<ArtistKey, Int> = emptyMap(),
+    /** The artist each marked track's mark went to. Tracks marked by older builds may be missing. */
+    val lessLikeThisTrackArtists: Map<TrackKey, ArtistKey> = emptyMap(),
     /** [Reason.key]s of shelves or reasons the listener dismissed. */
     val suppressedReasons: Set<String> = emptySet(),
     /** Favourite artists from onboarding; carry recommendations until history exists. */
@@ -78,11 +80,20 @@ sealed interface LessLikeThis {
     data class ForReason(val reason: Reason) : LessLikeThis
 }
 
+/**
+ * Marking a track that is already marked changes nothing, so one tap (the instant apply plus its
+ * marked play when it closes) adds exactly one artist mark, and [undo] of that track takes it back.
+ */
 fun UserControls.apply(feedback: LessLikeThis): UserControls = when (feedback) {
-    is LessLikeThis.Track -> copy(
-        lessLikeThisTracks = lessLikeThisTracks + feedback.track,
-        lessLikeThisArtists = lessLikeThisArtists + (feedback.artist to (lessLikeThisArtists[feedback.artist] ?: 0) + 1),
-    )
+    is LessLikeThis.Track -> if (feedback.track in lessLikeThisTracks) {
+        this
+    } else {
+        copy(
+            lessLikeThisTracks = lessLikeThisTracks + feedback.track,
+            lessLikeThisArtists = lessLikeThisArtists + (feedback.artist to (lessLikeThisArtists[feedback.artist] ?: 0) + 1),
+            lessLikeThisTrackArtists = lessLikeThisTrackArtists + (feedback.track to feedback.artist),
+        )
+    }
     is LessLikeThis.Artist -> copy(
         lessLikeThisArtists = lessLikeThisArtists + (feedback.artist to (lessLikeThisArtists[feedback.artist] ?: 0) + 2),
     )
@@ -108,15 +119,20 @@ fun UserControls.hidden(): List<Hidden> =
         suppressedReasons.map { Hidden.Shelf(it) }
 
 /**
- * Takes one back: the track leaves lessLikeThisTracks and its artist's mark count drops by one
- * (removed at 0); an artist is unmuted; a shelf reason is no longer suppressed.
+ * Takes one back: the track leaves lessLikeThisTracks and the mark count of the artist its mark went
+ * to (else [Hidden.Track.artist]) drops by one (removed at 0); an artist is unmuted; a shelf reason
+ * is no longer suppressed. Undoing a track that is not marked changes nothing, so a repeated undo
+ * cannot take a mark another track added.
  */
 fun UserControls.undo(target: Hidden): UserControls = when (target) {
-    is Hidden.Track -> {
-        val artist = target.artist
+    is Hidden.Track -> if (target.track !in lessLikeThisTracks) {
+        this
+    } else {
+        val artist = lessLikeThisTrackArtists[target.track] ?: target.artist
         val marks = artist?.let { lessLikeThisArtists[it] }
         copy(
             lessLikeThisTracks = lessLikeThisTracks - target.track,
+            lessLikeThisTrackArtists = lessLikeThisTrackArtists - target.track,
             lessLikeThisArtists = when {
                 artist == null || marks == null -> lessLikeThisArtists
                 marks <= 1 -> lessLikeThisArtists - artist
@@ -126,4 +142,39 @@ fun UserControls.undo(target: Hidden): UserControls = when (target) {
     }
     is Hidden.Artist -> copy(mutedArtists = mutedArtists - target.artist)
     is Hidden.Shelf -> copy(suppressedReasons = suppressedReasons - target.reasonKey)
+}
+
+/**
+ * Caps each artist's mark count at their marked tracks, repairing counts saved when one tap counted
+ * twice. A track's artist is the one its mark went to, else [artistOf]'s, which is then recorded.
+ * A track neither knows (null) may be any one artist's: those tracks keep marks only while they can
+ * account for every mark the known tracks do not; otherwise each artist keeps its known tracks' marks.
+ * Marks from [LessLikeThis.Artist] (unused by the app) do not survive it.
+ */
+fun UserControls.capArtistMarks(artistOf: (TrackKey) -> ArtistKey?): UserControls {
+    if (lessLikeThisArtists.isEmpty()) return this
+    var unknown = 0
+    val known = HashMap<ArtistKey, Int>()
+    val trackArtists = LinkedHashMap<TrackKey, ArtistKey>()
+    for (t in lessLikeThisTracks) {
+        val a = lessLikeThisTrackArtists[t] ?: artistOf(t)
+        if (a == null) {
+            unknown++
+        } else {
+            known[a] = (known[a] ?: 0) + 1
+            trackArtists[t] = a
+        }
+    }
+    var excess = 0
+    for ((a, n) in lessLikeThisArtists) excess += maxOf(0, n - (known[a] ?: 0))
+    val capped = LinkedHashMap<ArtistKey, Int>()
+    for ((a, n) in lessLikeThisArtists) {
+        val m = if (unknown >= excess) n else minOf(n, known[a] ?: 0)
+        if (m > 0) capped[a] = m
+    }
+    return if (capped == lessLikeThisArtists && trackArtists == lessLikeThisTrackArtists) {
+        this
+    } else {
+        copy(lessLikeThisArtists = capped, lessLikeThisTrackArtists = trackArtists)
+    }
 }

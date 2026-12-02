@@ -63,6 +63,7 @@ import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.components.ShellSnackbarHost
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
+import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellTheme
 import com.metrolist.shared.turtle.NavigationSlot
 import com.metrolist.shared.turtle.NavigationSlotItem
@@ -88,10 +89,13 @@ private fun glyphFor(item: NavigationSlotItem, selected: Boolean): ImageVector {
 /**
  * Shell's top-level navigation: a Spotify-style tab bar on phones, a calm rail on desktop and
  * tablets. Upstream's header and footer (desktop sidebar extras) are kept in the rail.
+ *
+ * Desktop always gets Shell's three-panel layout: upstream's "Force bottom navigation bar" applies to
+ * phones and tablets only, since on desktop it would swap the layout for phone tabs.
  */
 @Composable
 fun ShellNavigation(slot: NavigationSlot) = ShellTheme {
-    if (slot.bottomBar) BottomTabs(slot) else Rail(slot)
+    if (slot.bottomBar && !ShellPlatform.desktop) BottomTabs(slot) else Rail(slot)
 }
 
 @Composable

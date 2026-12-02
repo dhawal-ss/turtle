@@ -136,6 +136,7 @@ import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellShapes
 import app.turtleplayer.ui.theme.ShellTheme
+import app.turtleplayer.ui.theme.readableTint
 import com.metrolist.shared.generated.resources.explicit
 import com.metrolist.shared.generated.resources.Res as SharedRes
 import com.metrolist.shared.model.AlbumItem
@@ -152,11 +153,14 @@ import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.turtle.SearchSlot
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
-private val GENRE_TINTS = listOf(0xFF3E6FD8, 0xFFC4577A, 0xFF8A4FD1, 0xFF2E7E9E, 0xFFB7792B, 0xFFC2412E, 0xFF3B3F8F, 0xFF2E9E7A).map { Color(it) }
+// Darkened where needed so the tiles' white labels read (see GenreTints on Explore).
+internal val GENRE_TINTS = listOf(0xFF3E6FD8, 0xFFC4577A, 0xFF8A4FD1, 0xFF2E7E9E, 0xFFB7792B, 0xFFC2412E, 0xFF3B3F8F, 0xFF2E9E7A)
+    .map { readableTint(Color(it), listOf(Color.White)) }
 private val GENRES = listOf(Res.string.shell_genre_1, Res.string.shell_genre_2, Res.string.shell_genre_3, Res.string.shell_genre_4, Res.string.shell_genre_5, Res.string.shell_genre_6, Res.string.shell_genre_7, Res.string.shell_genre_8)
 private val VIBES = listOf(Res.string.shell_vibe_1, Res.string.shell_vibe_2, Res.string.shell_vibe_3, Res.string.shell_vibe_4)
 private val FILTERS: List<Pair<SearchFilter?, StringResource>> = listOf(
@@ -175,6 +179,11 @@ private val PODCAST_FILTERS: List<Pair<SearchFilter?, StringResource>> = listOf(
 
 /** Only the first results rise in (H-Motion); the rest of a long list appears without delay. */
 private const val RISE_COUNT = 8
+
+/** As-you-type library rows wait this long after a keystroke, so a fast typist runs one search, not one per key. */
+private const val TYPING_DEBOUNCE_MS = 80L
+private const val TYPING_LIBRARY_ROWS = 4
+private const val TYPING_HISTORY_ROWS = 3
 
 /**
  * Shell's Search, in Spotify's familiar shape: a white search field, Browse all tiles before typing,
@@ -204,19 +213,68 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
         // Turtle's local stage: the listener's own songs for the submitted query, there before YouTube
         // answers. Keyed to the query, so a newer search cancels an older one, and tagged with it, so a
         // late answer never shows under another query. The online page (already re-ranked with the
-        // library, HOOKS.md #20) replaces it when it lands; filtered searches never use it.
-        val localPage by produceState<Pair<String, SearchSummaryPage?>?>(null, s.query, s.isQuerySubmitted) {
+        // library, HOOKS.md #20) replaces it when it lands; filtered searches never use it. Keyed to the
+        // connection too: offline, the bridge keeps only songs that can play, so a flip asks again. The same
+        // when YouTube could not be reached (upstream then fell back to its offline page).
+        val network by remember { PlaybackNetworkStateStore.state }.collectAsState()
+        val unreachable = s.selectedFilter == null && s.searchFailed
+        val localPage by produceState<LocalPage?>(null, s.query, s.isQuerySubmitted, network.connected, unreachable) {
             value = null
             val q = s.query
-            if (s.isQuerySubmitted && q.isNotBlank()) value = q to ShellSearchLocal.search(q)
+            if (s.isQuerySubmitted && q.isNotBlank()) value = LocalPage(q, network.connected, unreachable, ShellSearchLocal.search(q, unreachable, false))
         }
-        val local = localPage?.takeIf { it.first == s.query && s.isQuerySubmitted }?.second?.summaries.orEmpty()
+        val local = localPage?.takeIf { it.query == s.query && it.connected == network.connected && it.unreachable == unreachable && s.isQuerySubmitted }
+            ?.page?.summaries.orEmpty()
         val online = s.searchSummary?.summaries.orEmpty()
+        // Whether upstream built this page offline, read when it lands: the view model re-derives
+        // searchSummary (block lists) but sets unfilteredSearchSummary only when a search completes. The
+        // view model outlives this screen, so the answer is kept in SearchPageOrigin for a rebuilt screen.
+        // A page that landed while the screen was gone counts as online: offline, only our songs show.
+        val pageAtStart = remember { s.unfilteredSearchSummary }
+        val fetchedOffline = remember(s.unfilteredSearchSummary) {
+            val page = s.unfilteredSearchSummary
+            when {
+                page != null && page === SearchPageOrigin.page -> SearchPageOrigin.offline
+                page != null && page === pageAtStart -> false
+                else -> (!network.connected).also { if (page != null) SearchPageOrigin.landed(page, it) }
+            }
+        }
+        // Upstream's offline page: searched offline, or its fallback after YouTube could not be reached.
+        val offlinePage = unreachable || (!network.connected && fetchedOffline)
         // Offline, upstream's page is a plain SQL match of the library; ours is typo-tolerant and ranked.
-        val network by remember { PlaybackNetworkStateStore.state }.collectAsState()
-        val fromLibrary = s.selectedFilter == null && local.isNotEmpty() && (online.isEmpty() || !network.connected)
-        val summaries = remember(online, local, fromLibrary) {
-            (if (fromLibrary) local else online).map { it.copy(items = it.items.distinctBy { item -> item.id }) }
+        val fromLibrary = s.selectedFilter == null && local.isNotEmpty() && (online.isEmpty() || !network.connected || unreachable)
+        val summaries = remember(online, local, fromLibrary, offlinePage) {
+            // On upstream's offline page, its albums, artists and playlists (already limited to what plays
+            // offline) stay below our ranked songs; only its song sections are ours to replace. A page
+            // fetched online before the connection dropped holds YouTube's, which may not open offline.
+            val shown = when {
+                fromLibrary && offlinePage -> local + online.filterNot { it.isTopResult || it.items.all { i -> i is SongItem } }
+                fromLibrary -> local
+                else -> online
+            }
+            shown.map { it.copy(items = it.items.distinctBy { item -> item.id }) }
+        }
+        // As you type: the listener's recent searches and own songs for the prefix, from the first
+        // character and without the network. Debounced; a newer keystroke cancels the older call, and the
+        // rows stay until the next answer lands so they do not flicker.
+        val typingQuery = if (s.isQuerySubmitted) "" else s.query.trim()
+        val typingMatches by produceState<List<YTItem>>(emptyList(), typingQuery, network.connected) {
+            if (typingQuery.isEmpty()) {
+                value = emptyList()
+                return@produceState
+            }
+            delay(TYPING_DEBOUNCE_MS)
+            value = ShellSearchLocal.search(typingQuery, false, true)?.summaries.orEmpty().flatMap { it.items }.distinctBy { it.id }.take(TYPING_LIBRARY_ROWS)
+        }
+        val historyMatches = remember(s.searchHistory, typingQuery) {
+            if (typingQuery.isEmpty()) {
+                emptyList()
+            } else {
+                s.searchHistory.distinct().filter { h ->
+                    !h.equals(typingQuery, ignoreCase = true) &&
+                        (h.startsWith(typingQuery, ignoreCase = true) || h.contains(" $typingQuery", ignoreCase = true))
+                }.take(TYPING_HISTORY_ROWS)
+            }
         }
         val top = remember(summaries) { summaries.firstOrNull { it.isTopResult }?.items?.firstOrNull() }
         val rest = remember(summaries) { summaries.filterNot { it.isTopResult } }
@@ -224,8 +282,23 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
             if (wide && top != null) rest.firstOrNull { sm -> sm.items.isNotEmpty() && sm.items.all { it is SongItem } } else null
         }
         val sections = remember(rest, songsBeside) { rest.filter { it !== songsBeside && it.items.isNotEmpty() } }
-        val suggestionQueries = remember(s.searchSuggestions) { s.searchSuggestions?.queries.orEmpty().distinct().take(6) }
-        val suggestionItems = remember(s.searchSuggestions) { s.searchSuggestions?.recommendedItems.orEmpty().distinctBy { it.id }.take(5) }
+        // Online only, so stale suggestions do not linger offline, and without what the rows above already show.
+        val suggestionQueries = remember(s.searchSuggestions, historyMatches, network.connected) {
+            if (!network.connected) {
+                emptyList()
+            } else {
+                s.searchSuggestions?.queries.orEmpty().distinct()
+                    .filterNot { q -> historyMatches.any { it.equals(q, ignoreCase = true) } }.take(6)
+            }
+        }
+        val suggestionItems = remember(s.searchSuggestions, typingMatches, network.connected) {
+            if (!network.connected) {
+                emptyList()
+            } else {
+                val shown = typingMatches.mapTo(HashSet()) { it.id }
+                s.searchSuggestions?.recommendedItems.orEmpty().distinctBy { it.id }.filterNot { it.id in shown }.take(5)
+            }
+        }
 
         val showingFiltered = s.selectedFilter != null && filtered != null
         val hasResults = if (s.selectedFilter != null) filteredItems.isNotEmpty() else summaries.any { it.items.isNotEmpty() }
@@ -309,6 +382,11 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                 }
 
                 !s.isQuerySubmitted -> {
+                    items(historyMatches, key = { "th:$it" }) { q -> HistoryRow(q, slot) }
+                    if (typingMatches.isNotEmpty()) {
+                        item(key = "typing_library") { SectionTitle(stringResource(Res.string.shell_search_from_library)) }
+                        items(typingMatches, key = { "tl:${it.id}" }) { item -> Box(Modifier.widthIn(max = 760.dp)) { ResultRow(item, slot) } }
+                    }
                     items(suggestionQueries, key = { "q:$it" }) { q ->
                         Row(Modifier.widthIn(max = 760.dp).fillMaxWidth().shellPressable({ slot.onSearch(q) }).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Glyphs.Search, c.ink2, 18.dp)
@@ -338,7 +416,7 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                         s.isSearching && !hasResults -> item(key = "skeleton") { SkeletonRows() }
                         s.searchFailed && !hasResults -> item(key = "failed") {
                             Message(stringResource(Res.string.shell_search_failed), null) {
-                                ShellChip(stringResource(Res.string.shell_search_retry), false, {
+                                ShellChip(stringResource(Res.string.shell_search_retry), null, {
                                     val f = s.selectedFilter
                                     if (f != null) slot.onFilterSelected(f) else slot.onSearch(s.query)
                                 })
@@ -357,7 +435,7 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                                 item(key = "more") {
                                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                         if (s.loadMoreFailed) {
-                                            ShellChip(stringResource(Res.string.shell_search_retry), false, { slot.onLoadMore() })
+                                            ShellChip(stringResource(Res.string.shell_search_retry), null, { slot.onLoadMore() })
                                         } else {
                                             CircularProgressIndicator(Modifier.size(20.dp), color = c.ink2, strokeWidth = 2.dp)
                                         }
@@ -492,7 +570,7 @@ private fun HistoryRow(q: String, slot: SearchSlot) {
 @Composable
 private fun VibeChips(slot: SearchSlot, modifier: Modifier = Modifier.padding(horizontal = 16.dp)) {
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        VIBES.forEach { res -> val v = stringResource(res); ShellChip(v, false, { slot.onSearch(v) }) }
+        VIBES.forEach { res -> val v = stringResource(res); ShellChip(v, null, { slot.onSearch(v) }) }
     }
 }
 
@@ -708,8 +786,29 @@ private fun kindOf(item: YTItem): String? = when (item) {
     else -> null
 }
 
-/** Turtle's local search stage as ShellSearch reaches it: the bridge in the app, a fake in headless UI tests. */
+/** The unfiltered page Search last saw land, and whether it landed offline; it outlives the screen, like upstream's view model. */
+private object SearchPageOrigin {
+    var page: SearchSummaryPage? = null
+        private set
+    var offline = false
+        private set
+
+    fun landed(page: SearchSummaryPage, offline: Boolean) {
+        this.page = page
+        this.offline = offline
+    }
+}
+
+/** The local stage's answer for [query], with the connection and [unreachable] it was asked under. */
+private class LocalPage(val query: String, val connected: Boolean, val unreachable: Boolean, val page: SearchSummaryPage?)
+
+/**
+ * Turtle's local search stage as ShellSearch reaches it: the bridge in the app, a fake in headless UI tests.
+ * `unreachable`: YouTube could not be reached, so only songs that play offline count. `typing`: an
+ * as-you-type search, which may reuse the bridge's recent read of those songs.
+ */
 internal object ShellSearchLocal {
-    val bridge: suspend (String) -> SearchSummaryPage? = { q -> TurtleBridge.searchLocal(q) }
-    var search: suspend (String) -> SearchSummaryPage? = bridge
+    val bridge: suspend (query: String, unreachable: Boolean, typing: Boolean) -> SearchSummaryPage? =
+        { q, unreachable, typing -> TurtleBridge.searchLocal(q, offline = unreachable, fresh = !typing) }
+    var search: suspend (query: String, unreachable: Boolean, typing: Boolean) -> SearchSummaryPage? = bridge
 }

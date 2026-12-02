@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shell_pick_row_failed">Couldn't add</string>
+    <string name="shell_pick_filter">Find playlists</string>
+    <string name="shell_pick_filter_none">No playlists match “%1$s”</string>
+</resources>

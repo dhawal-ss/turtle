@@ -13,10 +13,16 @@ import app.turtleplayer.events.Surface
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -247,5 +253,99 @@ class TurtleListeningTest {
                 )
             val data = assertNotNull(loader.summarize(ListeningWindow.WEEK).data)
             assertNotNull(data.songs.single().song, "a failure to read the blocks must not cost the page its songs")
+        }
+
+    // Real time, not runTest's: the recompute runs on the loader's own scope.
+    @Test
+    fun invalidateRecomputesThePeriodOnScreenWithoutTheDeletedPlays() =
+        runBlocking {
+            val db = store()
+            db.appendAll((1..3).map { play("hit", "Hit", "Artist", NOW - it * DAY) })
+            db.append(play("other", "Other", "Artist", NOW - DAY))
+            val loader = listening(db)
+            val before = assertNotNull(loader.summarize(ListeningWindow.ALL).data).stats
+            assertEquals("Hit", before.topTracks.first().track.title)
+            assertEquals(3, before.topTracks.first().listens)
+
+            db.deleteTracks { it.title == "Hit" }
+            loader.invalidate()
+
+            val after =
+                withTimeout(10_000) {
+                    loader.state.first { s -> !s.loading && s.data?.stats?.let { it.plays != before.plays } == true }
+                }
+            val stats = assertNotNull(after.data).stats
+            assertTrue(stats.topTracks.none { it.track.title == "Hit" })
+            assertEquals(before.plays - 3, stats.plays)
+            db.close()
+        }
+
+    @Test
+    fun invalidateNeverTakesThePageBackFromAPeriodChosenAfterIt() =
+        runTest {
+            val db = store()
+            db.appendAll((1..3).map { play("hit", "Hit", "Artist", NOW - it * DAY) })
+            // On the test's scheduler, so invalidate's recompute waits its turn behind the ask below.
+            val loader =
+                TurtleListening(
+                    store = { db },
+                    resolve = { null },
+                    dayOf = { it.floorDiv(DAY) },
+                    time = LocalTimeResolver.fixedOffset(),
+                    clock = TestClock(),
+                    scope = backgroundScope,
+                    pageSize = 2,
+                )
+            loader.summarize(ListeningWindow.WEEK)
+
+            loader.invalidate()
+            loader.summarize(ListeningWindow.ALL)
+            testScheduler.advanceUntilIdle()
+
+            val shown = loader.state.value
+            assertEquals(ListeningWindow.ALL, shown.window)
+            assertFalse(shown.loading)
+            assertEquals(3, assertNotNull(shown.data).stats.plays)
+            db.close()
+        }
+
+    @Test
+    fun aSummaryComputedBeforeInvalidateIsNotKeptOrShown() =
+        runBlocking {
+            val db = store()
+            db.appendAll((1..3).map { play("hit", "Hit", "Artist", NOW - it * DAY) })
+            db.append(play("other", "Other", "Artist", NOW - DAY))
+            val reached = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            // Resolving the top songs comes after the fold, so a held computation already has the old counts.
+            val loader =
+                TurtleListening(
+                    store = { db },
+                    resolve = {
+                        reached.complete(Unit)
+                        release.await()
+                        null
+                    },
+                    dayOf = { it.floorDiv(DAY) },
+                    time = LocalTimeResolver.fixedOffset(),
+                    clock = TestClock(),
+                    pageSize = 2,
+                )
+            val stale = async { loader.summarize(ListeningWindow.ALL) }
+            withTimeout(10_000) { reached.await() }
+
+            db.deleteTracks { it.title == "Hit" }
+            loader.invalidate()
+            release.complete(Unit)
+
+            val staleAnswer = withTimeout(10_000) { stale.await() }
+            assertTrue(staleAnswer.data?.stats?.topTracks.orEmpty().none { it.track.title == "Hit" })
+            val shown = withTimeout(10_000) { loader.state.first { !it.loading && it.data != null } }
+            assertEquals(1, assertNotNull(shown.data).stats.plays)
+            // Nor kept: a later ask without Retry gets the history as it is now.
+            val kept = assertNotNull(loader.summarize(ListeningWindow.ALL).data).stats
+            assertEquals(1, kept.plays)
+            assertTrue(kept.topTracks.none { it.track.title == "Hit" })
+            db.close()
         }
 }

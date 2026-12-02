@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Play next on a queue row, when the player refused to move it. -->
+    <string name="shell_np_queue_move_failed">Couldn't move this song</string>
+</resources>

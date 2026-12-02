@@ -40,6 +40,8 @@ kotlin {
             implementation("org.jetbrains.compose.ui:ui-test:${libs.versions.compose.get()}")
             // Dispatchers.Main, as in the desktop app (Shell launches some work on it).
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:${libs.versions.kotlinxCoroutines.get()}")
+            // In-memory Settings (MapSettings), so tests never write the machine's own preferences.
+            implementation(libs.multiplatform.settings.test)
         }
         commonMain.dependencies {
             implementation(project(":shared"))

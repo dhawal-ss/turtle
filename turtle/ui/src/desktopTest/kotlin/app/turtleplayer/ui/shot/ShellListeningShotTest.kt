@@ -4,13 +4,19 @@ package app.turtleplayer.ui.shot
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import app.turtleplayer.bridge.ListeningSong
 import app.turtleplayer.bridge.ListeningSummary
 import app.turtleplayer.core.TrackKey
@@ -127,6 +133,9 @@ class ShellListeningShotTest {
             // Fifteen whole songs of three minutes and five four-second skips: 45 minutes, under an
             // hour, so minutes alone.
             ui.onNodeWithText("45 min").assertIsDisplayed()
+            // Screen readers can jump to the title, and the periods are tabs.
+            ui.onNode(hasText("Your listening") and isHeading()).assertExists()
+            ui.onNode(hasText("All time") and hasRole(Role.Tab)).assertExists()
 
             // Choosing another period asks for that one, while the chips are still in view.
             ui.onNodeWithText("All time").performClick()
@@ -141,6 +150,14 @@ class ShellListeningShotTest {
             // Five of twenty labelled plays skipped. The percentage format reads as one sign, not two.
             ui.onNodeWithText("25%").assertIsDisplayed()
             ui.onNodeWithText("75%").assertIsDisplayed()
+            // The section titles are headings; Play is an action, so a button with a 48 dp target (this
+            // page draws in phone mode), not a tab.
+            page.performScrollToNode(hasText("Top songs"))
+            ui.onNode(hasText("Top songs") and isHeading()).assertExists()
+            val play = ui.onNode(hasText("Play") and hasRole(Role.Button))
+            play.assertExists()
+            ui.onAllNodes(hasText("Play") and hasRole(Role.Tab)).assertCountEquals(0)
+            assertTrue(play.getUnclippedBoundsInRoot().height >= 48.dp, "Play is under 48 dp tall")
             page.performScrollToNode(hasText("Top Song"))
             // The row carries its rank, its artist and how many plays it got.
             ui.onNode(hasText("Top Song").and(hasText("12 plays")).and(hasText("First Artist"))).assertIsDisplayed()
@@ -173,5 +190,74 @@ class ShellListeningShotTest {
             )
             // The song imported history alone knows is still listed, just not playable.
             assertTrue(ui.onAllNodes(hasText("Imported Song")).fetchSemanticsNodes().isNotEmpty())
+        }
+
+    @Test
+    fun removingATopSongAsksFirstAndThenForgetsItByIdentity() =
+        shellShots(1100.dp, 900.dp) {
+            val source = FakeListeningSource { summary(it) }
+            val controller = FakePlaybackController(queue = emptyList())
+            onUi { ShellListeningSource.source = source }
+            render {
+                CompositionLocalProvider(LocalPlaybackController provides controller) {
+                    ShellListeningPage(StatisticsPageSlot(onNavigateBack = null, modifier = Modifier, bottomContentPadding = 0.dp))
+                }
+            }
+            val identity =
+                summary(ListeningWindow.FOUR_WEEKS)
+                    .stats.topTracks
+                    .first()
+                    .identity
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Top Song"))
+            // Rank 1 comes first: Top Song's own button.
+            val removeTop = { ui.onAllNodes(hasContentDescription("Remove from your listening"))[0].performClick() }
+
+            // Cancel deletes nothing.
+            removeTop()
+            ui.waitForIdle()
+            ui.onNodeWithText("Remove from your listening?").assertIsDisplayed()
+            ui.onNodeWithText("Cancel").performClick()
+            ui.waitForIdle()
+            assertTrue(source.forgets.isEmpty())
+            assertEquals(0, ui.onAllNodes(hasText("Remove from your listening?")).fetchSemanticsNodes().size)
+
+            // Remove forgets the song by the identity its plays are grouped under, then reloads the period.
+            removeTop()
+            ui.waitForIdle()
+            ui.onNodeWithText("Remove").performClick()
+            ui.waitForIdle()
+            assertEquals(listOf(identity), source.forgets)
+            assertEquals(listOf(setOf(TrackKey.youtube("top").value)), source.forgetKeys)
+            assertEquals(ListeningWindow.FOUR_WEEKS to true, source.loads.last())
+        }
+
+    @Test
+    fun aRemovalThatFinishesAfterAnotherPeriodWasChosenReloadsThatPeriod() =
+        shellShots(1100.dp, 900.dp) {
+            val source = FakeListeningSource { summary(it) }
+            val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
+            source.forgetHold = hold
+            val controller = FakePlaybackController(queue = emptyList())
+            onUi { ShellListeningSource.source = source }
+            render {
+                CompositionLocalProvider(LocalPlaybackController provides controller) {
+                    ShellListeningPage(StatisticsPageSlot(onNavigateBack = null, modifier = Modifier, bottomContentPadding = 0.dp))
+                }
+            }
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Top Song"))
+            ui.onAllNodes(hasContentDescription("Remove from your listening"))[0].performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText("Remove").performClick()
+            ui.waitForIdle()
+
+            // The removal is still running when the listener picks another period.
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("All time"))
+            ui.onNodeWithText("All time").performClick()
+            ui.waitForIdle()
+            hold.complete(Unit)
+            ui.waitUntil(timeoutMillis = 5_000) { source.loads.last().second }
+
+            assertEquals(ListeningWindow.ALL to true, source.loads.last())
+            ui.onNodeWithText("Your listening").assertIsDisplayed()
         }
 }

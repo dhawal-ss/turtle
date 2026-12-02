@@ -27,8 +27,23 @@ enum class ListeningWindow(val days: Int) {
 /**
  * One song in a summary: [listens] counts the times it was really heard ([PlayEvent.isListen]), not
  * the times it started. [track] is the representative play's metadata; see [ListeningStatsBuilder].
+ * [identity] is the [listeningIdentity] its plays were grouped under, so a delete reaches all of them;
+ * [storedKeys] are the stored track keys grouped there, so a delete takes exactly those.
  */
-data class ListeningTrack(val track: TrackMeta, val listens: Int, val msPlayed: Long)
+data class ListeningTrack(
+    val track: TrackMeta,
+    val listens: Int,
+    val msPlayed: Long,
+    val identity: String = listeningIdentity(track),
+    val storedKeys: Set<String> = setOf(track.key.value),
+)
+
+/**
+ * The identity a song is grouped under on the listening page: a `yt:` play and an imported play of
+ * the same song share it, so they count as one song and are removed as one.
+ */
+fun listeningIdentity(meta: TrackMeta): String =
+    if (meta.key.scheme == TrackKey.META) meta.key.value else TrackKey.fromMeta(meta.primaryArtist, meta.title).value
 
 data class ListeningArtist(val key: ArtistKey, val name: String, val listens: Int, val msPlayed: Long, val tracks: Int)
 
@@ -123,6 +138,7 @@ class ListeningStatsBuilder(
     private class TrackTally(var track: TrackMeta) {
         var listens = 0
         var msPlayed = 0L
+        val storedKeys = HashSet<String>()
         private var hasYoutubeId = track.youtubeId != null
         private var keyListens = 0
 
@@ -203,11 +219,12 @@ class ListeningStatsBuilder(
 
         val meta = event.track
         val storedKey = meta.key.value
-        val groupKey = groupKeys.getOrPut(storedKey) { groupKeyOf(meta) }
+        val groupKey = groupKeys.getOrPut(storedKey) { listeningIdentity(meta) }
         val keyListens = (storedKeyListens[storedKey] ?: 0) + 1
         storedKeyListens[storedKey] = keyListens
         val tally = trackTallies.getOrPut(groupKey) { TrackTally(meta) }
         tally.consider(meta, keyListens)
+        tally.storedKeys += storedKey
         tally.listens++
         tally.msPlayed += event.msPlayed
 
@@ -255,10 +272,14 @@ class ListeningStatsBuilder(
             tracks = trackTallies.size,
             artists = artistTallies.size,
             albums = albumTallies.size,
-            topTracks = trackTallies.values
-                .sortedWith(compareByDescending<TrackTally> { it.listens }.thenByDescending { it.msPlayed }.thenBy { it.track.title })
-                .take(topLimit)
-                .map { ListeningTrack(it.track, it.listens, it.msPlayed) },
+            topTracks = trackTallies.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, TrackTally>> { it.value.listens }
+                        .thenByDescending { it.value.msPlayed }
+                        .thenBy { it.value.track.title },
+                ).take(topLimit)
+                // The group key, not one recomputed from the representative metadata.
+                .map { ListeningTrack(it.value.track, it.value.listens, it.value.msPlayed, identity = it.key, storedKeys = it.value.storedKeys.toSet()) },
             topArtists = artistTallies.entries
                 .sortedWith(
                     compareByDescending<Map.Entry<String, ArtistTally>> { it.value.listens }
@@ -307,9 +328,6 @@ class ListeningStatsBuilder(
         }
         return count
     }
-
-    private fun groupKeyOf(meta: TrackMeta): String =
-        if (meta.key.scheme == TrackKey.META) meta.key.value else TrackKey.fromMeta(meta.primaryArtist, meta.title).value
 
     companion object {
         const val DEFAULT_TOP = 50

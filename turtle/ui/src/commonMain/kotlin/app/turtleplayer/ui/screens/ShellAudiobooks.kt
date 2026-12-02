@@ -187,7 +187,7 @@ internal fun ShellAudiobooksSection(slot: HomeSlot, modifier: Modifier = Modifie
                 shown == null || (loading && shown.isEmpty()) -> BookGridPlaceholder(columns)
                 shown.isEmpty() -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(Res.string.shell_sp_books_empty), style = Shell.type.body, color = c.ink2)
-                    ShellChip(stringResource(Res.string.shell_sp_retry), false, { retries++ })
+                    ShellChip(stringResource(Res.string.shell_sp_retry), null, { retries++ })
                 }
                 else -> Column(Modifier.padding(horizontal = if (desktop) 6.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (desktop) 4.dp else 18.dp)) {
                     val progress = inProgress.associateBy { it.bookId }

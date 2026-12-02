@@ -26,6 +26,10 @@ data class TasteState(
         line("boosted", controls.boostedArtists.map { it.value })
         line("lessTracks", controls.lessLikeThisTracks.map { it.value })
         line("lessArtists", controls.lessLikeThisArtists.filterKeys { PAIR !in it.value }.map { (a, n) -> "${a.value}$PAIR$n" })
+        line(
+            "lessTrackArtists",
+            controls.lessLikeThisTrackArtists.filter { (t, a) -> PAIR !in t.value && PAIR !in a.value }.map { (t, a) -> "${t.value}$PAIR${a.value}" },
+        )
         line("suppressed", controls.suppressedReasons.toList())
         line("onboarding", controls.onboardingArtists.map { it.value })
         line("mutedClusters", controls.mutedClusters.map { a -> a.centroid.joinToString(",") })
@@ -60,14 +64,20 @@ data class TasteState(
             // over the stored text, which made one damaged character permanent.
             fun anchors(key: String) = items(key).mapNotNull { a ->
                 val parts = a.split(',').map { it.toFloatOrNull() }
-                if (parts.isEmpty() || parts.any { it == null }) null else ClusterAnchor(parts.filterNotNull())
+                if (parts.isEmpty() || parts.any { it == null || !it.isFinite() }) null else ClusterAnchor(parts.filterNotNull())
             }
+            // A key without its scheme would throw in TrackKey's init and cost the whole state.
+            val lessTracks = items("lessTracks").mapNotNullTo(LinkedHashSet()) { TrackKey.parseOrNull(it) }
             val controls = UserControls(
                 mutedArtists = items("muted").mapTo(LinkedHashSet(), ::ArtistKey),
                 boostedArtists = items("boosted").mapTo(LinkedHashSet(), ::ArtistKey),
-                lessLikeThisTracks = items("lessTracks").mapTo(LinkedHashSet(), ::TrackKey),
+                lessLikeThisTracks = lessTracks,
                 lessLikeThisArtists = items("lessArtists").mapNotNull { p ->
                     p.split(PAIR).takeIf { it.size == 2 }?.let { (a, n) -> n.toIntOrNull()?.let { ArtistKey(a) to it } }
+                }.toMap(),
+                // Absent in state from older builds; only marked tracks keep an entry.
+                lessLikeThisTrackArtists = items("lessTrackArtists").mapNotNull { p ->
+                    p.split(PAIR).takeIf { it.size == 2 }?.let { (t, a) -> TrackKey.parseOrNull(t)?.takeIf { it in lessTracks }?.let { it to ArtistKey(a) } }
                 }.toMap(),
                 suppressedReasons = items("suppressed").toSet(),
                 onboardingArtists = items("onboarding").map(::ArtistKey),
@@ -76,9 +86,11 @@ data class TasteState(
             )
             val exploration = items("exploration").takeIf { it.size == 2 }
                 ?.let { (a, b) -> ExplorationState(a.toDoubleOrNull() ?: return@let null, b.toDoubleOrNull() ?: return@let null) }
+                // NaN, infinite, zero or negative parameters would make every Thompson draw throw.
+                ?.takeIf { it.isUsable }
                 ?: ExplorationState()
             val kept = runCatching { KeptShelvesCodec.decode(lines.drop(1)) }.getOrDefault(emptyList())
-            TasteState(controls, exploration, items("recent").map(::TrackKey), kept)
+            TasteState(controls, exploration, items("recent").mapNotNull { TrackKey.parseOrNull(it) }, kept)
         }.getOrNull()
     }
 }

@@ -387,6 +387,7 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
                                 CollectionActions(
                                     showPlayback = showPlayback,
                                     playing = active && now.isPlaying,
+                                    busy = active && (now.isLoading || now.isReconnecting),
                                     onPlay = {
                                         if (active) {
                                             playback.togglePlayPause()
@@ -739,6 +740,7 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                         CollectionActions(
                             showPlayback = displayedSongs.isNotEmpty(),
                             playing = albumActive && albumNow.isPlaying,
+                            busy = albumActive && (albumNow.isLoading || albumNow.isReconnecting),
                             onPlay = {
                                 if (albumActive) {
                                     playback.togglePlayPause()
@@ -1011,6 +1013,8 @@ internal class CollectionActions(
     val playing: Boolean = false,
     /** The save button's label in place of Save to / Remove from Your Library (a mix saves to a playlist). */
     val favoriteLabel: String? = null,
+    /** This collection is playing but still loading or reconnecting: the play button spins. */
+    val busy: Boolean = false,
 )
 
 /** Phone: centred cover over a left-aligned title. Desktop: Spotify's horizontal header. */
@@ -1095,7 +1099,7 @@ private fun ActionRow(a: CollectionActions, desktop: Boolean) {
     val c = Shell.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
         if (desktop && a.showPlayback) {
-            PlayButton(a.playing, a.onPlay)
+            PlayButton(a.playing, a.busy, a.onPlay)
             Spacer(Modifier.width(12.dp))
             a.onShuffle?.let { GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_col_shuffle), it, c.ink2, iconSize = 26.dp) }
             a.onSmartShuffle?.let { SmartShuffleButton(it) }
@@ -1113,17 +1117,18 @@ private fun ActionRow(a: CollectionActions, desktop: Boolean) {
             a.onShuffle?.let { GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_col_shuffle), it, c.ink2, iconSize = 26.dp) }
             a.onSmartShuffle?.let { SmartShuffleButton(it) }
             Spacer(Modifier.width(8.dp))
-            PlayButton(a.playing, a.onPlay)
+            PlayButton(a.playing, a.busy, a.onPlay)
         }
     }
 }
 
 @Composable
-private fun PlayButton(playing: Boolean, onClick: () -> Unit) {
+private fun PlayButton(playing: Boolean, busy: Boolean, onClick: () -> Unit) {
     val c = Shell.colors
     PlayPauseButton(
         playing, onClick, 56.dp, c.accent, c.onAccent,
         playLabel = stringResource(Res.string.shell_col_play), pauseLabel = stringResource(Res.string.shell_col_pause),
+        busy = busy,
     )
 }
 

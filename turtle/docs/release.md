@@ -114,7 +114,11 @@ and starts empty.
 
 - **Upstream data** (library, playlists, upstream history, settings, sign-in): make a backup in the
   old app (Settings, Backup and restore) and restore it in the new one. On its next start Turtle
-  imports the restored plays through `MetrolistHistoryImport`.
+  imports the restored plays through `MetrolistHistoryImport`. Only restored plays older than
+  Turtle's own first recorded play are imported. Plays the old app made after that are dropped, so
+  restore the backup before playing anything in Turtle, and stop using the old app once you have
+  made the backup. After Clear listening history nothing is imported again, and a song removed from
+  Your listening stays out of later imports.
 - **Turtle-only data** (`turtle.db`: Turtle's play history, feedback, Not interested, artist links,
   kept shelves) is **not** in that backup. Until Turtle's own export and import ship (roadmap area 5),
   the only way across is a developer copy with adb between two debuggable builds. With the new
@@ -175,10 +179,14 @@ releases are never offered as a Turtle update. Each copy is logged in
 
 ### Crash reporting (Sentry)
 
-Unchanged from upstream: off by default, and a user who turns it on reports to **Metrolist's** Sentry
-project with upstream's DSN. On Windows the migration carries over a choice made in Metrolist or an
-older Turtle build. Giving Turtle its own Sentry project needs its own DSN (two upstream lines) and is
-a separate owner decision.
+Off by default, and a user who turns it on reports to **Metrolist's** Sentry project with upstream's
+DSN. Shell's Privacy page shows upstream's switch, so the choice can be withdrawn, with a Turtle
+description that names Metrolist's Sentry project as the receiver. The Windows migration no longer
+carries over the opt-in: it drops `sentryEnabled` and `desktopPendingOnboardingSentryConsent` from the
+copied settings. Listeners migrated before that keep their copied choice and can turn it off there.
+The first-run consent page is still upstream's and reads "Help improve Turtle" without naming
+Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry project needs its own DSN
+(two upstream lines) and is a separate owner decision.
 
 ## Deliberately not done (yet)
 

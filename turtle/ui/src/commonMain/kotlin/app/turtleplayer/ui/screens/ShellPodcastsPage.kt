@@ -173,7 +173,7 @@ fun ShellPodcastPage(slot: PodcastPageSlot) = ShellTheme {
                 page == null -> item(key = "failed") {
                     Column(itemModifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(Res.string.shell_sp_load_failed), style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.ink)
-                        ShellChip(stringResource(Res.string.shell_sp_retry), false, slot.onRetry)
+                        ShellChip(stringResource(Res.string.shell_sp_retry), null, slot.onRetry)
                     }
                 }
 
@@ -209,7 +209,7 @@ fun ShellPodcastPage(slot: PodcastPageSlot) = ShellTheme {
                         item(key = "load_error") {
                             Column(itemModifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(error, style = Shell.type.bodySmall, color = c.danger)
-                                ShellChip(stringResource(Res.string.shell_sp_retry), false, slot.onRetry)
+                                ShellChip(stringResource(Res.string.shell_sp_retry), null, slot.onRetry)
                             }
                         }
                     } else if (page.continuation != null && slot.onLoadMore != null && slot.isLoading) {

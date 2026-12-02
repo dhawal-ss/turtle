@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- More menu, on the song already playing: it plays a second time, right after this. -->
+    <string name="shell_np_play_again_next">Play again after this</string>
+    <string name="shell_np_queued_next">Plays again after this song</string>
+    <string name="shell_np_queued">Added to queue</string>
+    <!-- A queue row moved to the top of Next in queue. -->
+    <string name="shell_np_queue_plays_next">Plays next</string>
+    <string name="shell_np_never_song_done">You won't hear this song again</string>
+    <!-- %1$s is the artist's name. -->
+    <string name="shell_np_never_artist_done">You won't hear %1$s again</string>
+</resources>

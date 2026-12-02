@@ -9,18 +9,23 @@ import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.HistoryLens
 import app.turtleplayer.events.InMemoryPlayEventStore
 import app.turtleplayer.events.LensedPlayEventStore
+import app.turtleplayer.events.PlayEvent
+import app.turtleplayer.events.PlayEventStore
 import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class TasteEngineTest {
@@ -369,6 +374,18 @@ class TasteEngineTest {
     }
 
     @Test
+    fun theDialChangesRankingControlsWithoutRebuildingTheProfile() = runTest {
+        val engine = engineWithHistory()
+        val queue = engine.startAutoplay(user.heavyRotation[0])
+        val before = engine.profile()
+        engine.setDiscoveryDial(DiscoveryDial.ADVENTUROUS)
+        // The same instance: the dial never touches the profile, so a tap costs no rebuild.
+        assertSame(before, engine.profile())
+        assertEquals(DiscoveryDial.ADVENTUROUS, engine.listenerControls.discoveryDial)
+        assertEquals(queue.take(2).map { it.key }, engine.upNext().take(2).map { it.key }, "the frozen head stays")
+    }
+
+    @Test
     fun rankExternalOrdersOnlyTheGivenTracksByTaste() = runTest {
         val engine = engineWithHistory()
         val seed = user.heavyRotation[0]
@@ -450,6 +467,7 @@ class TasteEngineTest {
                 mutedClusters = listOf(ClusterAnchor(listOf(0.6f, 0.8f))),
                 lessLikeThisTracks = setOf(TrackKey("yt:x")),
                 lessLikeThisArtists = mapOf(ArtistKey("c") to 3),
+                lessLikeThisTrackArtists = mapOf(TrackKey("yt:x") to ArtistKey("c")),
                 suppressedReasons = setOf("weekly"),
                 onboardingArtists = listOf(ArtistKey("d"), ArtistKey("e")),
             ),
@@ -503,11 +521,143 @@ class TasteEngineTest {
         val m = ArtistKey("m")
         val c = UserControls().apply(LessLikeThis.Track(t, a)).apply(LessLikeThis.Track(t, a))
             .copy(mutedArtists = setOf(m), suppressedReasons = setOf("mix:x"))
+        // Marking the same track twice counts once.
+        assertEquals(mapOf(a to 1), c.lessLikeThisArtists)
         assertEquals(listOf(Hidden.Track(t, null), Hidden.Artist(m), Hidden.Shelf("mix:x")), c.hidden())
         val u = c.undo(Hidden.Track(t, a)).undo(Hidden.Artist(m)).undo(Hidden.Shelf("mix:x"))
-        assertEquals(UserControls(lessLikeThisArtists = mapOf(a to 1)), u)
+        assertEquals(UserControls(), u)
         // The mark count never goes below zero.
         assertEquals(emptyMap(), c.undo(Hidden.Track(t, a)).undo(Hidden.Track(t, a)).undo(Hidden.Track(t, a)).lessLikeThisArtists)
+        // A track marked again after an undo counts again; different tracks by one artist add up.
+        assertEquals(mapOf(a to 1), UserControls().apply(LessLikeThis.Track(t, a)).undo(Hidden.Track(t, a)).apply(LessLikeThis.Track(t, a)).lessLikeThisArtists)
+        val t2 = TrackKey.youtube("t2")
+        assertEquals(mapOf(a to 2), UserControls().apply(LessLikeThis.Track(t, a)).apply(LessLikeThis.Track(t2, a)).lessLikeThisArtists)
+        // A repeated undo (a double tap on Show again) does not take the mark the other track added.
+        val both = UserControls().apply(LessLikeThis.Track(t, a)).apply(LessLikeThis.Track(t2, a))
+        assertEquals(mapOf(a to 1), both.undo(Hidden.Track(t, a)).undo(Hidden.Track(t, a)).lessLikeThisArtists)
+    }
+
+    @Test
+    fun savedDoubledArtistMarksAreCappedAtTheArtistsMarkedTracks() = runTest {
+        val heard = history.last().track
+        val a = heard.artistKey
+        val unknown = TrackKey.youtube("never-heard-here")
+        fun saved(tracks: Set<TrackKey>, marks: Int) =
+            TasteState(UserControls(lessLikeThisTracks = tracks, lessLikeThisArtists = mapOf(a to marks))).encode()
+
+        // Older builds saved two marks for one tap on the playing song; Show again then left one behind.
+        val coldStart = engineWithHistory()
+        assertTrue(coldStart.importState(saved(setOf(heard.key), 2)))
+        coldStart.profile()
+        assertEquals(1, coldStart.controls.lessLikeThisArtists[a])
+        clock.now += MINUTE_MS
+        coldStart.onFeedback(TrackFeedback(track = heard, kind = TrackFeedbackKind.UNDO_NOT_INTERESTED, atMs = clock.now))
+        assertNull(coldStart.controls.lessLikeThisArtists[a], "a stale mark kept the artist out of Smart Shuffle and mixes")
+
+        // A mark left with no marked track goes, whether the state comes before or after the first load.
+        val loaded = engineWithHistory().also { it.profile() }
+        assertTrue(loaded.importState(saved(emptySet(), 1)))
+        assertNull(loaded.controls.lessLikeThisArtists[a])
+        val notYetLoaded = engineWithHistory()
+        assertTrue(notYetLoaded.importState(saved(emptySet(), 1)))
+        notYetLoaded.profile()
+        assertNull(notYetLoaded.controls.lessLikeThisArtists[a])
+
+        // A marked track nothing knows may be the artist's: its mark stays.
+        val kept = engineWithHistory().also { it.profile() }
+        assertTrue(kept.importState(saved(setOf(unknown), 1)))
+        assertEquals(1, kept.controls.lessLikeThisArtists[a])
+    }
+
+    @Test
+    fun aMarkedTrackTheProfileDoesNotKnowIsLookedUpBeforeItKeepsAStaleMark() = runTest {
+        val heard = history.last().track
+        val a = heard.artistKey
+        // Marked while history was paused, or its plays removed since: the catalog still knows it.
+        val other = world.tracks.first { t -> t.artistKey != a && history.none { it.trackKey == t.key } }
+        fun saved(tracks: Set<TrackKey>, marks: Map<ArtistKey, Int>, artists: Map<TrackKey, ArtistKey> = emptyMap()) =
+            TasteState(UserControls(lessLikeThisTracks = tracks, lessLikeThisArtists = marks, lessLikeThisTrackArtists = artists)).encode()
+
+        val engine = engineWithHistory()
+        assertTrue(engine.importState(saved(setOf(heard.key, other.key), mapOf(a to 2))))
+        engine.profile()
+        assertEquals(1, engine.controls.lessLikeThisArtists[a], "a track by another artist kept the doubled mark")
+        clock.now += MINUTE_MS
+        engine.onFeedback(TrackFeedback(track = heard, kind = TrackFeedbackKind.UNDO_NOT_INTERESTED, atMs = clock.now))
+        assertNull(engine.controls.lessLikeThisArtists[a], "Show again left the artist marked")
+
+        // Known only from a play older than the profile's window.
+        val old = TrackMeta(TrackKey.youtube("old-only"), "Old", listOf("Old Band"))
+        val store = InMemoryPlayEventStore().also {
+            it.appendAll(listOf(play(old, clock.now - 800 * DAY_MS)) + history)
+        }
+        val fromPlays = world.engine(store, clock)
+        assertTrue(fromPlays.importState(saved(setOf(heard.key, old.key), mapOf(a to 2))))
+        fromPlays.profile()
+        assertEquals(1, fromPlays.controls.lessLikeThisArtists[a])
+
+        // Known only from the artist saved with its mark.
+        val unknown = TrackKey.youtube("never-heard-here")
+        val stored = engineWithHistory()
+        assertTrue(stored.importState(saved(setOf(heard.key, unknown), mapOf(a to 2), mapOf(unknown to ArtistKey("b")))))
+        stored.profile()
+        assertEquals(1, stored.controls.lessLikeThisArtists[a])
+
+        // One unknown track is one artist's at most: it cannot keep two artists' extra marks.
+        val c = ArtistKey("c")
+        val oneUnknown = engineWithHistory()
+        assertTrue(oneUnknown.importState(saved(setOf(heard.key, unknown), mapOf(a to 2, c to 2))))
+        oneUnknown.profile()
+        assertEquals(mapOf(a to 1), oneUnknown.controls.lessLikeThisArtists)
+    }
+
+    @Test
+    fun undoTakesTheMarkFromTheArtistItWentTo() {
+        val a = ArtistKey("a")
+        val t = TrackKey.youtube("t")
+        val marked = UserControls().apply(LessLikeThis.Track(t, a))
+        assertEquals(mapOf(t to a), marked.lessLikeThisTrackArtists)
+        // Show again may name the song's artist differently from the mark.
+        assertEquals(UserControls(), marked.undo(Hidden.Track(t, ArtistKey("a - topic"))))
+        assertEquals(UserControls(), marked.undo(Hidden.Track(t, null)))
+    }
+
+    @Test
+    fun aMarkedPlayThatClosesAfterItsUndoDoesNotMarkTheSongAgain() = runTest {
+        val engine = engineWithHistory()
+        val target = engine.startAutoplay(user.heavyRotation[0])[2].track
+        val startedAt = clock.now
+        engine.nowPlaying(target)
+        engine.lessLikeThis(LessLikeThis.Track(target.key, target.artistKey))
+        clock.now += MINUTE_MS
+        // Undo while the song still plays (nothing to skip to), or before its marked play reaches the engine.
+        engine.onFeedback(TrackFeedback(track = target, kind = TrackFeedbackKind.UNDO_NOT_INTERESTED, atMs = clock.now))
+        engine.onPlayEvent(play(target, startedAt, lessLikeThis = true))
+        assertFalse(target.key in engine.controls.lessLikeThisTracks, "the undone mark came back")
+        assertNull(engine.controls.lessLikeThisArtists[target.artistKey])
+
+        // A later play marked again is a new mark.
+        clock.now += 5 * MINUTE_MS
+        engine.onPlayEvent(play(target, clock.now, EndReason.SKIPPED, msPlayed = 4_000, lessLikeThis = true))
+        assertTrue(target.key in engine.controls.lessLikeThisTracks)
+        assertEquals(1, engine.controls.lessLikeThisArtists[target.artistKey])
+    }
+
+    @Test
+    fun lessLikeThisOnThePlayingSongMarksTheArtistOnceAndUndoClearsIt() = runTest {
+        val engine = engineWithHistory()
+        val target = engine.startAutoplay(user.heavyRotation[0])[2].track
+        engine.nowPlaying(target)
+        engine.lessLikeThis(LessLikeThis.Track(target.key, target.artistKey))
+        assertEquals(1, engine.controls.lessLikeThisArtists[target.artistKey])
+        // The Shell skips the song, and the tracker closes its play marked lessLikeThis.
+        engine.onPlayEvent(play(target, clock.now, EndReason.SKIPPED, msPlayed = 4_000, lessLikeThis = true))
+        assertEquals(1, engine.controls.lessLikeThisArtists[target.artistKey])
+        assertTrue(target.key in engine.controls.lessLikeThisTracks)
+        clock.now += MINUTE_MS
+        engine.onFeedback(TrackFeedback(track = target, kind = TrackFeedbackKind.UNDO_NOT_INTERESTED, atMs = clock.now))
+        assertNull(engine.controls.lessLikeThisArtists[target.artistKey])
+        assertFalse(target.key in engine.controls.lessLikeThisTracks)
     }
 
     @Test
@@ -928,5 +1078,152 @@ class TasteEngineTest {
         assertEquals(chosen, engine.explorationState)
         assertEquals(chosen, TasteState.decode(engine.exportState())!!.exploration)
         assertEquals(controls, engine.listenerControls)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun observeKeepsLearningAfterAFailingPlay() = runTest {
+        val stored = InMemoryPlayEventStore()
+        var reads = 0
+        val events = object : PlayEventStore by stored {
+            override suspend fun since(sinceMs: Long, limit: Int): List<PlayEvent> {
+                if (reads++ == 0) throw IllegalStateException("database is locked")
+                return stored.since(sinceMs, limit)
+            }
+        }
+        val errors = ArrayList<Throwable>()
+        val engine = TasteEngine(
+            events = events, store = world.store, catalog = world.catalog, clock = clock, random = Random(7),
+            onObserveError = { errors += it },
+        )
+        engine.observe(backgroundScope)
+        runCurrent()
+        val (a, b) = world.tracks.take(2)
+        // A throw used to end the collector, and with it all learning until the app restarted.
+        events.append(play(a, clock.now))
+        runCurrent()
+        events.append(play(b, clock.now, EndReason.SKIPPED, msPlayed = 4_000))
+        runCurrent()
+
+        assertEquals(1, errors.size, "errors: $errors")
+        val profile = engine.profile()
+        assertTrue(profile.hasHeard(b.key), "the play after a failure was not learned")
+        assertTrue(profile.hasHeard(a.key), "the failed play was lost instead of rebuilt from the store")
+        // The rebuild B triggered already read B from the store: it counts once, not twice.
+        assertEquals(1, profile.track(a.key)!!.plays)
+        assertEquals(1, profile.track(b.key)!!.plays)
+        assertEquals(1, profile.recentPlays.count { it.track == b.key })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aPlayThatFailsHalfwayIsRebuiltAndNoPlayCountsTwice() = runTest {
+        val stored = InMemoryPlayEventStore()
+        var reads = 0
+        val events = object : PlayEventStore by stored {
+            override suspend fun since(sinceMs: Long, limit: Int): List<PlayEvent> {
+                reads++
+                return stored.since(sinceMs, limit)
+            }
+        }
+        val (a, b, c, d) = world.tracks.take(4)
+        var failed = false
+        val vectors = object : EmbeddingStore by world.store {
+            override fun trackVector(key: TrackKey): FloatArray? {
+                if (key == a.key && !failed) {
+                    failed = true
+                    throw IllegalStateException("pack read failed")
+                }
+                return world.store.trackVector(key)
+            }
+        }
+        val errors = ArrayList<Throwable>()
+        val engine = TasteEngine(
+            events = events, store = vectors, catalog = world.catalog, clock = clock, random = Random(7),
+            onObserveError = { errors += it },
+        )
+        engine.profile()
+        engine.observe(backgroundScope)
+        runCurrent()
+        // A is added to the profile, then its vector read throws: the half-applied play must go.
+        events.append(play(a, clock.now))
+        runCurrent()
+        // Two plays stored before the collector runs: the rebuild for B reads both.
+        events.append(play(b, clock.now, EndReason.SKIPPED, msPlayed = 4_000))
+        events.append(play(c, clock.now))
+        runCurrent()
+        events.append(play(d, clock.now))
+        runCurrent()
+
+        assertEquals(1, errors.size, "errors: $errors")
+        // The first load, then one rebuild after the failure; D is learned without another.
+        assertEquals(2, reads)
+        val profile = engine.profile()
+        for (t in listOf(a, b, c, d)) assertEquals(1, profile.track(t.key)?.plays, t.title)
+        assertEquals(1, profile.recentPlays.count { it.track == b.key })
+    }
+
+    @Test
+    fun aRefreshThatFailsWhileLoadedDoesNotSkipAPlayItRead() = runTest {
+        val stored = InMemoryPlayEventStore().also { it.appendAll(history) }
+        var failFeedback = false
+        val events = object : PlayEventStore by stored {
+            override suspend fun feedbackSince(sinceMs: Long, limit: Int): List<TrackFeedback> {
+                if (failFeedback) throw IllegalStateException("database is locked")
+                return stored.feedbackSince(sinceMs, limit)
+            }
+        }
+        val engine = world.engine(events, clock)
+        engine.profile()
+        val track = world.tracks.first { t -> history.none { it.trackKey == t.key } }
+        // Stored but not yet delivered when a refresh reads the plays and then fails.
+        val id = events.append(play(track, clock.now))
+        failFeedback = true
+        assertTrue(runCatching { engine.refresh() }.isFailure)
+        failFeedback = false
+        engine.onPlayEvent(play(track, clock.now).copy(id = id))
+        assertEquals(1, engine.profile().track(track.key)?.plays, "the kept profile never learned the play")
+    }
+
+    @Test
+    fun aDamagedTrackKeyCostsOnlyThatKey() = runTest {
+        val one = TrackKey("yt:1")
+        val two = TrackKey("yt:2")
+        val text = TasteState(
+            UserControls(mutedArtists = setOf(ArtistKey("a")), lessLikeThisTracks = setOf(one, two)),
+            recent = listOf(one, two),
+        ).encode()
+        val damaged = text.replace("yt:2", "nocolon")
+        assertTrue(damaged != text)
+
+        // A key without its scheme threw in TrackKey's init, and the whole state went with it.
+        val decoded = assertNotNull(TasteState.decode(damaged), "a damaged track key discarded the whole state")
+        assertEquals(setOf(ArtistKey("a")), decoded.controls.mutedArtists)
+        assertEquals(setOf(one), decoded.controls.lessLikeThisTracks)
+        assertEquals(listOf(one), decoded.recent)
+        assertTrue(engineWithHistory().importState(damaged))
+    }
+
+    @Test
+    fun aNonFiniteOrNonPositivePosteriorDecodesAsThePrior() = runTest {
+        val text = TasteState(UserControls(mutedArtists = setOf(ArtistKey("a"))), ExplorationState(3.5, 7.25)).encode()
+        for (bad in listOf("NaN", "Infinity", "-Infinity", "0.0", "-1.0", "1.0E7")) {
+            val badAlpha = text.replace("exploration\t3.5", "exploration\t$bad")
+            val badBeta = text.replace("\u001f7.25", "\u001f$bad")
+            for (damaged in listOf(badAlpha, badBeta)) {
+                assertTrue(damaged != text, bad)
+                val decoded = assertNotNull(TasteState.decode(damaged), bad)
+                assertEquals(ExplorationState(), decoded.exploration, bad)
+                assertEquals(setOf(ArtistKey("a")), decoded.controls.mutedArtists, bad)
+            }
+        }
+
+        // Such a posterior made every Thompson draw throw: autoplay, radio and For you all failed.
+        val engine = engineWithHistory()
+        assertTrue(engine.importState(text.replace("exploration\t3.5", "exploration\tNaN")))
+        val seed = user.heavyRotation[0]
+        assertTrue(engine.startAutoplay(seed).isNotEmpty())
+        engine.radio(RadioSeed.Track(seed))
+        engine.forYou()
     }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Deleting plays from Turtle's listening: the listening page's Top songs and Settings > Privacy > History -->
+    <string name="shell_listen_remove">Remove from your listening</string>
+    <string name="shell_listen_remove_title">Remove from your listening?</string>
+    <string name="shell_listen_remove_body">Every play of %1$s is deleted from Turtle's listening history on this device, imported plays included. It stops counting here and in your recommendations. Your History page is not changed. This cannot be undone.</string>
+    <string name="shell_listen_remove_confirm">Remove</string>
+    <string name="shell_listen_remove_failed">Could not remove this song. Try again.</string>
+    <string name="shell_set_clear_listening">Clear listening history</string>
+    <string name="shell_set_clear_listening_body">Deletes every play Turtle has stored on this device, imported history included.</string>
+    <string name="shell_set_clear_listening_confirm">Turtle deletes every play it has stored on this device, including history imported from Spotify, Last.fm, ListenBrainz or Metrolist. Your listening page empties and recommendations start over from your next play. Your likes, playlists, hidden songs and artists, and the History page are not changed, nor are diagnostic logs of recent playback kept only on this device. This cannot be undone.</string>
+    <string name="shell_set_clear_listening_action">Delete</string>
+    <string name="shell_set_clear_listening_done">Listening history deleted</string>
+    <string name="shell_set_clear_listening_failed">Could not delete your listening history. Try again.</string>
+</resources>
