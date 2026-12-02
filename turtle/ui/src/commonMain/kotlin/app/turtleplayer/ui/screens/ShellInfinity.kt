@@ -64,15 +64,20 @@ import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellTheme
 import com.metrolist.shared.model.SongItem
-import com.metrolist.shared.turtle.TurtleUiSlots
+import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.playback.PlaybackController
+import com.metrolist.shared.ui.playback.PlaybackUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import app.turtleplayer.ui.generated.resources.shell_inf_sheet_title
@@ -89,6 +94,7 @@ import app.turtleplayer.ui.generated.resources.shell_inf_tune
 import app.turtleplayer.ui.generated.resources.shell_inf_why_familiar
 import app.turtleplayer.ui.generated.resources.shell_inf_why_genre
 import app.turtleplayer.ui.generated.resources.shell_inf_why_more_like
+import app.turtleplayer.ui.generated.resources.shell_inf_why_more_like_kept
 import app.turtleplayer.ui.generated.resources.shell_inf_why_for_you
 import app.turtleplayer.ui.generated.resources.shell_inf_blend_familiar
 import app.turtleplayer.ui.generated.resources.shell_inf_blend_new
@@ -140,28 +146,76 @@ import app.turtleplayer.ui.generated.resources.shell_genre_roadtrip
 internal object ShellInfinity {
     private val scope = MainScope()
     private var watcher: Job? = null
-    private var filling = false
+    private val fills = InfinityFills(active = { isActive(it) })
     private var title: String? = null
+    private var resumeTried = false
 
     /** Whether the Infinity sheet is showing; any surface can open it. */
     var sheetOpen by mutableStateOf(false)
 
-    /**
-     * Removes a queue index through upstream's phone player view model. Android's controller has no
-     * removeQueueItems, so the phone player sheet registers this whenever it is composed, collapsed too.
-     */
-    var removeAt: ((Int) -> Unit)? = null
-
     /** Composed hosts; only the first one shows the sheet, so it never opens twice. */
     internal val hosts = mutableStateListOf<Any>()
 
-    /** Starts a fresh mix and keeps it going. [onEmpty] runs when our engine has nothing to play. */
+    /** True from a Play tap until the mix's opening songs are in the player's queue; repeat taps are ignored meanwhile. */
+    var opening by mutableStateOf(false)
+        private set
+
+    /**
+     * Starts a fresh mix and keeps it going. [onEmpty] runs when our engine has nothing to play. The
+     * mix's opening songs play at once; the rest of its first batch is built behind them.
+     */
     fun play(controller: PlaybackController, mixTitle: String, onEmpty: (suspend () -> List<SongItem>)? = null, onNothing: () -> Unit = {}) {
+        if (opening) return
+        opening = true
         scope.launch {
-            val songs = TurtleBridge.infinityMix().ifEmpty { onEmpty?.invoke().orEmpty() }
-            if (songs.isEmpty()) return@launch onNothing()
-            ShellQueue.play(controller, songs, mixTitle)
-            watch(controller, mixTitle)
+            try {
+                var fromEngine = true
+                val head = TurtleBridge.infinityMix().ifEmpty {
+                    fromEngine = false
+                    onEmpty?.invoke().orEmpty()
+                }
+                if (head.isEmpty()) return@launch onNothing()
+                ShellQueue.play(controller, head, mixTitle)
+                // Appending before the queue lands would add to the old one (Android starts it asynchronously).
+                ShellQueue.landed(controller, head.first().id)
+                watch(controller, mixTitle)
+                // The player restores its queue after a relaunch; this lets [resumeOnce] know it is the mix.
+                runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, head.first().id) }
+                opening = false
+                // Quick picks are a whole queue already; only the engine's opening needs its rest.
+                if (fromEngine) fills.fill(controller, TurtleBridge.infinityRestAfter(head.size), head.mapTo(HashSet()) { it.id })
+            } finally {
+                opening = false
+            }
+        }
+    }
+
+    /**
+     * Picks up the mix the player restored after a relaunch, once per run: puts back the anchor,
+     * re-tags the queued mix songs and re-arms the refill, so thumbs, reasons and steering work again.
+     */
+    fun resumeOnce(controller: PlaybackController, mixTitle: String) {
+        if (resumeTried) return
+        resumeTried = true
+        scope.launch {
+            val anchorId = runCatching { TurtleBridge.uiPref(ANCHOR_PREF) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@launch
+            var resumed = false
+            try {
+                // Android restores the queue in its service, possibly after Shell attaches.
+                val s = withTimeoutOrNull(RESUME_WAIT_MS) { controller.state.first { it.queue.isNotEmpty() } } ?: return@launch
+                val restored = resumeQueue(anchorId, s, ShellQueue.hasAnchor || title != null) ?: return@launch
+                if (!TurtleBridge.infinityResume(restored.ids, restored.currentIndex)) return@launch
+                // The listener may have started something while the bridge worked.
+                if (!ShellQueue.restore(anchorId, mixTitle)) {
+                    TurtleBridge.infinityAbandonResume()
+                    return@launch
+                }
+                watch(controller, mixTitle)
+                resumed = true
+            } finally {
+                // A one-shot marker: a launch that does not pick the mix up forgets it, unless a mix started meanwhile owns it.
+                if (!resumed && title == null) runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, "") }
+            }
         }
     }
 
@@ -180,23 +234,13 @@ internal object ShellInfinity {
                 .collect { (active, size, index) ->
                     if (!active) {
                         title = null
+                        // A mix the listener left is not picked up again after a relaunch.
+                        scope.launch { runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, "") } }
                         watcher?.cancel()
                         return@collect
                     }
-                    if (size - index - 1 < REFILL_AT) refill(controller)
+                    if (size - index - 1 < REFILL_AT) fills.fillIfIdle(controller, BATCH)
                 }
-        }
-    }
-
-    private suspend fun refill(controller: PlaybackController) {
-        if (filling) return
-        filling = true
-        try {
-            val queued = controller.state.value.queue.mapTo(HashSet()) { it.id }
-            val more = TurtleBridge.infinityNext(BATCH, queued)
-            if (more.isNotEmpty() && isActive(controller)) controller.addToQueue(more)
-        } finally {
-            filling = false
         }
     }
 
@@ -207,12 +251,7 @@ internal object ShellInfinity {
      */
     fun resteer(controller: PlaybackController): Boolean {
         if (!isActive(controller)) return false
-        scope.launch {
-            val s = controller.state.value
-            removeQueued(controller, TurtleBridge.infinityResteerRemovals(s.queue.map { it.id }, s.currentQueueIndex))
-            delay(RESTEER_SETTLE_MS)
-            refill(controller)
-        }
+        scope.launch { fills.resteer(controller, BATCH) }
         return true
     }
 
@@ -229,26 +268,81 @@ internal object ShellInfinity {
         scope.launch { TurtleBridge.infinityStartFresh() }
     }
 
-    /**
-     * Removes queue indices, highest first. Desktop's and Android's controllers don't implement
-     * removeQueueItems, so desktop goes through its player state (registered at startup) and phones
-     * through [removeAt]; iOS's controller removes them itself.
-     */
-    private fun removeQueued(controller: PlaybackController, indices: Set<Int>) {
-        if (indices.isEmpty()) return
-        val descending = indices.sortedDescending()
-        val desktopRemove = TurtleUiSlots.desktopExtras?.removeQueueIndex
-        when {
-            desktopRemove != null -> descending.forEach(desktopRemove)
-            controller.removeQueueItems(indices) != null -> Unit
-            else -> removeAt?.let { remove -> descending.forEach(remove) }
+    private const val SETTLE_MS = 1_500L
+    private const val REFILL_AT = 3
+    private const val BATCH = 6
+
+    // turtle.db's ui_infinity_anchor: the first song of the mix Shell last started.
+    private const val ANCHOR_PREF = "infinity_anchor"
+    private const val RESUME_WAIT_MS = 20_000L
+}
+
+/**
+ * The Infinity Mix's queue top-ups and re-steers, one at a time: a re-steer waits for a fill in
+ * flight, so it re-mixes the songs that fill brings. [next] and [removals] ask the bridge (tests pass
+ * their own); [active] says the mix is still the queue playing.
+ */
+internal class InfinityFills(
+    private val active: (PlaybackController) -> Boolean,
+    private val next: suspend (count: Int, queued: Set<String>) -> List<SongItem> = { count, queued -> TurtleBridge.infinityNext(count, queued) },
+    private val removals: suspend (queueIds: List<String>, currentIndex: Int) -> Set<Int> = { ids, index -> TurtleBridge.infinityResteerRemovals(ids, index) },
+    private val settleMs: Long = 300L,
+) {
+    // Held while a batch is built and appended, and through a re-steer.
+    private val lock = Mutex()
+
+    /** [fill], unless a fill or re-steer is already running: that one tops the queue up. */
+    suspend fun fillIfIdle(controller: PlaybackController, count: Int) {
+        if (!lock.tryLock()) return
+        try {
+            fillLocked(controller, count)
+        } finally {
+            lock.unlock()
         }
     }
 
-    private const val SETTLE_MS = 1_500L
-    private const val RESTEER_SETTLE_MS = 300L
-    private const val REFILL_AT = 3
-    private const val BATCH = 6
+    /** Appends [count] more mix songs once any fill or re-steer in flight is done; behind [head] when given. */
+    suspend fun fill(controller: PlaybackController, count: Int, head: Set<String> = emptySet()) {
+        if (count <= 0) return
+        lock.withLock { fillLocked(controller, count, head) }
+    }
+
+    /** Drops the mix songs the bridge names and refills [count], after any fill in flight has landed, so its songs are re-mixed too. */
+    suspend fun resteer(controller: PlaybackController, count: Int) =
+        lock.withLock {
+            val s = controller.state.value
+            ShellQueue.remove(controller, removals(s.queue.map { it.id }, s.currentQueueIndex))
+            delay(settleMs)
+            fillLocked(controller, count)
+        }
+
+    /**
+     * Appends [count] more mix songs; call with [lock] held. Behind the opening songs ([head]),
+     * upstream's autoplay queued meanwhile goes first. Returns once the songs show in the queue, so
+     * whatever takes the lock next sees them.
+     */
+    private suspend fun fillLocked(controller: PlaybackController, count: Int, head: Set<String> = emptySet()) {
+        val queued = controller.state.value.queue.mapTo(HashSet()) { it.id }
+        val more = next(count, queued)
+        if (more.isEmpty() || !active(controller)) return
+        if (head.isEmpty()) controller.addToQueue(more) else ShellQueue.appendBehindHead(controller, head, more)
+        // Android appends asynchronously.
+        ShellQueue.landed(controller, more.last().id)
+    }
+}
+
+/** The restored queue as [ShellInfinity.resumeOnce] hands it to the bridge. */
+internal class ResumeQueue(val ids: List<String>, val currentIndex: Int)
+
+/**
+ * The queue the player restored, when it is the mix Shell last started ([anchorId] is queued and
+ * Shell has started no queue in this run, [shellQueue]): without upstream's autoplay songs, which
+ * are not the mix's, and with the playing song's place in what is left. Null otherwise.
+ */
+internal fun resumeQueue(anchorId: String, state: PlaybackUiState, shellQueue: Boolean): ResumeQueue? {
+    if (shellQueue || state.queue.none { it.id == anchorId }) return null
+    val kept = state.queue.withIndex().filterNot { it.value.queueSourceTitle.isRecommendationGeneratedQueueSource() }
+    return ResumeQueue(kept.map { it.value.id }, kept.indexOfLast { it.index <= state.currentQueueIndex })
 }
 
 /** Shows the Infinity sheet when it is open; put one in every top-level surface. */
@@ -271,7 +365,7 @@ internal fun InfinityWhyLabel(songId: String, modifier: Modifier = Modifier, col
         InfinityWhy.Familiar -> stringResource(Res.string.shell_inf_why_familiar)
         InfinityWhy.ForYou -> stringResource(Res.string.shell_inf_why_for_you)
         is InfinityWhy.Genre -> stringResource(Res.string.shell_inf_why_genre, genreName(why.id).uppercase())
-        is InfinityWhy.MoreLike -> stringResource(Res.string.shell_inf_why_more_like, why.title.uppercase())
+        is InfinityWhy.MoreLike -> stringResource(if (why.liked) Res.string.shell_inf_why_more_like else Res.string.shell_inf_why_more_like_kept, why.title.uppercase())
     }
     IndexLabel(text, modifier, color = color)
 }

@@ -208,7 +208,7 @@ class TasteProfile(
     val weekendDays: Set<Int> = AffinityWeights().weekendDays,
     /** Song identities ([SongKeys]) of every track played or saved, whichever upload it was. */
     val heardSongs: Set<TrackKey> = emptySet(),
-    private val songKey: (TrackMeta) -> TrackKey = { it.key },
+    private val songKey: (TrackMeta) -> TrackKey = { it.songIdentity },
 ) {
     fun track(key: TrackKey): TrackStats? = tracks[key]
 
@@ -347,6 +347,9 @@ class TasteProfileBuilder(
     private val feedbackIds = HashSet<Long>()
 
     val eventCount: Int get() = tracks.values.sumOf { it.plays }
+
+    /** When "not interested" on [key] was last undone; [Long.MIN_VALUE] if never. */
+    fun undoneAt(key: TrackKey): Long = tracks[key]?.undoneAt ?: Long.MIN_VALUE
 
     fun addAll(events: Iterable<PlayEvent>) = events.forEach(::add)
 
@@ -504,7 +507,7 @@ class TasteProfileBuilder(
         return TasteProfile(
             nowMs, trackStats, artistStats, sources.toMap(), recentPlays, clusters, longTerm, dislike, finished,
             context.at(nowMs, weights), weights.weekendDays,
-            tracks.values.filter { it.plays > 0 || it.savedAt != null }.mapTo(HashSet()) { songs.of(it.meta) }, songs::of,
+            tracks.values.filter { it.plays > 0 || it.savedAt != null }.mapTo(HashSet()) { songs.of(it.meta) }, { it.songIdentity },
         )
     }
 
@@ -514,7 +517,7 @@ class TasteProfileBuilder(
         val clusters = computeClusters(base, representation, config)
         return TasteProfile(
             base.asOfMs, base.tracks, base.artists, base.sources, base.recentPlays, clusters,
-            base.longTermVector, base.dislikeVector, base.finishedPlays, base.context, base.weekendDays, base.heardSongs, songs::of,
+            base.longTermVector, base.dislikeVector, base.finishedPlays, base.context, base.weekendDays, base.heardSongs, { it.songIdentity },
         )
     }
 

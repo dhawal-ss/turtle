@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.size
  * expect a solid glyph (play, pause, skip). Paths are on a 24×24 grid, matching the design canvas.
  */
 object Glyphs {
-    private fun vector(name: String, path: String, filled: Boolean, stroke: Float = 1.8f): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+    // [autoMirror] flips a glyph in right-to-left layouts; only arrows that point along the reading
+    // direction set it. Transport and seek glyphs keep their shape, as playback controls do in RTL.
+    private fun vector(name: String, path: String, filled: Boolean, stroke: Float = 1.8f, autoMirror: Boolean = false): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).apply {
             addPath(
                 pathData = addPathNodes(path),
                 fill = if (filled) SolidColor(Color.Black) else null,
@@ -56,8 +58,8 @@ object Glyphs {
     val Fullscreen = vector("fullscreen", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5", filled = false, stroke = 2f)
     val Volume = vector("volume", "M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11", filled = false)
     val Heart = vector("heart", "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z", filled = true)
-    val ArrowRight = vector("arrow_right", "M5 12h14M13 6l6 6-6 6", filled = false, stroke = 2f)
-    val ArrowLeft = vector("arrow_left", "M19 12H5M11 6l-6 6 6 6", filled = false, stroke = 2f)
+    val ArrowRight = vector("arrow_right", "M5 12h14M13 6l6 6-6 6", filled = false, stroke = 2f, autoMirror = true)
+    val ArrowLeft = vector("arrow_left", "M19 12H5M11 6l-6 6 6 6", filled = false, stroke = 2f, autoMirror = true)
     val ThumbUp = vector("thumb_up", "M7 10v11H4V10zM7 10l4-8a2.5 2.5 0 0 1 2.5 2.5V9h5.5a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 17.6 21H7", filled = false)
     val ThumbDown = vector("thumb_down", "M7 14V3H4v11zM7 14l4 8a2.5 2.5 0 0 0 2.5-2.5V15h5.5a2 2 0 0 0 2-2.3l-1.4-8A2 2 0 0 0 17.6 3H7", filled = false)
     val PlaylistAdd = vector("playlist_add", "M4 6h11M4 12h11M4 18h7M18 13v8M14 17h8", filled = false, stroke = 2f)
@@ -70,7 +72,7 @@ object Glyphs {
     /** A radar with a sweep and one blip: finding music that is new to you. */
     val Discover = vector("discover", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM12 12l6.4-6.4M15.6 15.6v.2", filled = false, stroke = 1.8f)
     val Sliders = vector("sliders", "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4", filled = false, stroke = 2f)
-    val ChevronRight =vector("chevron_right", "M9 6l6 6-6 6", filled = false, stroke = 2f)
+    val ChevronRight = vector("chevron_right", "M9 6l6 6-6 6", filled = false, stroke = 2f, autoMirror = true)
     val ChevronUpDown = vector("chevron_up_down", "M8 9l4-4 4 4M8 15l4 4 4-4", filled = false, stroke = 2f)
     val SkipBack = vector("skip_back", "M4 12a8 8 0 1 0 8-8 8.6 8.6 0 0 0-6 2.5L4 8.5M4 4v4.5h4.5", filled = false)
     val SkipForward = vector("skip_forward", "M20 12a8 8 0 1 1-8-8 8.6 8.6 0 0 1 6 2.5L20 8.5M20 4v4.5h-4.5", filled = false)

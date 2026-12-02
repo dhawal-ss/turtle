@@ -28,6 +28,9 @@ value class TrackKey(val value: String) {
         const val SPOTIFY = "spotify"
         const val META = "meta"
 
+        /** A key read back from stored text, which may be damaged: null instead of a throw. */
+        fun parseOrNull(value: String): TrackKey? = if (value.indexOf(':') > 0) TrackKey(value) else null
+
         fun isrc(code: String) = TrackKey("$ISRC:${code.uppercase().filter { it.isLetterOrDigit() }}")
         fun mbid(id: String) = TrackKey("$MBID:${id.lowercase()}")
         fun youtube(videoId: String) = TrackKey("$YOUTUBE:$videoId")
@@ -95,8 +98,19 @@ data class TrackMeta(
     private val memoizedAlbumKey =
         lazy(LazyThreadSafetyMode.PUBLICATION) { album?.let { "${memoizedArtistKey.value.value}|${TextNormalizer.normalize(it).folded}" } }
 
+    private val memoizedSongIdentity = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val artist = artists.firstOrNull()
+        if (artist.isNullOrBlank() || title.isBlank()) key else runCatching { TrackKey.fromMeta(artist, title) }.getOrDefault(key)
+    }
+
     val artistKey: ArtistKey get() = memoizedArtistKey.value
     val albumKey: String? get() = memoizedAlbumKey.value
+
+    /**
+     * The same song across uploads (official video, audio-only, "X - Topic"), see [TrackKey.fromMeta].
+     * Computed once per instance and safe to read from any thread.
+     */
+    val songIdentity: TrackKey get() = memoizedSongIdentity.value
 }
 
 /** Injectable time source so engines are deterministic under test. */

@@ -40,7 +40,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +77,7 @@ import app.turtleplayer.ui.generated.resources.shell_popular_picks_source
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellShapes
+import app.turtleplayer.ui.theme.readableTint
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.BrowseItem
 import com.metrolist.shared.model.SongItem
@@ -84,7 +88,9 @@ import com.metrolist.shared.ui.playback.LocalPlaybackController
 import org.jetbrains.compose.resources.stringResource
 
 /** Tile colors for moods and genres; [genreTint] picks one per grid cell. */
-internal val GenreTints = listOf(0xFF8A4FD1, 0xFFD9704A, 0xFF2E7E9E, 0xFFC2412E, 0xFF2E9E7A, 0xFF5B4BD8, 0xFFB7792B, 0xFFC4577A, 0xFF3E6FD8, 0xFF6B8E23, 0xFFAD3E8C).map { Color(it) }
+internal val GenreTints = listOf(0xFF8A4FD1, 0xFFD9704A, 0xFF2E7E9E, 0xFFC2412E, 0xFF2E9E7A, 0xFF5B4BD8, 0xFFB7792B, 0xFFC4577A, 0xFF3E6FD8, 0xFF6B8E23, 0xFFAD3E8C)
+    // The labels are white: the lighter tints darken just enough to read, the rest stay as drawn.
+    .map { readableTint(Color(it), listOf(Color.White)) }
 
 /** Steps through [GenreTints] down a column; coprime to its size (11), like the step of 1 along a row. */
 private const val GENRE_ROW_STEP = 4
@@ -95,6 +101,9 @@ private const val GENRE_ROW_STEP = 4
  * never shares a hue with the one beside it or below it, at any column count up to the palette size.
  */
 internal fun genreTint(row: Int, col: Int): Color = GenreTints[(row * GENRE_ROW_STEP + col) % GenreTints.size]
+
+/** A genre tile's hover tint: a little lighter than [base], but never past where its white label reads. */
+internal fun genreHoverTint(base: Color): Color = readableTint(lerp(base, Color.White, 0.08f), listOf(Color.White))
 
 /**
  * Explore: where you wander outside your taste. Home stays "yours"; this page gathers YouTube Music's
@@ -176,7 +185,7 @@ internal fun ShellExplorePage(home: HomeSlot?, listState: LazyListState, rise: R
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         IndexLabel(stringResource(Res.string.shell_explore_label))
                         Spacer(Modifier.height(6.dp))
-                        Text(stringResource(Res.string.shell_explore_title), style = Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.6f, lineHeight = Shell.type.display.lineHeight * 1.6f), color = c.ink)
+                        Text(stringResource(Res.string.shell_explore_title), style = Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.6f, lineHeight = Shell.type.display.lineHeight * 1.6f), color = c.ink, modifier = Modifier.semantics { heading() })
                         Spacer(Modifier.height(6.dp))
                         Text(stringResource(Res.string.shell_explore_subtitle), style = Shell.type.body, color = c.ink2)
                     }
@@ -244,7 +253,7 @@ private fun LazyListScope.genreGrid(blocks: List<GenreBlock>, columns: Int, home
                 if (block == 0) SectionHeader(sectionTitle)
                 grid.title?.let { title ->
                     if (block == 0) Spacer(Modifier.height(10.dp))
-                    Text(title, style = Shell.type.label, color = Shell.colors.ink2, modifier = Modifier.padding(horizontal = 16.dp))
+                    Text(title, style = Shell.type.label, color = Shell.colors.ink2, modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() })
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -271,7 +280,8 @@ private fun LazyListScope.genreGrid(blocks: List<GenreBlock>, columns: Int, home
 private fun ExploreFailed(message: String, retry: String, onRetry: () -> Unit) {
     val c = Shell.colors
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(message, style = Shell.type.body, color = c.ink2)
+        // Announced when it appears, as the load ended with nothing on screen to read.
+        Text(message, style = Shell.type.body, color = c.ink2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         // A button, not a chip (a chip reads as an unselected tab): a 48 dp target around the 32 dp pill.
         Box(
             Modifier.heightIn(min = 48.dp).clip(CircleShape).shellPressable(onRetry, focusShape = CircleShape),
@@ -310,7 +320,8 @@ private fun GenrePlaceholders(columns: Int, labels: ExploreLabels) {
 @Composable
 private fun GenreTile(item: BrowseItem, base: Color, onClick: () -> Unit, modifier: Modifier) {
     val (hover, hovered) = rememberHover()
-    val tint by animateColorAsState(if (hovered) lerp(base, Color.White, 0.08f) else base, ShellMotion.emphasized())
+    val hoverTint = remember(base) { genreHoverTint(base) }
+    val tint by animateColorAsState(if (hovered) hoverTint else base, ShellMotion.emphasized())
     val turn by animateFloatAsState(if (hovered) 18f else 25f, ShellMotion.emphasized())
     Box(modifier.height(108.dp).clip(RoundedCornerShape(8.dp)).background(tint).hoverable(hover).shellPressable(onClick, label = item.title).padding(14.dp)) {
         Text(item.title, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)

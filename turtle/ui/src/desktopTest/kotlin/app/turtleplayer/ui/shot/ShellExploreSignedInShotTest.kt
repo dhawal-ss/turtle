@@ -11,6 +11,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import app.turtleplayer.bridge.ExploreData
@@ -57,6 +58,9 @@ class ShellExploreSignedInShotTest {
         assertEquals(listOf(false), source.loads, "Explore did not ask for its own load once")
         // The grid shows three rows; at this width (Now Playing docked) that is two columns.
         Genres.take(6).forEach { text(it).assertIsDisplayed() }
+        // Screen readers can jump between the page's sections.
+        assertTrue(ui.onAllNodes(isHeading()).fetchSemanticsNodes().isNotEmpty(), "Explore has no headings")
+        ui.onNode(hasText(MOODS_HEADER) and isHeading()).assertExists()
         text("New Release 0").assertIsDisplayed()
         text(POPULAR_HEADER).assertIsDisplayed()
         text(PopularTitles[0]).assertIsDisplayed()
@@ -161,6 +165,7 @@ class ShellExploreSignedInShotTest {
     private companion object {
         const val EXPLORE_TITLE = "Wander off."
         const val POPULAR_HEADER = "Popular picks"
+        const val MOODS_HEADER = "Moods & genres"
         const val LOADING = "Loading Explore"
         const val FAILED = "Explore did not load. Check your connection and try again."
         const val RETRY = "Try again"

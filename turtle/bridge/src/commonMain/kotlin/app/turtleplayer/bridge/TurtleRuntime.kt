@@ -11,9 +11,11 @@ import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
 import app.turtleplayer.events.EventSource
 import app.turtleplayer.events.FeedbackKind
+import app.turtleplayer.events.listeningIdentity
 import app.turtleplayer.events.imports.ImportReport
 import app.turtleplayer.events.imports.StagedImport
 import app.turtleplayer.events.imports.commit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import app.turtleplayer.events.TrackFeedback
@@ -35,6 +37,7 @@ import com.metrolist.shared.model.SearchSummaryPage
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.screens.homeShelvesOverride
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.viewmodels.libraryContentSearchOverride
 import kotlinx.coroutines.CancellationException
@@ -46,6 +49,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -78,11 +82,25 @@ class TurtleRuntime(
     private val continueRadio: suspend (String) -> RadioQueuePage = youTubeRadioContinuation,
     /** Records likes and library adds with their time, for outcome measurement only (SaveWatcher.kt). */
     private val saves: SaveWatcher? = null,
+    /** The listening page's summaries, dropped when history changes. */
+    private val listening: TurtleListening? = null,
+    /** Whether the device is online; offline, search's local stage keeps only songs that can play. */
+    private val isOnline: () -> Boolean = { PlaybackNetworkStateStore.current.connected },
+    /** Desktop's offline-playable song ids (upstream's OfflineSongAvailability); null reads the song table's flags. */
+    private val offlineSongIds: suspend () -> Set<String>? = { null },
+    /** How long the first fresh shelves wait for startup's history import. Tests shorten it. */
+    private val historyImportWaitMs: Long = HISTORY_IMPORT_WAIT_MS,
 ) {
     private val started = AtomicBoolean(false)
 
     /** Completed once the saved taste state has been read (or found unreadable), so nothing saves defaults over it. */
     private val tasteRestored = CompletableDeferred<Unit>()
+
+    /** Completed once startup's Metrolist history import has finished (or failed), so the first fresh shelves include it. */
+    private val historyImported = CompletableDeferred<Unit>()
+
+    /** Set when the first fresh shelves stopped waiting for a slow import: the import then rebuilds them. */
+    private val shelvesBuiltBeforeImport = AtomicBoolean(false)
 
     /** Completed once the saved Hidden records are back (after [tasteRestored]), so radio can match other uploads of hidden songs. */
     private val hiddenRestored = CompletableDeferred<Unit>()
@@ -92,7 +110,12 @@ class TurtleRuntime(
     private var hiddenRecords: List<HiddenEntry> = emptyList()
     private val publishLock = Mutex()
 
-    /** One history import write at a time ([commitHistoryImport], [removeImportedHistory]). */
+    // Search's last read of [offlineSongIds], with when it started.
+    private class OfflineIds(val atMs: Long, val ids: Set<String>?)
+    private val offlineIdsLock = Mutex()
+    private val offlineIds = AtomicReference<OfflineIds?>(null)
+
+    /** One history write at a time: imports (startup's Metrolist one too), removals and clearing. */
     private val importWrites = Mutex()
 
     /** Repairing older skips and resetting taste: how taste reads stored history, never the history itself. */
@@ -131,27 +154,40 @@ class TurtleRuntime(
         // Load history and build the taste profile now, so the first radio page is not ranked cold.
         scope.launch {
             try {
-                restoreTasteState()
+                readTasteState(store, taste)
             } finally {
                 tasteRestored.complete(Unit)
             }
+            // A failure anywhere up to the import must not hold fresh shelves for good.
+            var imported = false
             try {
-                restoreHidden()
+                try {
+                    restoreHidden()
+                } finally {
+                    hiddenRestored.complete(Unit)
+                }
+                // Home's Turtle row keys are rebuilt with the shelves (a cluster mix's id is its index), so
+                // which rows are dismissed is worked out again for each new set.
+                scope.launch { snapshotFlow { home.shelves.map { it.key } }.collect { publishHidden() } }
+                restoreDiscoveryDial()
+                infinity.restore()
+                // Before the first profile build, so a listener coming from Metrolist is not cold. Under
+                // the history write lock, so a clear or removal never lands between staging and commit.
+                imported =
+                    runCatching { importWrites.withLock { history.runOnce() } }
+                        .onFailure { if (it is CancellationException) throw it else TurtleLog.error("history import failed", it) }
+                        .getOrDefault(false)
+                // A listener coming from Metrolist sees the imported plays without waiting for their next play.
+                homeRows.refreshJumpBackIn()
+                runCatching { taste.refresh() }
             } finally {
-                hiddenRestored.complete(Unit)
+                historyImported.complete(Unit)
             }
-            // Home's Turtle row keys are rebuilt with the shelves (a cluster mix's id is its index), so
-            // which rows are dismissed is worked out again for each new set.
-            scope.launch { snapshotFlow { home.shelves.map { it.key } }.collect { publishHidden() } }
-            restoreDiscoveryDial()
-            infinity.restore()
-            // Before the first profile build, so a listener coming from Metrolist is not cold.
-            runCatching { history.runOnce() }.onFailure { if (it is CancellationException) throw it else TurtleLog.error("history import failed", it) }
-            // A listener coming from Metrolist sees the imported plays without waiting for their next play.
-            homeRows.refreshJumpBackIn()
-            runCatching { taste.refresh() }
             // Home may have been scored on the profile from before the import: score it again.
             homeRows.invalidate()
+            // The first fresh shelves stopped waiting and were built without the import: build them again,
+            // after any build still running, so its shelves are not kept.
+            if (imported && shelvesBuiltBeforeImport.load()) home.rebuild()
         }
         // After the saved controls are back, so the first Jump back in already leaves out muted artists.
         // Its own launch: Home's grid waits for Jump back in, so a failed restore must not stop it.
@@ -189,11 +225,17 @@ class TurtleRuntime(
         searchSummaryOverride = ::rerankSearch
         homeShelvesOverride = home::mergeInto
         scope.launch {
-            // Shelf items resolve through the library mirror, so build shelves after its first sync.
-            while (!librarySync.isReady()) delay(500)
             // After the saved kept shelves are back in the engine, so restored rows are not replaced by a fresh build.
+            // Saved shelves come from our own database and show at once; only fresh builds resolve
+            // through the library mirror, so they wait for its first sync.
             tasteRestored.await()
-            home.start(scope)
+            home.start(
+                scope,
+                libraryReady = {
+                    librarySync.awaitReady()
+                    awaitStartupImport()
+                },
+            )
         }
         // Liked and library songs (YouTube Music likes included) count toward taste from the first launch.
         scope.launch {
@@ -204,6 +246,17 @@ class TurtleRuntime(
         if (warmStreamResolverOnStart) scope.launch { warmStreamResolver() }
         scope.launch { watchLikes() }
         TurtleLog.info("runtime started")
+    }
+
+    /**
+     * Returns once startup's Metrolist import has finished, so the day's and week's kept shelves are not
+     * built from the history before it; after [historyImportWaitMs] at most, as a first import can be slow.
+     */
+    internal suspend fun awaitStartupImport() {
+        if (withTimeoutOrNull(historyImportWaitMs) { historyImported.await() } == null) {
+            shelvesBuiltBeforeImport.store(true)
+            TurtleLog.info("home: history import still running, fresh shelves built without it")
+        }
     }
 
     /** Echo Music-style warm-up: pays the extractor and token setup before the first play, not on it. */
@@ -426,12 +479,21 @@ class TurtleRuntime(
 
     /**
      * The listener's own songs for [query], before YouTube answers (or without it): null until the
-     * library index has finished its first sync, when nothing matches, or on failure.
+     * library index has finished its first sync, when nothing matches, or on failure. Offline, or when
+     * [offline] says YouTube could not be reached, only songs that can play offline are kept. [fresh]
+     * false (typing) may reuse offline ids read in the last [OFFLINE_IDS_TTL_MS].
      */
-    suspend fun searchLocal(query: String): SearchSummaryPage? {
+    suspend fun searchLocal(query: String, offline: Boolean = false, fresh: Boolean = true): SearchSummaryPage? {
         if (query.isBlank() || !librarySync.isReady()) return null
         return try {
-            search.local(query.trim())
+            val playable = if (isOnline() && !offline) {
+                // Online again: the next offline period reads the ids anew.
+                offlineIds.store(null)
+                null
+            } else {
+                librarySync.playableOffline(offlineIdsFor(fresh))
+            }
+            search.local(query.trim(), playable)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -440,10 +502,26 @@ class TurtleRuntime(
         }
     }
 
-    /** Re-ranks upstream's online search page; null keeps upstream's page. */
+    /**
+     * Desktop's offline ids (file checks and a database pass), read one caller at a time so keystrokes
+     * that overlap share one read; [fresh] always reads them again. A read whose caller a newer
+     * keystroke cancels still finishes and fills the cache, so the keystroke waiting on the lock reuses it.
+     */
+    private suspend fun offlineIdsFor(fresh: Boolean): Set<String>? =
+        offlineIdsLock.withLock {
+            val now = nowMs()
+            val held = offlineIds.load()
+            if (!fresh && held != null && now >= held.atMs && now - held.atMs < OFFLINE_IDS_TTL_MS) return@withLock held.ids
+            withContext(NonCancellable) { offlineSongIds().also { offlineIds.store(OfflineIds(now, it)) } }
+        }
+
+    /**
+     * Re-ranks upstream's online search page; null keeps upstream's page. Upstream calls this from its
+     * view model's Main scope, so the merge, block lists and affinity rebuild move off it here.
+     */
     private suspend fun rerankSearch(query: String, page: SearchSummaryPage): SearchSummaryPage? =
         try {
-            search.rerank(query, page)
+            withContext(Dispatchers.Default) { search.rerank(query, page) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -461,10 +539,9 @@ class TurtleRuntime(
             val current = observer.currentSong()?.id ?: return@collect
             if (current in liked && current !in before) {
                 observer.feedback(FeedbackKind.LIKED)
-                // Tunes the Infinity Mix only when this play is one of its own picks.
-                observer.currentOrigin()?.takeIf { it.place == PlayPlace.INFINITY }?.let { origin ->
-                    observer.currentSong()?.let { infinity.feedback(it, liked = true, origin = origin) }
-                }
+                // Tunes the Infinity Mix only when this play is one of its own picks: by its tag, or (an
+                // untagged song, as the one playing when a mix was resumed) while the live mix served it.
+                observer.currentSong()?.let { infinity.feedback(it, liked = true, origin = observer.currentOrigin()) }
             }
             if (current !in liked && current in before) observer.feedback(FeedbackKind.UNLIKED)
         }
@@ -550,6 +627,15 @@ class TurtleRuntime(
         saveHiddenRecords()
         publishHidden()
         refreshHome()
+    }
+
+    /**
+     * Takes back [lessLikeThis] on [song]: the Infinity Mix's pass, and with [mark] (false when the song
+     * was marked before) the track and artist marks and the Hidden-list record, as "Show again" does.
+     */
+    suspend fun undoLessLikeThis(song: SongItem, mark: Boolean = true) {
+        infinity.undoPass(song)
+        if (mark) undoHidden(songEntry(song))
     }
 
     /** Home follows the listener's new controls in the background: callers (the player's skip) must not wait on it. */
@@ -707,8 +793,56 @@ class TurtleRuntime(
         }
     }
 
+    /**
+     * "Remove from your listening": deletes every stored play of one song (imports included), as the
+     * listening page groups it under [identity], then rebuilds from what is left. [storedKeys] are the
+     * stored keys the page grouped there; another key goes only when every name it was stored under
+     * is this song, so a key also stored under another song's name is kept. Finishes even if the
+     * caller is canceled, as an import does. Returns how many plays were deleted.
+     */
+    suspend fun forgetSong(
+        identity: String,
+        storedKeys: Set<String> = emptySet(),
+    ): Int {
+        tasteRestored.await()
+        return withContext(NonCancellable) {
+            // Serialized with import commits, so a staged preview never interleaves with the delete.
+            val n =
+                importWrites.withLock {
+                    // First, while Turtle's first play is still stored: the Metrolist import never brings the song back.
+                    history.forget(identity, storedKeys)
+                    store.deleteTracks { it.key.value in storedKeys || listeningIdentity(it) == identity }
+                }
+            TurtleLog.info("listening: removed $n plays of one song")
+            // The older-skips count Settings shows.
+            runCatching { historyLens.load() }
+            historyReadingChanged()
+            n
+        }
+    }
+
+    /** "Clear listening history": deletes every stored play, imports included, then rebuilds. Returns the count. */
+    suspend fun clearListeningHistory(): Int {
+        tasteRestored.await()
+        return withContext(NonCancellable) {
+            val n =
+                importWrites.withLock {
+                    // First: the Metrolist import never brings any of it back.
+                    history.clear()
+                    store.deleteAllPlays()
+                }
+            TurtleLog.info("listening: cleared $n plays")
+            runCatching { historyLens.load() }
+            historyReadingChanged()
+            n
+        }
+    }
+
     /** How taste reads history changed: rebuild the profile now, then Home, Jump back in and search. */
     private suspend fun historyReadingChanged() {
+        // The listening page's kept summaries were read from the old history.
+        runCatching { listening?.invalidate() }
+            .onFailure { if (it is CancellationException) throw it else TurtleLog.error("listening: could not invalidate", it) }
         runCatching { taste.refresh() }
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("taste: could not rebuild after a history change", it) }
         // Shelves kept for the day or week were built from the old reading.
@@ -729,11 +863,6 @@ class TurtleRuntime(
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not save taste state", it) }
     }
 
-    private suspend fun restoreTasteState() {
-        val saved = runCatching { store.pref(PREF_TASTE_STATE) }.getOrNull() ?: return
-        if (!taste.importState(saved)) TurtleLog.error("saved taste state unreadable; starting from defaults")
-    }
-
     private suspend fun restoreDiscoveryDial() {
         val saved = runCatching { store.pref(PREF_DIAL)?.toDoubleOrNull() }.getOrNull() ?: return
         discoveryDialState.value = saved
@@ -741,9 +870,9 @@ class TurtleRuntime(
     }
 
     /**
-     * The Infinity Mix's opening queue: the taste engine's Up Next as playable songs. Upstream's
-     * autoplay keeps it going forever, and our radio ranking keeps it tailored as you like and skip.
-     * Empty when the engine has nothing yet (no history); callers then fall back to quick picks.
+     * The Infinity Mix's opening songs: up to two, local favourites first, to play at once while the
+     * caller asks the mix for the rest of its first batch. Empty when the mix has nothing yet;
+     * callers then fall back to quick picks.
      */
     suspend fun infinityMix(): List<SongItem> =
         try {
@@ -794,6 +923,12 @@ class TurtleRuntime(
         const val PAGING_DEADLINE_MS = 2_000L
         const val PAGE_SIZE = 200
         const val RESOLVER_WAIT_MS = 30_000L
+
+        /** How long the first fresh shelves wait for startup's history import, by default. */
+        const val HISTORY_IMPORT_WAIT_MS = 10_000L
+
+        /** How long typing searches reuse the offline ids; a submitted search always reads them again. */
+        const val OFFLINE_IDS_TTL_MS = 5_000L
         const val PREF_DIAL = "discovery_dial"
         const val PREF_HIDDEN = "hidden_items"
     }
@@ -802,15 +937,57 @@ class TurtleRuntime(
 /** The saved [TasteEngine.exportState] in our pref table; Home saves it after every shelf build too. */
 internal const val PREF_TASTE_STATE = "taste_state"
 
+/** A copy of saved taste state that [readTasteState] could not decode, kept before anything saves over it. */
+internal const val PREF_TASTE_STATE_UNREADABLE = "taste_state_unreadable"
+
 /** Held from export to write, so an older export (a play's) never lands after a newer one (a build's). */
 private val tasteStateWrites = Mutex()
+
+/** Stores whose saved taste state could not be read this run, so nothing saves over it. Guarded by [tasteStateWrites]. */
+private val heldTasteStates = HashSet<SqlitePlayEventStore>()
+
+/**
+ * Restores [taste]'s saved state at start. A read that fails holds every save of this run, so the
+ * stored state survives to the next launch; text that cannot be decoded is kept under
+ * [PREF_TASTE_STATE_UNREADABLE] first, and saves resume from defaults.
+ */
+internal suspend fun readTasteState(
+    store: SqlitePlayEventStore,
+    taste: TasteEngine,
+) {
+    // Same lock order as writeTasteState: this lock, then the engine's.
+    tasteStateWrites.withLock {
+        val saved = try {
+            store.pref(PREF_TASTE_STATE)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            heldTasteStates += store
+            TurtleLog.error("could not read saved taste state; not saving over it this run", e)
+            return@withLock
+        }
+        if (saved == null || taste.importState(saved)) return@withLock
+        try {
+            store.setPref(PREF_TASTE_STATE_UNREADABLE, saved)
+            TurtleLog.error("saved taste state unreadable; kept a copy under $PREF_TASTE_STATE_UNREADABLE, starting from defaults")
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            heldTasteStates += store
+            TurtleLog.error("saved taste state unreadable and could not be copied aside; not saving over it this run", e)
+        }
+    }
+}
 
 /** Saves [taste]'s state under [PREF_TASTE_STATE]. The runtime saves after every play, Home after every build. */
 internal suspend fun writeTasteState(
     store: SqlitePlayEventStore,
     taste: TasteEngine,
 ) {
-    tasteStateWrites.withLock { store.setPref(PREF_TASTE_STATE, taste.exportState()) }
+    tasteStateWrites.withLock {
+        if (store in heldTasteStates) return@withLock
+        store.setPref(PREF_TASTE_STATE, taste.exportState())
+    }
 }
 
 /** The discovery dial as the UI shows it; balanced until our saved value is restored. */

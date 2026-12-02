@@ -15,9 +15,11 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -67,12 +69,19 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -105,6 +114,7 @@ import app.turtleplayer.ui.generated.resources.shell_inf_blend_actual
 import app.turtleplayer.ui.generated.resources.shell_inf_blend_sparse
 import app.turtleplayer.ui.generated.resources.shell_inf_blend_sparse_none
 import app.turtleplayer.ui.generated.resources.shell_inf_resteered
+import app.turtleplayer.ui.generated.resources.shell_inf_opening
 import app.turtleplayer.ui.generated.resources.shell_close_player
 import app.turtleplayer.ui.generated.resources.shell_devices
 import app.turtleplayer.ui.generated.resources.shell_dial_0
@@ -131,6 +141,7 @@ import app.turtleplayer.ui.generated.resources.shell_play
 import app.turtleplayer.ui.generated.resources.shell_playing_from
 import app.turtleplayer.ui.generated.resources.shell_previous
 import app.turtleplayer.ui.generated.resources.shell_queue
+import app.turtleplayer.ui.generated.resources.shell_reconnecting
 import app.turtleplayer.ui.generated.resources.shell_repeat
 import app.turtleplayer.ui.generated.resources.shell_repeat_state_all
 import app.turtleplayer.ui.generated.resources.shell_repeat_state_one
@@ -163,6 +174,7 @@ import com.metrolist.shared.turtle.TurtleUiSlots
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.playback.PlaybackController
+import com.metrolist.shared.ui.playback.retainPlaybackKeyFocus
 import com.metrolist.shared.ui.theme.rememberArtworkSeedColor
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import kotlinx.coroutines.delay
@@ -239,11 +251,35 @@ internal fun GlyphButton(glyph: ImageVector, label: String, onClick: () -> Unit,
     }
 }
 
+/** How far one arrow press moves the seek bar, and one Page Up or Page Down. */
+internal const val SEEK_KEY_STEP_MS = 5_000L
+internal const val SEEK_KEY_PAGE_MS = 30_000L
+
+/**
+ * Where [key] moves a bar at [position] of [durationMs]: arrows by [step], Page Up and Down by
+ * [bigStep], Home and End to the ends. Null for any other key, or while the length is unknown.
+ * Left and Right are not swapped in RTL, because the track always fills from the left.
+ */
+internal fun seekKeyTarget(key: Key, position: Long, durationMs: Long, step: Long, bigStep: Long): Long? {
+    if (durationMs <= 0) return null
+    val target = when (key) {
+        Key.DirectionRight -> position + step
+        Key.DirectionLeft -> position - step
+        Key.PageUp -> position + bigStep
+        Key.PageDown -> position - bigStep
+        Key.MoveHome -> 0L
+        Key.MoveEnd -> durationMs
+        else -> return null
+    }
+    return target.coerceIn(0L, durationMs)
+}
+
 /**
  * Thin bar with a knob: follows your finger with no delay, seeks on release or tap ([live] seeks
  * while dragging, for volume). The bar is drawn, not laid out, so the position tick only redraws it.
  * On desktop the knob appears and the fill turns lime on hover (H-Motion 08). With [spokenTime],
- * screen readers hear the elapsed and total time instead of a percentage.
+ * screen readers hear the elapsed and total time instead of a percentage. Keyboard users focus it
+ * and move it with the arrows ([step]), Page Up and Down ([bigStep]), Home and End.
  */
 @Composable
 private fun ShellSeekBar(
@@ -256,14 +292,18 @@ private fun ShellSeekBar(
     fill: Color,
     live: Boolean = false,
     spokenTime: Boolean = false,
+    step: Long = SEEK_KEY_STEP_MS,
+    bigStep: Long = SEEK_KEY_PAGE_MS,
 ) {
     val c = Shell.colors
     val seek by rememberUpdatedState(onSeek)
     var dragging by remember { mutableStateOf<Float?>(null) }
     val (source, hovered) = rememberHover()
-    val active = hovered || dragging != null
+    val focused by source.collectIsFocusedAsState()
+    val active = hovered || dragging != null || focused
     val desktop = ShellPlatform.desktop
-    val fillColor by animateColorAsState(if (active && desktop) c.accent else fill, ShellMotion.emphasized())
+    // Focus lights the fill on phones too, so a keyboard user sees where they are.
+    val fillColor by animateColorAsState(if (focused || (active && desktop)) c.accent else fill, ShellMotion.emphasized())
     val knob by animateFloatAsState(
         when {
             dragging != null -> 1.3f
@@ -274,7 +314,15 @@ private fun ShellSeekBar(
     )
     val fraction = { dragging ?: if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f }
     Box(
-        modifier.height(20.dp).hoverable(source)
+        // A 48 dp target on phones (32 dp in desktop's denser bar) around the 16 dp track.
+        modifier.height(if (desktop) 32.dp else 48.dp).hoverable(source)
+            // While the bar holds focus, desktop's global arrow shortcuts leave the keys to it.
+            .retainPlaybackKeyFocus()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false
+                else seekKeyTarget(e.key, position(), durationMs, step, bigStep)?.let { seek(it); true } ?: false
+            }
+            .focusable(interactionSource = source)
             .pointerInput(durationMs) { detectTapGestures { o -> seek(((o.x / size.width).coerceIn(0f, 1f) * durationMs).toLong()) } }
             .pointerInput(durationMs, live) {
                 detectHorizontalDragGestures(
@@ -410,7 +458,7 @@ fun ShellMiniPlayer(slot: MiniPlayerSlot) = ShellTheme {
             val addToPlaylist = com.metrolist.shared.ui.player.LocalPlayerPlatform.current.rememberPlaylistAdder()
             AddToPlaylistButton(song, { addToPlaylist(listOf(it)) }, c.ink, size = 48.dp, iconSize = 20.dp)
             LikeButton(song, SongLikeState.isLiked(song.id), size = 48.dp, visual = 40.dp, onToggled = rememberLikeSnackbar(song))
-            PlayPauseButton(state.isPlaying, controller::togglePlayPause, 48.dp, Color.Transparent, c.ink, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause))
+            PlayPauseButton(state.isPlaying, controller::togglePlayPause, 48.dp, Color.Transparent, c.ink, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
         }
     }
 }
@@ -486,13 +534,16 @@ fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
     SideEffect { if (slot.collapsed) TurtleUiSlots.showUpstreamPlayer = false }
     val vm = slot.viewModel
     // Retuning the Infinity Mix from Home trims Up Next too, so this is registered while collapsed as well.
-    SideEffect { ShellInfinity.removeAt = vm::removeQueueIndex }
+    SideEffect { ShellQueue.removeAt = vm::removeQueueIndex }
     // Composed while collapsed too, so the listening log keeps the queue order and playhead on phones.
     val handoff = LocalPlaybackController.current
     DisposableEffect(handoff) {
         TurtleBridge.attachController(handoff)
         onDispose { TurtleBridge.detachController(handoff) }
     }
+    // A mix the player restored after a relaunch is picked up on the first attach, collapsed or not.
+    val infinityTitle = stringResource(Res.string.shell_infinity_title)
+    LaunchedEffect(handoff) { ShellInfinity.resumeOnce(handoff, infinityTitle) }
     if (slot.collapsed) return@ShellTheme
     // Upstream's own back handler lives in the player we replace; without this, Back closes the app.
     NavigationBackHandler(enabled = true) { slot.onClose() }
@@ -558,6 +609,13 @@ fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
                             s.artists.joinToString(", ") { it.name }, style = Shell.type.body, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.shellPressable({ s.artists.firstOrNull()?.id?.let(slot.onNavigateToArtist) }),
                         )
+                        // Network recovery can run for a while; say so, so the wait doesn't read as a frozen player.
+                        if (state.isReconnecting) {
+                            Text(
+                                stringResource(Res.string.shell_reconnecting), style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 1,
+                                modifier = Modifier.padding(top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
                         if (infinityOn) InfinityWhyLabel(s.id, Modifier.padding(top = 4.dp))
                     }
                 }
@@ -574,7 +632,7 @@ fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
                     LikeButton(song, liked, size = 48.dp) { now -> toast = if (now) likedText else unlikedText }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            // No spacer above: the bar's 48 dp target holds the gap, so the track sits where it did.
             ShellSeekBar({ live.ms }, duration, { controller.seekTo(it); live.ms = it }, stringResource(Res.string.shell_seek), Modifier.fillMaxWidth(), track = c.ink.copy(alpha = 0.25f), fill = c.ink, spokenTime = true)
             Row(Modifier.fillMaxWidth()) {
                 TimeText({ live.ms }, c.ink.copy(alpha = 0.75f))
@@ -585,7 +643,7 @@ fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_shuffle), vm::toggleShuffle, if (modes.shuffle) c.accent else c.ink, size = 52.dp, iconSize = 24.dp, dot = modes.shuffle, state = onOffState(modes.shuffle))
                 GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), controller::skipToPrevious, c.ink, size = 60.dp, iconSize = 32.dp)
-                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 72.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause))
+                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 72.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
                 GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), controller::skipToNext, c.ink, size = 60.dp, iconSize = 32.dp)
                 // Upstream's view model reports repeat as 0 off, 1 one, 2 all.
                 val repeat = when (modes.repeat) {
@@ -603,7 +661,8 @@ fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
                 GlyphButton(Glyphs.Lyrics, stringResource(Res.string.shell_lyrics), { surface = PlayerSurface.LYRICS }, c.ink.copy(alpha = 0.85f), iconSize = 20.dp)
                 GlyphButton(Glyphs.Queue, stringResource(Res.string.shell_queue), { surface = PlayerSurface.QUEUE }, c.ink.copy(alpha = 0.85f), iconSize = 20.dp)
             }
-            SteerCard(tint)
+            // The dial's blend only describes the Infinity Mix; albums, playlists, radio and spoken word don't show it (Settings > Turtle and the Infinity sheet still do).
+            if (infinityOn) SteerCard(tint)
             Spacer(Modifier.height(12.dp))
         }
         PhoneSurfaces(surface, { surface = it }, song, state, controller, services, live, tint) { toast = it }
@@ -771,6 +830,8 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
     val panelShowing: (DesktopPanel) -> Boolean = { mode -> ShellDesktop.panelState.showing(mode, song != null) }
     val infinityTitle = stringResource(Res.string.shell_infinity_title)
     val infinityOn = ShellQueue.activeTitle(state) == infinityTitle
+    // A mix the player restored after a relaunch is picked up on the first attach.
+    LaunchedEffect(controller) { ShellInfinity.resumeOnce(controller, infinityTitle) }
     SideEffect { ShellDesktop.restoredSong = slot.restoredSong }
     Row(Modifier.fillMaxWidth().height(80.dp).background(c.frame).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -800,15 +861,18 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
                     GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_shuffle), toggle, if (shuffled) c.accent else c.ink2, size = 36.dp, iconSize = 18.dp, dot = shuffled, state = onOffState(shuffled))
                 }
                 GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), controller::skipToPrevious, c.ink, size = 36.dp, iconSize = 20.dp)
-                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 40.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause))
+                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 40.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
                 GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), controller::skipToNext, c.ink, size = 36.dp, iconSize = 20.dp)
                 slot.onCycleRepeat?.let { cycle ->
                     GlyphButton(repeatGlyph(repeat), stringResource(Res.string.shell_repeat), cycle, if (repeat != RepeatMode.OFF) c.accent else c.ink2, size = 36.dp, iconSize = 18.dp, dot = repeat != RepeatMode.OFF, state = repeatState(repeat))
                 }
-                // The Infinity Mix, one click from anywhere (H-Desktop's transport row).
+                // The Infinity Mix, one click from anywhere (H-Desktop's transport row). Lit while it opens;
+                // a click then is ignored by ShellInfinity.play.
+                val infinityOpening = ShellInfinity.opening
                 GlyphButton(Glyphs.Infinity, infinityTitle, {
                     if (infinityOn) controller.togglePlayPause() else ShellActions.playInfinity(controller, infinityTitle)
-                }, if (infinityOn) c.accent else c.ink2, size = 36.dp, iconSize = 20.dp, dot = infinityOn, state = onOffState(infinityOn))
+                }, if (infinityOn || infinityOpening) c.accent else c.ink2, size = 36.dp, iconSize = 20.dp, dot = infinityOn,
+                    state = if (infinityOpening) stringResource(Res.string.shell_inf_opening) else onOffState(infinityOn))
             }
             Row(Modifier.widthIn(max = 620.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TimeText({ live.ms }, c.ink2)
@@ -856,7 +920,7 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
                 Spacer(Modifier.width(2.dp))
                 ShellSeekBar(
                     { (volume * 1000).toLong() }, 1000, { v -> setVolume(v / 1000f) }, stringResource(Res.string.shell_volume),
-                    Modifier.width(96.dp), track = c.hairline, fill = c.ink, live = true,
+                    Modifier.width(96.dp), track = c.hairline, fill = c.ink, live = true, step = 50, bigStep = 200,
                 )
             }
             GlyphButton(Glyphs.Fullscreen, stringResource(Res.string.shell_fullscreen), slot.onToggleFullscreen, c.ink2, size = 36.dp, iconSize = 18.dp)
@@ -971,7 +1035,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PhoneSurfaces(
             // A slim transport so lyrics and queue never strand you without controls.
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), controller::skipToPrevious, c.ink, iconSize = 24.dp)
-                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 56.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause))
+                PlayPauseButton(state.isPlaying, controller::togglePlayPause, 56.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
                 GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), controller::skipToNext, c.ink, iconSize = 24.dp)
             }
         }

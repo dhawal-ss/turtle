@@ -63,9 +63,19 @@ object Distributions {
 data class ExplorationState(val alpha: Double = PRIOR_ALPHA, val beta: Double = PRIOR_BETA) {
     val mean: Double get() = alpha / (alpha + beta)
 
+    /**
+     * Whether both parameters are finite, positive and within [MAX_PARAM]. A damaged stored value is
+     * not usable: the Beta sampler rejects it, and the prior stands in.
+     */
+    val isUsable: Boolean
+        get() = alpha.isFinite() && beta.isFinite() && alpha > 0.0 && beta > 0.0 && alpha <= MAX_PARAM && beta <= MAX_PARAM
+
     companion object {
         const val PRIOR_ALPHA = 2.0
         const val PRIOR_BETA = 6.0
+
+        /** Far above any real posterior, which [ExplorationPolicy] caps at a few hundred. */
+        const val MAX_PARAM = 1e6
     }
 }
 
@@ -111,9 +121,11 @@ class ExplorationPolicy(
         return ExplorationState(a, b)
     }
 
-    /** One Thompson draw of the discovery share, clamped by the listener's dial. */
-    fun sampleShare(state: ExplorationState, dial: DiscoveryDial): Double =
-        dial.clamp(Distributions.beta(state.alpha, state.beta, random))
+    /** One Thompson draw of the discovery share, clamped by the listener's dial. An unusable state draws from the prior. */
+    fun sampleShare(state: ExplorationState, dial: DiscoveryDial): Double {
+        val s = state.takeIf { it.isUsable } ?: ExplorationState()
+        return dial.clamp(Distributions.beta(s.alpha, s.beta, random))
+    }
 
     /**
      * Familiar/discovery pattern for [slots] queue positions with the given share, spread evenly

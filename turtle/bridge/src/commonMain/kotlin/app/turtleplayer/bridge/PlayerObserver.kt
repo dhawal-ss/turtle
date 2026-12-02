@@ -205,6 +205,19 @@ class PlayerObserver(
         }
 
     /**
+     * [beginOccurrence] for a queue that is already playing (the Infinity Mix picked up after a
+     * relaunch): the playing song counts as started in the new occurrence, so a queue the listener
+     * then starts outside Turtle while it plays begins another one. Not for a queue about to start,
+     * whose first song would then begin yet another occurrence.
+     */
+    suspend fun beginOccurrenceMidSong(): Long =
+        mutex.withLock {
+            pendingTags.clear()
+            queueTags.store(null)
+            nextOccurrence().also { occurrenceAtStart = it }
+        }
+
+    /**
      * Remembers why [songId] was queued until it starts playing. [gen] is the occurrence the song
      * was picked for (read before any slow work): a tag for an earlier one is dropped.
      */
@@ -240,6 +253,23 @@ class PlayerObserver(
     fun attribute(tags: Map<String, String>) {
         val occ = nextOccurrence()
         queueTags.store(QueueTags(tags.toMap(), stamps.incrementAndFetch(), occ))
+    }
+
+    /**
+     * Adds [tags] for songs appended to the queue that [attribute] started in occurrence [gen], in the
+     * same occurrence and under the same stamp, so per-song tags keep their precedence. Unlike [tag]
+     * it has no cap, which on a long queue would drop the songs about to play. False once that
+     * attribution has ended: a song outside it played, or a new occurrence began.
+     */
+    fun extendAttribution(
+        tags: Map<String, String>,
+        gen: Long,
+    ): Boolean {
+        while (true) {
+            val q = queueTags.load() ?: return false
+            if (q.occurrence != gen || occurrence() != gen) return false
+            if (queueTags.compareAndSet(q, QueueTags(q.tags + tags, q.stamp, q.occurrence))) return true
+        }
     }
 
     private fun nextOccurrence(): Long = occurrenceFlow.updateAndGet { it + 1 }

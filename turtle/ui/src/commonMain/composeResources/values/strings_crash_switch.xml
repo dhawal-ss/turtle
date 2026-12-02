@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shell Privacy: upstream's crash-report switch, described by where the reports go (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_set_crash_reports_body">Off unless you turn it on. Sends crashes, errors, performance data and playback details, such as which track was playing, to Metrolist's Sentry project. Metrolist's developers receive them, not Turtle. Sign-in details are removed first.</string>
+</resources>

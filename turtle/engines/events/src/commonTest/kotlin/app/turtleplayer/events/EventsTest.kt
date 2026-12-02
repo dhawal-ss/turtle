@@ -571,6 +571,71 @@ class PlayerHistoryImportTest {
     }
 }
 
+class PlayDeletionTest {
+    private fun play(meta: TrackMeta, atMs: Long, source: EventSource = EventSource.LOCAL) =
+        PlayEvent(
+            track = meta,
+            sessionId = "s",
+            position = 0,
+            surface = Surface.SEARCH,
+            startReason = StartReason.TAPPED,
+            endReason = EndReason.COMPLETED,
+            startedAtMs = atMs,
+            msPlayed = 200_000,
+            durationMs = 200_000,
+            source = source,
+        )
+
+    @Test
+    fun deleteTracksRemovesEveryPlayOfMatchingKeysFromEverySourceAndKeepsTheRestAndFeedback() = runTest {
+        val store = InMemoryPlayEventStore()
+        val a = track("a")
+        // The same song as an import keys it: by name, not by YouTube id.
+        val importedA = TrackMeta(TrackKey.fromMeta(a.primaryArtist, a.title), a.title, a.artists)
+        store.append(play(a, 1_000))
+        store.append(play(a, 2_000))
+        store.append(play(track("b"), 3_000))
+        store.replaceSource(EventSource.SPOTIFY_IMPORT, listOf(play(importedA, 500, EventSource.SPOTIFY_IMPORT)))
+        store.appendFeedback(TrackFeedback(track = a, kind = TrackFeedbackKind.NOT_INTERESTED, atMs = 4_000))
+
+        val deleted = store.deleteTracks { listeningIdentity(it) == listeningIdentity(a) }
+
+        assertEquals(3, deleted)
+        assertEquals(listOf("yt:b"), store.since(0).map { it.trackKey.value })
+        assertEquals(1, store.feedbackSince(0).size)
+    }
+
+    @Test
+    fun deleteTracksKeepsAKeyAlsoStoredUnderAnotherSongsName() = runTest {
+        val store = InMemoryPlayEventStore()
+        val songA = TrackMeta(TrackKey.youtube("abc"), "Song A", listOf("Artist"))
+        val songB = TrackMeta(TrackKey.youtube("xyz"), "Song B", listOf("Artist"))
+        store.append(play(songA, 1_000))
+        // The same upload under a later name, which is another song's.
+        store.append(play(songA.copy(title = "Song B"), 2_000))
+        store.append(play(songB, 3_000))
+
+        assertEquals(1, store.deleteTracks { listeningIdentity(it) == listeningIdentity(songB) })
+        assertEquals(listOf("yt:abc", "yt:abc"), store.since(0).map { it.trackKey.value })
+        // Named by its key, as the listening page grouped it, the upload goes whole.
+        assertEquals(2, store.deleteTracks { it.key == songA.key || listeningIdentity(it) == listeningIdentity(songA) })
+        assertEquals(0L, store.count())
+    }
+
+    @Test
+    fun deleteAllPlaysEmptiesPlaysButKeepsFeedback() = runTest {
+        val store = InMemoryPlayEventStore()
+        store.append(play(track("a"), 1_000))
+        store.replaceSource(EventSource.SPOTIFY_IMPORT, listOf(play(track("b"), 500, EventSource.SPOTIFY_IMPORT)))
+        store.appendFeedback(TrackFeedback(track = track("a"), kind = TrackFeedbackKind.ADDED_TO_PLAYLIST, atMs = 2_000))
+        val before = store.count()
+
+        assertEquals(before.toInt(), store.deleteAllPlays())
+        assertEquals(0L, store.count())
+        assertEquals(1, store.feedbackSince(0).size)
+    }
+}
+
 class TrackFeedbackStoreTest {
     @Test
     fun feedbackIsKeptApartFromPlaysOldestFirst() = runTest {

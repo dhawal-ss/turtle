@@ -1,18 +1,33 @@
 package app.turtleplayer.bridge
 
+import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.TrackKey
+import app.turtleplayer.core.TrackMeta
+import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.EventSource
+import app.turtleplayer.events.ListeningWindow
+import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.PlayEventStore
+import app.turtleplayer.events.StartReason
+import app.turtleplayer.events.Surface
+import app.turtleplayer.events.listeningIdentity
 import app.turtleplayer.events.imports.ExportFile
+import app.turtleplayer.events.imports.PlayerHistoryImporter
 import app.turtleplayer.events.imports.SpotifyHistoryImporter
+import app.turtleplayer.taste.CatalogWithObserved
 import app.turtleplayer.taste.CoListeningGraph
 import app.turtleplayer.taste.PlayPlace
+import app.turtleplayer.taste.Reason
+import app.turtleplayer.taste.RecommendationSource
 import app.turtleplayer.taste.Served
+import app.turtleplayer.taste.ShelfKind
 import app.turtleplayer.taste.SurfaceTag
+import app.turtleplayer.taste.TasteConfig
 import app.turtleplayer.taste.TasteEngine
 import com.metrolist.shared.api.searchSummaryOverride
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.db.MusicDatabase
+import com.metrolist.shared.db.entities.Event
 import com.metrolist.shared.db.entities.SongEntity
 import com.metrolist.shared.db.getDatabaseBuilder
 import com.metrolist.shared.model.ArtistTiny
@@ -20,9 +35,12 @@ import com.metrolist.shared.model.RadioQueueChip
 import com.metrolist.shared.model.RadioQueuePage
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.viewmodels.libraryContentSearchOverride
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +48,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import org.koin.core.Koin
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.loadKoinModules
@@ -39,6 +59,9 @@ import org.koin.core.module.Module
 import org.koin.dsl.module
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -46,6 +69,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * Boots our Koin module on a real (temporary) upstream database, the way the desktop app does, and
@@ -80,8 +105,9 @@ class TurtleRuntimeTest {
      */
     private suspend fun turtleDb(): SqlitePlayEventStore =
         SqlitePlayEventStore(JdbcSQLiteDriver(), File(dir, "turtle.db").absolutePath).also {
-            // TurtleDefaults' key, marked applied so a fresh database does not write the real desktop settings file.
+            // TurtleDefaults' keys, marked applied so a fresh database does not write the real desktop settings file.
             it.setPref("default_keep_playing_on_task_clear_v1", "applied")
+            it.setPref("default_lyrics_paxsenix_off_v1", "applied")
         }
 
     private fun upstreamDb(): Module = module { single<MusicDatabase> { getDatabaseBuilder(File(dir, "metrolist.db")).build() } }
@@ -99,6 +125,7 @@ class TurtleRuntimeTest {
         rankTimeoutMs: Long,
         blocked: (SongItem) -> Boolean = { false },
         continueRadio: suspend (String) -> RadioQueuePage = noNetwork,
+        historyImportWaitMs: Long = 10_000,
     ): Module =
         module {
             single {
@@ -121,6 +148,8 @@ class TurtleRuntimeTest {
                     rankTimeoutMs = rankTimeoutMs,
                     blocked = blocked,
                     continueRadio = continueRadio,
+                    listening = get(),
+                    historyImportWaitMs = historyImportWaitMs,
                 )
             }
         }
@@ -334,6 +363,52 @@ class TurtleRuntimeTest {
             assertEquals(chips, timedOut.chips)
         }
 
+    @Test
+    fun undoLessLikeThisLiftsTheMarkAndTheHiddenEntry() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val s = song("n1", "Never Again", "Artist N")
+            val meta = s.toTrackMeta()
+            fun isHidden() = TurtleBridge.hidden.value.any { it.kind == HiddenKind.SONG && it.key == meta.key.value }
+
+            TurtleBridge.lessLikeThis(s)
+            val taste = koin.get<TasteEngine>()
+            assertTrue(meta.key in taste.controls.lessLikeThisTracks)
+            assertTrue(meta.artistKey in taste.controls.lessLikeThisArtists)
+            // The Hidden list is published in the background.
+            withTimeout(30_000) { while (!isHidden()) delay(20) }
+
+            // "Never play" → Undo: the mark and the artist's mark go, and the song leaves the Hidden list.
+            TurtleBridge.undoLessLikeThis(s)
+            assertFalse(meta.key in taste.controls.lessLikeThisTracks)
+            assertFalse(meta.artistKey in taste.controls.lessLikeThisArtists)
+            withTimeout(30_000) { while (isHidden()) delay(20) }
+        }
+
+    @Test
+    fun undoOfARepeatMarkKeepsTheEarlierOne() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val s = song("n2", "Not For Me", "Artist M")
+            val meta = s.toTrackMeta()
+            val taste = koin.get<TasteEngine>()
+            assertFalse(TurtleBridge.isMarked(s))
+
+            // "Not interested" on Home first, published to the Hidden list.
+            TurtleBridge.notInterested(NotInterested.Song(s))
+            withTimeout(30_000) { while (!TurtleBridge.isMarked(s)) delay(20) }
+
+            // Later "Never play" on the same song, then Undo, as Shell's More menu does it.
+            val wasMarked = TurtleBridge.isMarked(s)
+            TurtleBridge.lessLikeThis(s)
+            TurtleBridge.undoLessLikeThis(s, takeBackMark = !wasMarked)
+            assertTrue(meta.key in taste.controls.lessLikeThisTracks, "the Home mark was wiped")
+            assertTrue(meta.artistKey in taste.controls.lessLikeThisArtists, "the artist's mark was wiped")
+            assertTrue(TurtleBridge.isMarked(s), "the song left the Hidden list")
+        }
+
     // The same recording as h1 under another id (the video next to the audio upload).
     private val hidden = song("h1", "Hidden", "Artist H")
     private val hiddenTwin = song("h2", "Hidden", "Artist H")
@@ -506,5 +581,373 @@ class TurtleRuntimeTest {
             runtime.removeImportedHistory(EventSource.SPOTIFY_IMPORT)
             assertNull(taste.profile().tracks[key], "removing the import rebuilds taste without it")
             assertNull(koin.get<SqlitePlayEventStore>().sourceRange(EventSource.SPOTIFY_IMPORT))
+        }
+
+    /** A finished play of [meta] [daysAgo] days ago, from [source]. */
+    private fun finishedPlay(
+        meta: TrackMeta,
+        daysAgo: Int,
+        source: EventSource = EventSource.LOCAL,
+    ) = PlayEvent(
+        track = meta,
+        sessionId = "s$daysAgo",
+        position = 0,
+        surface = Surface.SEARCH,
+        startReason = StartReason.TAPPED,
+        endReason = EndReason.COMPLETED,
+        startedAtMs = System.currentTimeMillis() - daysAgo * 86_400_000L,
+        msPlayed = 180_000,
+        durationMs = 200_000,
+        source = source,
+        labelVersion = if (source == EventSource.LOCAL) PlayEvent.LABEL_VERSION else null,
+    )
+
+    @Test
+    fun removeFromYourListeningDropsASongFromTasteAndThePage() =
+        runBlocking {
+            val koin = bootTurtle()
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            val store = koin.get<SqlitePlayEventStore>()
+            val gone = TrackMeta(TrackKey.youtube("gone1"), "Forget Me", listOf("Some Artist"), durationMs = 200_000, youtubeId = "gone1")
+            val kept = TrackMeta(TrackKey.youtube("kept1"), "Keep Me", listOf("Other Artist"), durationMs = 200_000, youtubeId = "kept1")
+            store.appendAll(listOf(finishedPlay(gone, 1), finishedPlay(gone, 2), finishedPlay(kept, 1)))
+            val taste = koin.get<TasteEngine>()
+            taste.refresh()
+            assertNotNull(taste.profile().tracks[gone.key])
+            val listening = koin.get<TurtleListening>()
+            val before = assertNotNull(listening.summarize(ListeningWindow.ALL).data)
+            assertTrue(before.songs.any { it.entry.track.title == "Forget Me" })
+
+            assertEquals(2, runtime.forgetSong(listeningIdentity(gone)))
+
+            assertNull(taste.profile().tracks[gone.key], "taste is rebuilt without the removed song")
+            assertTrue(store.forTrack(gone.key).isEmpty())
+            assertEquals(1, store.forTrack(kept.key).size)
+            // The page recomputes the period it showed rather than keeping the old summary.
+            val after =
+                withTimeout(30_000) {
+                    var s = listening.state.value
+                    while (s.loading || s.data == null || s.data === before) {
+                        delay(20)
+                        s = listening.state.value
+                    }
+                    s
+                }
+            assertTrue(assertNotNull(after.data).songs.none { it.entry.track.title == "Forget Me" })
+        }
+
+    /** A play in upstream's own history, [daysAgo] days ago (upstream stores UTC wall time). */
+    @OptIn(ExperimentalTime::class)
+    private suspend fun upstreamPlay(
+        koin: Koin,
+        id: String,
+        title: String,
+        artist: String,
+        daysAgo: Double,
+    ) {
+        val dao = koin.get<MusicDatabase>().dao()
+        dao.insert(SongEntity(id = id, title = title, customArtist = artist, duration = 200))
+        val at = Instant.fromEpochMilliseconds(System.currentTimeMillis() - (daysAgo * 86_400_000L).toLong()).toLocalDateTime(TimeZone.UTC)
+        dao.insert(Event(songId = id, timestamp = at, playTime = 180_000, playTimeKnown = true, source = "LOCAL"))
+    }
+
+    /** An app restart that waits for startup's Metrolist import, as the first fresh shelves do. */
+    private suspend fun restartAfterImport(): Koin {
+        GlobalContext.getOrNull()?.getOrNull<TurtleScope>()?.scope?.cancel()
+        stopKoin()
+        return bootTurtle().also { koin ->
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            runtime.awaitStartupImport()
+        }
+    }
+
+    @Test
+    fun clearListeningHistoryDeletesEveryPlayAndTheMetrolistImportDoesNotBringItBack() =
+        runBlocking {
+            val koin = bootTurtle()
+            val store = koin.get<SqlitePlayEventStore>()
+            val local = TrackMeta(TrackKey.youtube("local1"), "Mine", listOf("Some Artist"), durationMs = 200_000, youtubeId = "local1")
+            val imported = TrackMeta(TrackKey.fromMeta("Other Artist", "Theirs"), "Theirs", listOf("Other Artist"))
+            store.appendAll(listOf(finishedPlay(local, 2), finishedPlay(local, 1)))
+            store.replaceSource(EventSource.SPOTIFY_IMPORT, listOf(finishedPlay(imported, 3, EventSource.SPOTIFY_IMPORT)))
+            // Upstream's history: a play from before Turtle, and its own copy of a play made in Turtle.
+            upstreamPlay(koin, "old1", "Before", "Old Artist", daysAgo = 20.0)
+            upstreamPlay(koin, "local1", "Mine", "Some Artist", daysAgo = 1.0)
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            runtime.awaitStartupImport()
+            assertEquals(1L, store.sourceRange(EventSource.METROLIST_IMPORT)?.count, "the play from before Turtle came in")
+            val taste = koin.get<TasteEngine>()
+            taste.refresh()
+            assertNotNull(taste.profile().tracks[local.key])
+
+            assertEquals(4, runtime.clearListeningHistory())
+
+            assertEquals(0L, store.count())
+            assertNull(taste.profile().tracks[local.key])
+            assertNull(taste.profile().tracks[imported.key])
+            // The next start runs the import again; none of the cleared history comes back.
+            val again = restartAfterImport()
+            assertEquals(0L, again.get<SqlitePlayEventStore>().count())
+        }
+
+    @Test
+    fun removingTheSongOfTurtlesFirstPlayIsNotUndoneAtTheNextStart() =
+        runBlocking {
+            val koin = bootTurtle()
+            val store = koin.get<SqlitePlayEventStore>()
+            val first = TrackMeta(TrackKey.youtube("first1"), "Forget Me", listOf("Some Artist"), durationMs = 200_000, youtubeId = "first1")
+            val kept = TrackMeta(TrackKey.youtube("kept1"), "Keep Me", listOf("Other Artist"), durationMs = 200_000, youtubeId = "kept1")
+            store.appendAll(listOf(finishedPlay(first, 3), finishedPlay(kept, 1)))
+            upstreamPlay(koin, "first1", "Forget Me", "Some Artist", daysAgo = 30.0)
+            upstreamPlay(koin, "old1", "Before", "Old Artist", daysAgo = 20.0)
+            // Upstream's copy of a play made in Turtle, after its first play and before the next one.
+            upstreamPlay(koin, "first1", "Forget Me", "Some Artist", daysAgo = 2.0)
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            runtime.awaitStartupImport()
+            assertEquals(2, store.forTrack(first.key).size, "Turtle's play and the one from before Turtle")
+
+            assertEquals(2, runtime.forgetSong(listeningIdentity(first), setOf(first.key.value)))
+
+            val again = restartAfterImport()
+            val after = again.get<SqlitePlayEventStore>()
+            assertTrue(after.forTrack(first.key).isEmpty())
+            assertEquals(1, after.forTrack(kept.key).size)
+            assertEquals(1L, after.sourceRange(EventSource.METROLIST_IMPORT)?.count, "the other song from before Turtle stays")
+        }
+
+    /** The shelves' upstream radio without the network: never-heard songs for each seed, each seed recorded, held until [gate]. */
+    private class SeedRadio(
+        private val gate: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+    ) : RecommendationSource {
+        val seeds: MutableSet<TrackKey> = ConcurrentHashMap.newKeySet<TrackKey>()
+        val called = CompletableDeferred<Unit>()
+
+        override suspend fun related(
+            seed: TrackMeta,
+            limit: Int,
+        ): List<TrackMeta> {
+            seeds += seed.key
+            called.complete(Unit)
+            gate.await()
+            return (0 until 20).map { i ->
+                val id = "radio-${seed.youtubeId}-$i"
+                TrackMeta(TrackKey.youtube(id), "Radio $i", listOf("Radio Artist $i"), durationMs = 200_000, youtubeId = id)
+            }.take(limit)
+        }
+    }
+
+    /**
+     * Turtle on [db] with startup's Metrolist import held inside its read of upstream until [release],
+     * as a large first import is; shelves radio from [radio], and fresh shelves waiting [historyImportWaitMs] for the import.
+     */
+    private fun bootWithHeldImport(
+        db: SqlitePlayEventStore,
+        release: CountDownLatch,
+        radio: RecommendationSource,
+        historyImportWaitMs: Long,
+    ): Koin {
+        val slowImport =
+            module {
+                single {
+                    MetrolistHistoryImport(
+                        {
+                            release.await()
+                            get<MusicDatabase>()
+                        },
+                        db,
+                        PlayerHistoryImporter(db, deviceTime),
+                    )
+                }
+            }
+        // A held radio call outlasts the default radio timeout.
+        val taste =
+            module {
+                single {
+                    TasteEngine(
+                        events = get(), store = get(), catalog = CatalogWithObserved(get<LibrarySync>(), get()),
+                        upstream = radio, config = TasteConfig(generatorTimeoutMs = 30_000), localDay = deviceDay,
+                    )
+                }
+            }
+        return startKoin { modules(listOf(upstreamDb(), turtleModule, testStore(db), runtimeWith(30_000, historyImportWaitMs = historyImportWaitMs), slowImport, taste)) }.koin
+    }
+
+    /** Whether [taste] keeps a Daily Mix for the day that is built from [track] or its [artist]. */
+    private suspend fun keepsMixOf(
+        taste: TasteEngine,
+        track: TrackKey,
+        artist: ArtistKey,
+    ) = taste.keptShelves().any { shelf ->
+        val reason = shelf.reason as? Reason.DailyMix
+        shelf.kind == ShelfKind.DAILY_MIX && (reason?.seedArtist == artist || reason?.topArtists?.contains(artist) == true || shelf.items.any { it.key == track })
+    }
+
+    @Test
+    fun theFirstFreshShelvesWaitForStartupsHistoryImport() =
+        runBlocking {
+            val release = CountDownLatch(1)
+            try {
+                val radio = SeedRadio()
+                val koin = bootWithHeldImport(turtleDb(), release, radio, historyImportWaitMs = 30_000)
+                // Only upstream has history: a listener coming from Metrolist.
+                upstreamPlay(koin, "before1", "Before Turtle", "Imported Artist", daysAgo = 3.0)
+                upstreamPlay(koin, "before1", "Before Turtle", "Imported Artist", daysAgo = 4.0)
+                val runtime = koin.get<TurtleRuntime>()
+                runtime.start()
+                withTimeout(30_000) { while (!koin.get<TurtleHomeShelves>().ready) delay(20) }
+                val gate = async(Dispatchers.Default) { runtime.awaitStartupImport() }
+                delay(500)
+                assertFalse(gate.isCompleted, "fresh shelves are held while the import runs")
+                val taste = koin.get<TasteEngine>()
+                assertTrue(taste.keptShelves().none { it.kind == ShelfKind.DAILY_MIX || it.kind == ShelfKind.WEEKLY_DISCOVERY }, "nothing kept for the day yet")
+
+                release.countDown()
+                // Well inside the wait's bound, so it returned because the import finished.
+                withTimeout(9_000) { gate.await() }
+                // The first fresh build reads the imported plays: the day's mixes start from them.
+                val key = TrackKey.youtube("before1")
+                val artist = assertNotNull(taste.profile().tracks[key], "the import reached taste").meta.artistKey
+                withTimeout(30_000) { while (!keepsMixOf(taste, key, artist)) delay(50) }
+                assertTrue(key in radio.seeds)
+            } finally {
+                release.countDown()
+            }
+        }
+
+    @Test
+    fun shelvesBuiltBeforeASlowImportAreRebuiltWithItEvenMidBuild() =
+        runBlocking {
+            val release = CountDownLatch(1)
+            val radioGate = CompletableDeferred<Unit>()
+            try {
+                val radio = SeedRadio(radioGate)
+                val db = turtleDb()
+                val played = TrackMeta(TrackKey.youtube("turtle1"), "Played In Turtle", listOf("Turtle Artist"), durationMs = 200_000, youtubeId = "turtle1")
+                db.appendAll(listOf(finishedPlay(played, 2), finishedPlay(played, 1)))
+                val koin = bootWithHeldImport(db, release, radio, historyImportWaitMs = 200)
+                // From before Turtle's first play, so the import takes it.
+                upstreamPlay(koin, "before1", "Before Turtle", "Imported Artist", daysAgo = 3.0)
+                upstreamPlay(koin, "before1", "Before Turtle", "Imported Artist", daysAgo = 4.0)
+                val key = TrackKey.youtube("before1")
+                koin.get<TurtleRuntime>().start()
+
+                // The wait gave up: a fresh build starts from Turtle's own plays, and waits on the radio.
+                withTimeout(30_000) { radio.called.await() }
+                assertFalse(key in radio.seeds)
+                // The import finishes during that build.
+                release.countDown()
+                withTimeout(30_000) { while (db.sourceRange(EventSource.METROLIST_IMPORT) == null) delay(20) }
+                delay(500)
+                radioGate.complete(Unit)
+
+                // The shelves that build keeps are replaced by ones built with the import.
+                val taste = koin.get<TasteEngine>()
+                withTimeout(30_000) { while (taste.profile().tracks[key] == null) delay(20) }
+                val artist = assertNotNull(taste.profile().tracks[key]).meta.artistKey
+                withTimeout(30_000) { while (!keepsMixOf(taste, key, artist)) delay(50) }
+            } finally {
+                release.countDown()
+                radioGate.complete(Unit)
+            }
+        }
+
+    @Test
+    fun offlineLocalSearchKeepsPlayableSongsAndTypingSharesTheOfflineRead() =
+        runBlocking {
+            var online = false
+            var now = 0L
+            var available: Set<String>? = null
+            var hold: CompletableDeferred<Unit>? = null
+            val reads = AtomicInteger()
+            val db = turtleDb()
+            val runtime =
+                module {
+                    single {
+                        TurtleRuntime(
+                            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+                            nowMs = { now },
+                            listening = get(),
+                            isOnline = { online },
+                            offlineSongIds = {
+                                reads.incrementAndGet()
+                                hold?.await()
+                                available
+                            },
+                        )
+                    }
+                }
+            val koin = startKoin { modules(listOf(upstreamDb(), turtleModule, testStore(db), runtime)) }.koin
+            val added = LocalDateTime(2026, 11, 1, 12, 0)
+            val dao = koin.get<MusicDatabase>().dao()
+            dao.insert(SongEntity(id = "studio", title = "Under Pressure", customArtist = "Queen", duration = 248, inLibrary = added))
+            dao.insert(SongEntity(id = "live", title = "Under Pressure (Live)", customArtist = "Queen", duration = 250, inLibrary = added, isDownloaded = true))
+            val sync = koin.get<LibrarySync>()
+            sync.start(scope)
+            withTimeout(30_000) { sync.awaitReady() }
+            val turtle = koin.get<TurtleRuntime>()
+
+            suspend fun ids(offline: Boolean = false, fresh: Boolean = true): Set<String> =
+                turtle.searchLocal("under pressure", offline, fresh)?.summaries.orEmpty().flatMap { it.items }.map { it.id }.toSet()
+
+            // Offline with no availability ids (Android): the song table's flags decide.
+            assertEquals(setOf("live"), ids())
+            // Online: nothing is filtered.
+            online = true
+            assertEquals(setOf("studio", "live"), ids())
+            // Connected, but YouTube could not be reached: filtered as offline.
+            assertEquals(setOf("live"), ids(offline = true))
+
+            // Desktop's ids: read for every submitted search, shared by typing for a few seconds.
+            online = false
+            available = setOf("studio")
+            reads.set(0)
+            assertEquals(setOf("studio"), ids())
+            assertEquals(setOf("studio"), ids(fresh = false))
+            assertEquals(setOf("studio"), ids(fresh = false))
+            assertEquals(1, reads.get())
+            available = setOf("live")
+            now += 4_000
+            assertEquals(setOf("studio"), ids(fresh = false), "typing reuses a recent read")
+            now += 2_000
+            assertEquals(setOf("live"), ids(fresh = false), "an older read is read again")
+            assertEquals(2, reads.get())
+            assertEquals(setOf("live"), ids())
+            assertEquals(3, reads.get(), "a submitted search always reads again")
+
+            // Back online, then offline again: the new offline period does not reuse the old read.
+            online = true
+            ids()
+            online = false
+            available = setOf("studio")
+            assertEquals(setOf("studio"), ids(fresh = false))
+            assertEquals(4, reads.get())
+
+            // Keystrokes that overlap wait on one read instead of each starting their own.
+            now += 10_000
+            val gate = CompletableDeferred<Unit>()
+            hold = gate
+            val typed = List(3) { async(Dispatchers.Default) { ids(fresh = false) } }
+            withTimeout(10_000) { while (reads.get() < 5) delay(10) }
+            delay(200)
+            gate.complete(Unit)
+            assertEquals(List(3) { setOf("studio") }, typed.awaitAll())
+            assertEquals(5, reads.get())
+
+            // A keystroke cancels the one before it mid-read: that read still fills the cache for the next.
+            now += 10_000
+            val slow = CompletableDeferred<Unit>()
+            hold = slow
+            val cancelled = async(Dispatchers.Default) { ids(fresh = false) }
+            withTimeout(10_000) { while (reads.get() < 6) delay(10) }
+            cancelled.cancel()
+            val next = async(Dispatchers.Default) { ids(fresh = false) }
+            delay(200)
+            slow.complete(Unit)
+            assertEquals(setOf("studio"), withTimeout(10_000) { next.await() })
+            assertEquals(6, reads.get(), "the next keystroke reuses the cancelled read")
         }
 }

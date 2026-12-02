@@ -549,7 +549,7 @@ private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder:
                 Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(Res.string.shell_artist_blocked), style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.weight(1f, fill = false))
                     Spacer(Modifier.width(12.dp))
-                    ShellChip(stringResource(Res.string.shell_artist_unblock), false, slot.onUnblockClick)
+                    ShellChip(stringResource(Res.string.shell_artist_unblock), null, slot.onUnblockClick)
                 }
             }
         }
@@ -1026,7 +1026,7 @@ private fun ArtistMessage(title: String, body: String, onRetry: () -> Unit, gutt
         Text(title, style = Shell.type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold), color = c.ink)
         Text(body, style = Shell.type.bodySmall, color = c.ink2)
         Spacer(Modifier.height(6.dp))
-        ShellChip(stringResource(Res.string.shell_artist_retry), false, onRetry)
+        ShellChip(stringResource(Res.string.shell_artist_retry), null, onRetry)
     }
 }
 
@@ -1037,6 +1037,6 @@ private fun ArtistInlineError(message: String, onRetry: () -> Unit, gutter: Dp) 
     Row(Modifier.fillMaxWidth().padding(start = gutter, end = gutter, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(message, style = Shell.type.bodySmall, color = c.danger, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
-        ShellChip(stringResource(Res.string.shell_artist_retry), false, onRetry)
+        ShellChip(stringResource(Res.string.shell_artist_retry), null, onRetry)
     }
 }

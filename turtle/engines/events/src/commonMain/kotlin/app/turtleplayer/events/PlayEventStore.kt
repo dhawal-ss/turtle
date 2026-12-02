@@ -2,6 +2,7 @@ package app.turtleplayer.events
 
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.TrackKey
+import app.turtleplayer.core.TrackMeta
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,6 +41,16 @@ interface PlayEventStore {
 
     /** Deletes everything from one import source (an all-or-nothing [replaceSource] with nothing). */
     suspend fun deleteSource(source: EventSource) = replaceSource(source, emptyList())
+
+    /**
+     * Deletes every stored play, from any source, of each stored track key whose stored metadata
+     * (key, title, artists) [matching] accepts every time, all or nothing: a key stored under two names
+     * goes only when both match. Feedback is untouched. Returns the number of plays deleted.
+     */
+    suspend fun deleteTracks(matching: (TrackMeta) -> Boolean): Int
+
+    /** Deletes every stored play from every source, all or nothing; feedback is kept. Returns the count. */
+    suspend fun deleteAllPlays(): Int
 
     suspend fun count(): Long
 
@@ -118,6 +129,19 @@ class InMemoryPlayEventStore : PlayEventStore {
     override suspend fun sourceRange(source: EventSource): SourceRange? = mutex.withLock {
         val own = events.filter { it.source == source }
         if (own.isEmpty()) null else SourceRange(own.size.toLong(), own.first().startedAtMs, own.last().startedAtMs)
+    }
+
+    override suspend fun deleteTracks(matching: (TrackMeta) -> Boolean): Int = mutex.withLock {
+        val keys = events.groupBy { it.trackKey }.filterValues { plays -> plays.all { matching(it.track) } }.keys
+        val before = events.size
+        events.removeAll { it.trackKey in keys }
+        before - events.size
+    }
+
+    override suspend fun deleteAllPlays(): Int = mutex.withLock {
+        val n = events.size
+        events.clear()
+        n
     }
 
     override suspend fun count(): Long = mutex.withLock { events.size.toLong() }

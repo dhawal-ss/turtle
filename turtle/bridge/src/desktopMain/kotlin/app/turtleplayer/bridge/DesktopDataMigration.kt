@@ -2,6 +2,9 @@ package app.turtleplayer.bridge
 
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.utils.XdgUtils
+import com.sun.jna.platform.win32.GDI32
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinUser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -10,12 +13,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
 
@@ -45,8 +50,16 @@ import java.time.Instant
  * Two fix-ups make the copy behave as Turtle's own data:
  * - absolute paths inside top-level `*.json` files (the download catalog) that point into an old tree
  *   are rewritten to the new tree, because upstream only trusts downloads under the current folder;
- * - `updateCacheSource` is dropped from `settings.properties`, so the copied update cache (upstream's
- *   release list) is reset and the updater never offers an upstream release as a Turtle update.
+ * - `updateCacheSource` is dropped from `settings.properties` and from upstream's leftover
+ *   `.settings.properties.pending` (which upstream loads first), so the copied update cache (upstream's
+ *   release list) is reset and the updater never offers an upstream release as a Turtle update;
+ *   `sentryEnabled` and `desktopPendingOnboardingSentryConsent` are dropped too, because consent given
+ *   to Metrolist is not consent given in Turtle, so crash reports start off until the listener turns
+ *   them on in Turtle.
+ *
+ * After the copy, a fresh install (no settings file at all) gets a wider first window
+ * ([seedFirstLaunchWindow]), so Shell can dock Now Playing from the first launch. Nothing here touches
+ * AWT: upstream sets up the display, scale, toolkit and app identity later, and AWT reads them once.
  */
 object DesktopDataMigration {
     /** The three XDG-style homes that hold data worth carrying over. */
@@ -87,9 +100,18 @@ object DesktopDataMigration {
 
     /** Copies taken of one tree before giving up on a database that keeps failing its check. */
     const val COPY_ATTEMPTS = 3
+
+    /** A fresh install's first window width: wide enough for Shell to dock Now Playing (1100dp). */
+    const val FIRST_LAUNCH_WIDTH_DP = 1280
+
+    /** Below this usable screen width no width is seeded: Shell cannot dock there anyway. */
+    const val MIN_SEED_WIDTH_DP = 1100
+
+    /** GetDeviceCaps index of the horizontal DPI (wingdi.h); jna-platform does not define it. */
+    private const val LOGPIXELSX = 88
     private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(StandardCharsets.US_ASCII)
     private const val SETTINGS_FILE = "settings.properties"
-    private val UPDATE_CACHE_SOURCE = Regex("""^\s*updateCacheSource\s*[=:].*""")
+    private val DROPPED_SETTINGS = Regex("""^\s*(updateCacheSource|sentryEnabled|desktopPendingOnboardingSentryConsent)\s*[=:].*""")
     private val windows = File.separatorChar == '\\'
     private val json = Json { prettyPrint = false }
 
@@ -99,7 +121,75 @@ object DesktopDataMigration {
             val current = Homes(XdgUtils.getXdgDataHome(), XdgUtils.getXdgConfigHome(), XdgUtils.getXdgStateHome())
             val steps = migrate(upstreamHomes(System::getenv, System.getProperty("user.home")), current)
             writeReport(steps, File(current.state, "turtleplayer/data-migration.log"))
+            // After the copy: creating config/metrolist first would make it report ALREADY_MIGRATED.
+            seedFirstLaunchWindow(current.config, ::usableScreenWidthDp)
         }.onFailure { System.err.println("Turtle: desktop data migration skipped: $it") }
+    }
+
+    /**
+     * The primary screen's usable width in dp on Windows, null elsewhere or when unknown. Never AWT:
+     * this runs before upstream's display, scale, toolkit and app identity setup, and AWT reads those
+     * once. Every Windows launcher's manifest (java.exe, jpackage, the native image) fixes the DPI
+     * awareness, so this read cannot change it; User32 and GDI32 already have native-image metadata.
+     */
+    private fun usableScreenWidthDp(): Int? {
+        if (!windows) return null
+        return runCatching {
+            // The client width of a maximized window: the screen without a side taskbar.
+            val pixels = User32.INSTANCE.GetSystemMetrics(WinUser.SM_CXFULLSCREEN)
+            val screen = User32.INSTANCE.GetDC(null)
+            val dpi =
+                try {
+                    GDI32.INSTANCE.GetDeviceCaps(screen, LOGPIXELSX)
+                } finally {
+                    User32.INSTANCE.ReleaseDC(null, screen)
+                }
+            pixelsToDp(pixels, dpi)
+        }.getOrNull()
+    }
+
+    /** [pixels] at [dpi] in dp (96 dpi is 1x), rounded down; null when either is unknown. */
+    internal fun pixelsToDp(
+        pixels: Int,
+        dpi: Int,
+    ): Int? = if (pixels <= 0 || dpi <= 0) null else (pixels.toLong() * 96 / dpi).toInt()
+
+    /**
+     * Gives a fresh install a first window of [FIRST_LAUNCH_WIDTH_DP], or the usable screen width from
+     * [usableWidthDp] when that is narrower. Shell docks Now Playing from 1100dp and the player bar's
+     * right cluster needs about 1086dp, but upstream opens at 1080dp. Upstream centers the first window
+     * without limiting it to the screen, so below [MIN_SEED_WIDTH_DP] nothing is written and upstream's
+     * width stays; an unknown width (always on Linux and macOS) seeds the full width. It has to happen
+     * here: desktop Main.kt writes the live size back to `savedWidth` on every close, so only a value
+     * present before the first window counts. A settings file that exists (copied, restored or Turtle's
+     * own), or upstream's pending one, is never touched, and then the screen is not read. Never throws.
+     */
+    internal fun seedFirstLaunchWindow(
+        configHome: File,
+        usableWidthDp: () -> Int?,
+    ) {
+        runCatching {
+            // Upstream's names (PlatformSettings.desktop.kt): APP_DIR_NAME, SETTINGS_FILE_NAME and pendingFile().
+            val dir = File(configHome, "metrolist")
+            val settings = File(dir, SETTINGS_FILE)
+            val pending = File(dir, ".$SETTINGS_FILE.pending")
+            if (settings.exists() || pending.exists()) return
+            val usable = usableWidthDp()
+            if (usable != null && usable < MIN_SEED_WIDTH_DP) return
+            val width = minOf(FIRST_LAUNCH_WIDTH_DP, usable ?: FIRST_LAUNCH_WIDTH_DP)
+            dir.mkdirs()
+            try {
+                // Upstream restricts the file to its owner when it loads it (ensureFileExists).
+                Files.write(
+                    settings.toPath(),
+                    "savedWidth=$width\n".toByteArray(StandardCharsets.ISO_8859_1),
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE,
+                )
+            } catch (_: FileAlreadyExistsException) {
+                // Another launch created it first.
+            }
+        }
     }
 
     /** Where upstream Metrolist keeps its data: the XDG variable when set and absolute, else its fallback. */
@@ -243,7 +333,11 @@ object DesktopDataMigration {
         staging: File,
         rewrites: List<Pair<String, String>>,
     ) {
-        File(staging, SETTINGS_FILE).takeIf(File::isFile)?.let(::dropUpdateCacheSource)
+        // Upstream loads a leftover pending file before settings.properties, so both are cleaned.
+        listOf(SETTINGS_FILE, ".$SETTINGS_FILE.pending")
+            .map { File(staging, it) }
+            .filter(File::isFile)
+            .forEach(::dropUpstreamOnlySettings)
         staging
             .listFiles { file -> file.isFile && file.name.endsWith(".json", ignoreCase = true) }
             .orEmpty()
@@ -251,10 +345,10 @@ object DesktopDataMigration {
     }
 
     /** Line-based, byte-preserving: the rest of the settings file stays exactly as upstream wrote it. */
-    private fun dropUpdateCacheSource(file: File) {
+    private fun dropUpstreamOnlySettings(file: File) {
         val text = String(file.readBytes(), StandardCharsets.ISO_8859_1)
         val lines = text.split('\n')
-        val kept = lines.filterNot { UPDATE_CACHE_SOURCE.matches(it.trimEnd('\r')) }
+        val kept = lines.filterNot { DROPPED_SETTINGS.matches(it.trimEnd('\r')) }
         if (kept.size != lines.size) file.writeBytes(kept.joinToString("\n").toByteArray(StandardCharsets.ISO_8859_1))
     }
 

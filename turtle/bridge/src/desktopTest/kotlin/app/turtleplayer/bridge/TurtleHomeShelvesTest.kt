@@ -26,7 +26,15 @@ import app.turtleplayer.taste.TasteEngine
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.random.Random
 import kotlin.test.Test
@@ -137,6 +145,52 @@ class TurtleHomeShelvesTest {
             assertEquals(songs, restoredIds.map { assertNotNull(cache2.get(it), it) })
             assertEquals(0, offline.calls)
             db2.close()
+        }
+
+    @Test
+    fun savedShelvesShowBeforeTheLibrarySyncAndFreshBuildsWaitForIt() =
+        runBlocking {
+            val file =
+                File.createTempFile("turtle", ".db").apply {
+                    delete()
+                    deleteOnExit()
+                }
+            val db1 = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val cache1 = SongCache().also { it.replaceLibrary(heard) }
+            val engine1 = engine(Radio(cache1, radioSongs))
+            val home1 = TurtleHomeShelves(engine1, InMemoryPlayEventStore(), cache1, db1)
+            home1.restore()
+            home1.persist(engine1.homeShelves())
+            db1.close()
+
+            // Next launch: the library mirror has not synced yet.
+            val db2 = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val cache2 = SongCache().also { it.replaceLibrary(heard) }
+            val radio = Radio(cache2, radioSongs)
+            val engine2 = engine(radio)
+            assertTrue(engine2.importState(assertNotNull(db2.pref(PREF_TASTE_STATE))))
+            val home = TurtleHomeShelves(engine2, InMemoryPlayEventStore(), cache2, db2)
+            val gate = CompletableDeferred<Unit>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                home.start(scope, libraryReady = { gate.await() })
+                withTimeout(30_000) { while (!home.ready) delay(20) }
+                val saved = home.shelves
+                assertTrue(saved.isNotEmpty(), "the saved shelves show before the library sync")
+                assertEquals(0, radio.calls)
+
+                // A refresh asked for before the sync (fresh releases, Not interested) builds nothing.
+                engine2.refreshShelves()
+                home.refresh()
+                assertEquals(0, radio.calls)
+                assertEquals(saved, home.shelves)
+
+                gate.complete(Unit)
+                withTimeout(30_000) { while (radio.calls == 0) delay(20) }
+            } finally {
+                scope.cancel()
+                db2.close()
+            }
         }
 
     private val expectedCadence =

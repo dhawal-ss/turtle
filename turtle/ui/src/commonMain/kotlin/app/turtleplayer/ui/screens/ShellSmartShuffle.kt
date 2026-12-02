@@ -20,12 +20,14 @@ import org.jetbrains.compose.resources.stringResource
 /**
  * Smart Shuffle on a playlist or album page: the songs shuffled with taste-matched recommendations
  * mixed in, played as that page's queue. Runs outside the page, so leaving it doesn't cancel the
- * play; the bridge answers within about 3 s, with a plain shuffle when it can't do better.
+ * play. Music starts at once with the first shuffled songs; the radar stays lime ([busy]) until the
+ * rest, recommendations included, is queued behind them, within about 3 s. Repeat taps meanwhile
+ * are ignored.
  */
 internal object ShellSmartShuffle {
     private val scope = MainScope()
 
-    /** True while recommendations are being gathered. */
+    /** True from the tap until the recommendations are queued. */
     var busy by mutableStateOf(false)
         private set
 
@@ -36,16 +38,26 @@ internal object ShellSmartShuffle {
         busy = true
         scope.launch {
             try {
-                val order = TurtleBridge.smartShuffle(playable, morePlaylistId = sourceId?.takeIf { hasMore })
-                if (order.isNotEmpty()) {
-                    ShellQueue.play(controller, order, title, sourceId = sourceId)
-                    // The page shows pause while its smart-shuffled queue plays, recommendations included.
-                    if (sourceId != null) ShellQueue.markSource(sourceId, order)
-                }
+                val run = TurtleBridge.smartShuffleOpen(playable)
+                if (run.head.isEmpty()) return@launch
+                ShellQueue.play(controller, run.head, title, sourceId = sourceId)
+                // The page shows pause while its smart-shuffled queue plays, recommendations included.
+                if (sourceId != null) ShellQueue.markSource(sourceId, run.head)
+                queueRest(controller, run.head, TurtleBridge.smartShuffleRest(run, sourceId?.takeIf { hasMore }), title, sourceId)
             } finally {
                 busy = false
             }
         }
+    }
+
+    /**
+     * Queues [more] right behind the shuffle's [head], ahead of any autoplay queued meanwhile, and
+     * marks them as page [sourceId]'s. Only onto this shuffle's own queue, once the player shows it.
+     */
+    internal suspend fun queueRest(controller: PlaybackController, head: List<SongItem>, more: List<SongItem>, title: String, sourceId: String?) {
+        if (more.isEmpty() || !ShellQueue.landed(controller, head.first().id) || ShellQueue.activeTitle(controller.state.value) != title) return
+        ShellQueue.appendBehindHead(controller, head.mapTo(HashSet()) { it.id }, more)
+        if (sourceId != null) ShellQueue.markSource(sourceId, head + more)
     }
 }
 

@@ -46,7 +46,11 @@ private const val MAX_CACHED_CHUNKS = 4
 
 // Turtle (HOOKS.md #15): audio-sized streams are fetched whole in the background and kept in memory,
 // so seeks, replays and skips back are served locally. Larger (video) streams keep the bounded window.
+// On adaptive streams (Android audio) a background range starts only once the player has been idle this
+// long, and the watcher checks every poll interval (#15, amended 1 Dec 2026).
 private const val TURTLE_WHOLE_TRACK_MAX_BYTES = 32L * 1024 * 1024
+private const val TURTLE_PLAYER_IDLE_MS = 500L
+private const val TURTLE_PREFETCH_POLL_MS = 100L
 
 internal val directMediaHttpClient =
     sharedOkHttpClient
@@ -368,6 +372,9 @@ class HttpRangeInputStream(
     private val retainsWholeTrack: Boolean
         get() = mediaSize in 1L..TURTLE_WHOLE_TRACK_MAX_BYTES
 
+    /** The adaptive path's watcher. Not [prefetchJob], which upstream cancels on every seek. */
+    private var idleWatcher: Job? = null
+
     /** Uncached (start, size) ranges in [from, to), split at [split] and at cached chunk edges. */
     private fun missingRanges(
         from: Long,
@@ -391,13 +398,14 @@ class HttpRangeInputStream(
     }
 
     /**
-     * Turtle: download the rest of the track, then the gaps before it, a few requests at a time.
+     * Turtle: download the rest of the track, then the gaps before it.
      *
-     * Two things keep this off the player's path. The background ranges are split at the demand path's
-     * own adaptive limit rather than at [chunkSize], and the forward ranges start one such window
-     * *after* the position the player reads next, leaving that window to the player itself. That window
-     * is still fetched, last, where it costs nothing: by then the player has read and cached it, and
-     * [getOrDownloadChunk] serves a cached range without a request.
+     * Without an adaptive target (desktop) this runs a few requests at a time, and two things keep it
+     * off the player's path. The background ranges are split at the demand path's own adaptive limit
+     * rather than at [chunkSize], and the forward ranges start one such window *after* the position the
+     * player reads next, leaving that window to the player itself. That window is still fetched, last,
+     * where it costs nothing: by then the player has read and cached it, and [getOrDownloadChunk] serves
+     * a cached range without a request.
      *
      * Both matter because [getOrDownloadChunk] joins an in-flight range by its start offset alone and
      * ignores the caller's own size. Anchored at the next read position with a [chunkSize] split, the
@@ -405,8 +413,20 @@ class HttpRangeInputStream(
      * downloading alongside two sibling ranges, and waited for all of it. On a slow link (a phone on
      * cellular in a moving car) that stalled playback for seconds a few seconds into every track, and
      * again after every skip, while a home Wi-Fi link absorbed it unnoticed.
+     *
+     * With an adaptive target (Android audio) even that shared the link four ways while the player
+     * loaded, so [fetchWholeTrackWhilePlayerIdle] fetches one range at a time and only while the player
+     * is idle. Its ranges start exactly at the player's next read position, so a later sequential read
+     * lands on a range start or inside a cached range and no byte is downloaded twice.
      */
     private fun triggerWholeTrackPrefetch(resumeAt: Long) {
+        val targetMs = targetRequestDurationMs
+        if (targetMs != null) {
+            // Called after every chunk change: launch nothing while the watcher runs or once the track is fully cached.
+            if (idleWatcher?.isActive == true || missingRanges(0L, mediaSize).isEmpty()) return
+            idleWatcher = prefetchScope.launch { fetchWholeTrackWhilePlayerIdle(targetMs) }
+            return
+        }
         val split = synchronized(this) { demandChunkLimit }
         val lead = minOf(split.toLong(), (mediaSize - resumeAt).coerceAtLeast(0L))
         val forwardFrom = resumeAt + lead
@@ -435,6 +455,126 @@ class HttpRangeInputStream(
                     if (!ok.all { it }) break
                 }
             }
+    }
+
+    /** [readAtMediaPosition] never advances [position], so the active chunk is the reliable signal. */
+    private fun playerNextReadPosition(): Long =
+        synchronized(this) { if (activeChunkStart >= 0L) activeChunkStart + activeChunkBytes.size else position }
+
+    /**
+     * Turtle: one background range at a time, started only after the player has made no request and
+     * taken no new chunk for [TURTLE_PLAYER_IDLE_MS]. Media3 loads in bursts, so this fills the pauses
+     * between them. Also logs requests slower than twice the target and failed background ranges, so the
+     * drive log shows them. After a failed range it starts no new one until the player takes a new chunk,
+     * but keeps timing demand reads: a failing player read starts no new watcher, so its retries need this one.
+     * It outlives seeks, including Media3's reopen at the failed position before a retry: only the current
+     * background range sits in [prefetchJob], so upstream's seek cancels that range and not the watcher.
+     */
+    private suspend fun fetchWholeTrackWhilePlayerIdle(targetMs: Long): Unit =
+        coroutineScope {
+            val slowMs = 2 * targetMs
+            var background: Pair<Long, Int>? = null
+            var backgroundJob: Deferred<Boolean>? = null
+            var backgroundStartedNs = 0L
+            var demandBeside = 0
+            // Demand range start to (first seen, whether a background range was in flight then).
+            val demandSeen = mutableMapOf<Long, Pair<Long, Boolean>>()
+            var (markerStart, markerBytes) = synchronized(this@HttpRangeInputStream) { activeChunkStart to activeChunkBytes }
+            var lastActivityNs = System.nanoTime()
+            // Set by a failed background range; cleared when the player takes a new chunk.
+            var stopped = false
+            while (!closed) {
+                val now = System.nanoTime()
+                // Only the demand path and this loop add in-flight ranges in whole-track mode.
+                val demand = synchronized(inFlightChunks) { inFlightChunks.keys.toSet() } - setOfNotNull(background?.first)
+                for (start in demand) {
+                    if (start in demandSeen) continue
+                    demandSeen[start] = now to (backgroundJob != null)
+                    if (backgroundJob != null) demandBeside++
+                }
+                for (start in demandSeen.keys.filter { it !in demand }) {
+                    val (seenNs, besideBackground) = demandSeen.remove(start) ?: continue
+                    val ms = (now - seenNs) / 1_000_000
+                    if (ms > slowMs) {
+                        logSlowRange("HttpRange demand request slow", start, ms, "backgroundInFlight" to besideBackground.toString())
+                    }
+                }
+                val (activeStart, activeBytes) = synchronized(this@HttpRangeInputStream) { activeChunkStart to activeChunkBytes }
+                if (demand.isNotEmpty() || activeStart != markerStart || activeBytes !== markerBytes) {
+                    // A new chunk means a player read succeeded, so background ranges may resume.
+                    // A seek's reset leaves no chunk and does not count.
+                    if ((activeStart != markerStart || activeBytes !== markerBytes) && activeBytes.isNotEmpty()) stopped = false
+                    lastActivityNs = now
+                    markerStart = activeStart
+                    markerBytes = activeBytes
+                }
+                val job = backgroundJob
+                if (job != null && job.isCompleted) {
+                    // Cancelled by a seek or a non-sequential read: dropped unlogged.
+                    if (!job.isCancelled) {
+                        val ok = job.await()
+                        val ms = (now - backgroundStartedNs) / 1_000_000
+                        // A player read that joined this range shows here: it leaves no demand range of its own.
+                        background?.let { (start, _) ->
+                            if (!ok) {
+                                logSlowRange("HttpRange background range failed", start, ms, "demandInFlight" to demandBeside.toString())
+                            } else if (ms > slowMs) {
+                                logSlowRange("HttpRange background range slow", start, ms, "demandInFlight" to demandBeside.toString())
+                            }
+                        }
+                        // A refused range (expired URL, preview-only client) means the rest would fail too.
+                        if (!ok) stopped = true
+                    }
+                    background = null
+                    backgroundJob = null
+                }
+                if (!stopped && backgroundJob == null && (now - lastActivityNs) / 1_000_000 >= TURTLE_PLAYER_IDLE_MS) {
+                    val next = playerNextReadPosition()
+                    val split = synchronized(this@HttpRangeInputStream) { demandChunkLimit }
+                    val range =
+                        (missingRanges(next, mediaSize, split) + missingRanges(0L, minOf(next, mediaSize), split)).firstOrNull()
+                            ?: return@coroutineScope
+                    background = range
+                    backgroundStartedNs = now
+                    demandBeside = 0
+                    backgroundJob =
+                        synchronized(this@HttpRangeInputStream) {
+                            async {
+                                try {
+                                    getOrDownloadChunk(range.first, range.second)
+                                    true
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    false
+                                }
+                            }.also { prefetchJob = it }
+                        }
+                }
+                delay(TURTLE_PREFETCH_POLL_MS.milliseconds)
+            }
+        }
+
+    private fun logSlowRange(
+        message: String,
+        start: Long,
+        ms: Long,
+        extra: Pair<String, String>,
+    ) {
+        val bytes = synchronized(chunkCache) { chunkCache[start]?.size }
+        PlaybackEventLog.info(
+            PlaybackEventKind.STREAM,
+            message,
+            details =
+                mapOf(
+                    "stream" to streamTag,
+                    "range" to (if (bytes != null) "$start-${start + bytes - 1}" else "$start-"),
+                    "bytes" to (bytes?.toString() ?: "failed"),
+                    "ms" to ms.toString(),
+                    "demandChunkLimit" to synchronized(this) { demandChunkLimit }.toString(),
+                    extra,
+                ),
+        )
     }
 
     private fun triggerPrefetchLoop(

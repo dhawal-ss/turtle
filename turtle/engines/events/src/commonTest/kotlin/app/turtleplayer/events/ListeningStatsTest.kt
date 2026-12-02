@@ -75,6 +75,24 @@ class ListeningStatsTest {
     }
 
     @Test
+    fun aTopSongCarriesTheIdentityItsPlaysAreGroupedUnder() {
+        // A delete by this identity has to reach both the yt: play and the imported one.
+        val local = meta(TrackKey.youtube("abc"), "Ivy", "Frank Ocean", youtubeId = "abc")
+        val imported = meta(TrackKey.fromMeta("Frank Ocean", "Ivy"), "Ivy", "Frank Ocean")
+        val stats = builder()
+            .add(listOf(play(local, atMs = NOW - DAY)))
+            .add(listOf(play(imported, atMs = NOW - 2 * DAY, source = EventSource.SPOTIFY_IMPORT, labelVersion = null)))
+            .build()
+
+        val top = stats.topTracks.single()
+        assertEquals(2, top.listens)
+        assertEquals(listeningIdentity(local), top.identity)
+        assertEquals(listeningIdentity(imported), top.identity)
+        // And the stored keys grouped there, so a delete takes exactly those.
+        assertEquals(setOf(local.key.value, imported.key.value), top.storedKeys)
+    }
+
+    @Test
     fun everyStoredPlayCountsAsMinutesAndOnlyRealListensAsPlays() {
         val song = meta(TrackKey.youtube("a"), "A", "Artist", youtubeId = "a")
         val stats = builder()

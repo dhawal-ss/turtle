@@ -64,8 +64,9 @@ data class ListeningState(
  * Nothing is computed until a window is asked for, and nothing listens to new plays: the page is for
  * reading now, not a figure that ticks while the app sits in the tray.
  *
- * Each window's result is kept for [maxAgeMs] and recomputed on Retry, so moving between windows and
- * back costs nothing. One computation at a time per window; a second ask joins the first.
+ * Each window's result is kept for [maxAgeMs] and recomputed on Retry or when the stored history
+ * changes ([invalidate]), so moving between windows and back costs nothing. One computation at a time
+ * per window; a second ask joins the first.
  *
  * Stored rows are read as they are, not through the taste lens: resetting what the recommendations
  * learn must not rewrite what the listener actually played. For the same reason the end-reason
@@ -94,7 +95,11 @@ class TurtleListening(
 
     private val lock = Mutex()
     private val kept = HashMap<ListeningWindow, Pair<Long, ListeningSummary>>()
-    private val inFlight = HashMap<ListeningWindow, Deferred<ListeningSummary?>>()
+
+    // Bumped by [invalidate]: a computation started before it read the old history, so its result
+    // is neither kept nor shown, and a later ask never joins it.
+    private var generation = 0L
+    private val inFlight = HashMap<ListeningWindow, Pair<Long, Deferred<ListeningSummary?>>>()
 
     /** Shows [window], from what is kept when it is fresh, and computes it otherwise. */
     fun select(
@@ -108,37 +113,68 @@ class TurtleListening(
     suspend fun summarize(
         window: ListeningWindow,
         force: Boolean = false,
+    ): ListeningState = summarize(window, force, onlyIfShown = false)
+
+    /** With [onlyIfShown], does nothing once another window is shown: a recompute never takes over the page. */
+    private suspend fun summarize(
+        window: ListeningWindow,
+        force: Boolean,
+        onlyIfShown: Boolean,
     ): ListeningState {
         val running =
             lock.withLock {
+                if (onlyIfShown && mutable.value.window != window) return@withLock null
+                val joinable = inFlight[window]?.takeIf { it.first == generation && it.second.isActive }
                 val fresh = kept[window]?.takeIf { !force && clock.nowMs() - it.first < maxAgeMs }
-                if (fresh != null && inFlight[window]?.isActive != true) {
+                if (fresh != null && joinable == null) {
                     mutable.value = ListeningState(window, fresh.second, loading = false, failed = false, loadedAtMs = fresh.first)
                     return@withLock null
                 }
                 // The window being left behind leaves nothing on screen: its figures belong to it, not to this one.
                 mutable.value = ListeningState(window, kept[window]?.second, loading = true, loadedAtMs = kept[window]?.first)
-                inFlight[window]?.takeIf { it.isActive } ?: scope.async { compute(window) }.also { inFlight[window] = it }
+                joinable ?: (generation to scope.async { compute(window) }).also { inFlight[window] = it }
             }
         if (running == null) return mutable.value
-        val summary = running.await()
-        lock.withLock { if (inFlight[window] === running) inFlight.remove(window) }
-        return publish(window, summary)
+        val summary = running.second.await()
+        lock.withLock { if (inFlight[window]?.second === running.second) inFlight.remove(window) }
+        return publish(window, summary, running.first)
+    }
+
+    /**
+     * The stored history changed (a play removed, history cleared, an import added or removed): kept
+     * summaries are dropped and the period last shown is computed again, even with the page closed,
+     * so it never comes back with the old figures. A page never opened costs nothing.
+     */
+    suspend fun invalidate() {
+        lock.withLock {
+            generation++
+            kept.clear()
+            inFlight.clear()
+        }
+        val shown = mutable.value
+        // Checked again under the lock: the listener may have chosen another period since.
+        if (shown.data != null || shown.loading) scope.launch { summarize(shown.window, force = true, onlyIfShown = true) }
     }
 
     private suspend fun publish(
         window: ListeningWindow,
         summary: ListeningSummary?,
+        gen: Long,
     ): ListeningState {
         val at = clock.nowMs()
-        if (summary != null) lock.withLock { kept[window] = at to summary }
-        mutable.update { current ->
-            if (current.window != window) {
-                current
-            } else if (summary == null) {
-                current.copy(loading = false, failed = true)
-            } else {
-                ListeningState(window, summary, loading = false, failed = false, loadedAtMs = at)
+        lock.withLock {
+            // Computed from the history before an invalidate: neither kept nor shown. Checked and
+            // shown under the lock, so an invalidate cannot land in between.
+            if (gen != generation) return mutable.value
+            if (summary != null) kept[window] = at to summary
+            mutable.update { current ->
+                if (current.window != window) {
+                    current
+                } else if (summary == null) {
+                    current.copy(loading = false, failed = true)
+                } else {
+                    ListeningState(window, summary, loading = false, failed = false, loadedAtMs = at)
+                }
             }
         }
         return mutable.value

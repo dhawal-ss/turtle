@@ -1,9 +1,11 @@
 package app.turtleplayer.ui.screens
 
+import app.turtleplayer.ui.components.whileStarted
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
 import androidx.compose.runtime.collectAsState
@@ -11,6 +13,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Which queue Shell started, and under what name. Upstream's controllers drop `queueTitle` on both
@@ -29,6 +32,59 @@ object ShellQueue {
         anchor = Anchor(first.id, title, sourceId)
         source = null
         controller.playQueue(songs, startIndex, queueTitle = title)
+    }
+
+    /** True once Shell knows which queue it started (in this run, or put back by [restore]). */
+    val hasAnchor: Boolean get() = anchor != null
+
+    /**
+     * Puts back the anchor of a queue Shell started before a relaunch, which the player restored.
+     * False when Shell has already started a queue in this run: the listener's choice wins.
+     */
+    fun restore(songId: String, title: String): Boolean {
+        if (anchor != null) return false
+        anchor = Anchor(songId, title, null)
+        source = null
+        return true
+    }
+
+    /**
+     * Waits until the queue Shell just started shows [songId] in the controller's state (it lands
+     * asynchronously on Android), so songs appended next go after it; false after [timeoutMs].
+     */
+    suspend fun landed(controller: PlaybackController, songId: String, timeoutMs: Long = 3_000): Boolean =
+        withTimeoutOrNull(timeoutMs) { controller.state.first { s -> s.queue.any { it.id == songId } } } != null
+
+    /**
+     * Removes a queue index through upstream's phone player view model. Android's controller has no
+     * removeQueueItems, so the phone player sheet registers this whenever it is composed, collapsed too.
+     */
+    var removeAt: ((Int) -> Unit)? = null
+
+    /**
+     * Removes queue indices, highest first. Desktop's and Android's controllers don't implement
+     * removeQueueItems, so desktop goes through its player state (registered at startup) and phones
+     * through [removeAt]; iOS's controller removes them itself.
+     */
+    internal fun remove(controller: PlaybackController, indices: Set<Int>) {
+        if (indices.isEmpty()) return
+        val descending = indices.sortedDescending()
+        val desktopRemove = com.metrolist.shared.turtle.TurtleUiSlots.desktopExtras?.removeQueueIndex
+        when {
+            desktopRemove != null -> descending.forEach(desktopRemove)
+            controller.removeQueueItems(indices) != null -> Unit
+            else -> removeAt?.let { remove -> descending.forEach(remove) }
+        }
+    }
+
+    /**
+     * Appends [more] behind the opening songs ([headIds]) of a queue Shell started. Upstream's autoplay
+     * may have queued its radio after them while [more] was built; those songs go first, so they never
+     * play between the head and its rest.
+     */
+    internal fun appendBehindHead(controller: PlaybackController, headIds: Set<String>, more: List<SongItem>) {
+        remove(controller, autoplayAfterHead(controller.state.value, headIds))
+        controller.addToQueue(more)
     }
 
     private fun active(state: PlaybackUiState): Anchor? = anchor?.takeIf { a -> state.queue.any { it.id == a.songId } }
@@ -62,8 +118,40 @@ object ShellQueue {
     }
 }
 
+/**
+ * Indices of upstream's autoplay songs (its radio and recommendations) after both the current entry
+ * and the last of [headIds]; empty when no head song is queued. Songs the listener added stay.
+ */
+internal fun autoplayAfterHead(state: PlaybackUiState, headIds: Set<String>): Set<Int> {
+    val lastHead = state.queue.indexOfLast { it.id in headIds }
+    if (lastHead < 0) return emptySet()
+    val from = maxOf(lastHead, state.currentQueueIndex) + 1
+    return (from until state.queue.size).filterTo(HashSet()) { state.queue[it].queueSourceTitle.isRecommendationGeneratedQueueSource() }
+}
+
 /** How to take back a queue removal: [restore] puts the songs back, [discard] lets the undo go. */
 internal class QueueUndo(val restore: () -> Unit, val discard: () -> Unit = {})
+
+/**
+ * Where a song just queued from the More menu landed, for its Undo: right after the current entry for
+ * Play next. Add to queue lands at the end on desktop and iOS but before upstream's autoplay songs on
+ * Android, so it is the first entry that differs from [before] (the queue when it was added), when
+ * that is the song; else its last copy after the current one. Null when it isn't there (moved,
+ * played, refused).
+ */
+internal fun addedQueueIndex(state: PlaybackUiState, songId: String, next: Boolean, before: List<SongItem>? = null): Int? {
+    val current = state.currentQueueIndex
+    val queue = state.queue
+    if (next) return (current + 1).takeIf { queue.getOrNull(it)?.id == songId }
+    if (before != null) {
+        // The source too: an added copy can sit right before autoplay's own copy of the same song.
+        val landed = queue.indices.firstOrNull { i ->
+            i >= before.size || queue[i].id != before[i].id || queue[i].queueSourceTitle != before[i].queueSourceTitle
+        }
+        if (landed != null && landed > current && queue[landed].id == songId) return landed
+    }
+    return queue.indices.lastOrNull { it > current && queue[it].id == songId }
+}
 
 /** Queue edits Shell's queue surfaces make on this platform; a null [reorder] hides drag to reorder. */
 internal class ShellQueueEditor(
@@ -131,13 +219,19 @@ internal fun rememberLivePosition(controller: PlaybackController, playing: Boole
     // Only while a window is actually showing. On desktop this poll is not the cheap default: it takes
     // the player lock and reads the native audio clock, four times a second, and it was undoing
     // upstream's own backoff for a hidden window. Nothing is drawing the seek bar then anyway; the
-    // position is read once more as soon as a window comes back.
+    // position is read once more as soon as a window comes back. On Android it stops while the
+    // activity is stopped (screen off, app in the background), when upstream backs its own player
+    // poll off to 1 s; it reads again first thing on start, so the seek bar is right after unlock.
     val visible = app.turtleplayer.ui.components.shellVisible()
-    androidx.compose.runtime.LaunchedEffect(controller, songId, playing, visible) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(controller, songId, playing, visible, lifecycle) {
         live.ms = controller.currentPositionMs()
-        while (playing && visible) {
-            kotlinx.coroutines.delay(250)
-            live.ms = controller.currentPositionMs()
+        if (!playing || !visible) return@LaunchedEffect
+        lifecycle.whileStarted {
+            while (true) {
+                live.ms = controller.currentPositionMs()
+                kotlinx.coroutines.delay(250)
+            }
         }
     }
     return live
@@ -149,7 +243,7 @@ internal fun rememberLivePosition(controller: PlaybackController, playing: Boole
  */
 internal object ShellActions {
     private val scope = kotlinx.coroutines.MainScope()
-    private var pending = false
+    private var lessJob: kotlinx.coroutines.Job? = null
 
     /** Starts the Infinity Mix; returns false (via [onEmpty]) when our engine has nothing yet. */
     fun playInfinity(controller: PlaybackController, title: String, onEmpty: () -> Unit = {}) {
@@ -175,16 +269,30 @@ internal object ShellActions {
     private const val OCCURRENCE_WAIT_MS = 250L
 
     fun lessLikeThis(controller: PlaybackController, song: SongItem) {
-        if (pending) return
-        pending = true
-        scope.launch {
-            try {
-                app.turtleplayer.bridge.TurtleBridge.lessLikeThis(song)
-                kotlinx.coroutines.delay(250)
-                if (controller.state.value.currentSong?.id == song.id) controller.skipToNext()
-            } finally {
-                pending = false
-            }
+        if (lessJob?.isActive == true) return
+        lessJob = scope.launch {
+            app.turtleplayer.bridge.TurtleBridge.lessLikeThis(song)
+            kotlinx.coroutines.delay(250)
+            if (controller.state.value.currentSong?.id == song.id) controller.skipToNext()
         }
     }
+
+    /**
+     * Undo for [lessLikeThis]: waits for the mark (so the undo never overtakes it), takes back the
+     * Infinity Mix's pass and, with [takeBackMark] (false when the song was marked before the tap), the
+     * mark. With [returnTo], goes back to the song if the skip moved past it.
+     */
+    fun undoLessLikeThis(controller: PlaybackController, song: SongItem, returnTo: Boolean, takeBackMark: Boolean = true) {
+        scope.launch {
+            lessJob?.join()
+            app.turtleplayer.bridge.TurtleBridge.undoLessLikeThis(song, takeBackMark)
+            if (returnTo) returnIndex(controller.state.value, song.id)?.let(controller::playQueueIndex)
+        }
+    }
+}
+
+/** Where Undo goes back to [songId]: its nearest copy before the current entry; null while it is still current. */
+internal fun returnIndex(state: PlaybackUiState, songId: String): Int? {
+    if (state.currentSong?.id == songId) return null
+    return (state.currentQueueIndex - 1 downTo 0).firstOrNull { state.queue.getOrNull(it)?.id == songId }
 }

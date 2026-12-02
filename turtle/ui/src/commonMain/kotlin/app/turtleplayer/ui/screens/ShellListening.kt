@@ -39,6 +39,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,11 +49,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import app.turtleplayer.bridge.ListeningSong
 import app.turtleplayer.bridge.ListeningState
 import app.turtleplayer.bridge.TurtleBridge
@@ -63,6 +70,7 @@ import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.ShellArt
 import app.turtleplayer.ui.components.ShellChip
+import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_listen_albums
@@ -86,6 +94,11 @@ import app.turtleplayer.ui.generated.resources.shell_listen_percent
 import app.turtleplayer.ui.generated.resources.shell_listen_play
 import app.turtleplayer.ui.generated.resources.shell_listen_play_count
 import app.turtleplayer.ui.generated.resources.shell_listen_plays
+import app.turtleplayer.ui.generated.resources.shell_listen_remove
+import app.turtleplayer.ui.generated.resources.shell_listen_remove_body
+import app.turtleplayer.ui.generated.resources.shell_listen_remove_confirm
+import app.turtleplayer.ui.generated.resources.shell_listen_remove_failed
+import app.turtleplayer.ui.generated.resources.shell_listen_remove_title
 import app.turtleplayer.ui.generated.resources.shell_listen_repeats
 import app.turtleplayer.ui.generated.resources.shell_listen_retry
 import app.turtleplayer.ui.generated.resources.shell_listen_show_all
@@ -131,14 +144,18 @@ import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellTheme
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.turtle.DialogSlot
 import com.metrolist.shared.turtle.StatisticsPageSlot
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.utils.desktopArrowScroll
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
+import com.metrolist.shared.generated.resources.Res as SharedRes
+import com.metrolist.shared.generated.resources.cancel
 
 /** The listening summary as Shell reaches it: the bridge in the app, a fake in headless UI tests. */
 internal interface ListeningSource {
@@ -148,6 +165,12 @@ internal interface ListeningSource {
         window: ListeningWindow,
         force: Boolean,
     )
+
+    /** Deletes every stored play of the song grouped under [identity] from [storedKeys]; false when it could not. */
+    suspend fun forget(
+        identity: String,
+        storedKeys: Set<String>,
+    ): Boolean
 }
 
 internal object ShellListeningSource {
@@ -158,6 +181,11 @@ internal object ShellListeningSource {
             window: ListeningWindow,
             force: Boolean,
         ) = TurtleBridge.loadListening(window, force)
+
+        override suspend fun forget(
+            identity: String,
+            storedKeys: Set<String>,
+        ): Boolean = TurtleBridge.forgetListeningSong(identity, storedKeys)
     }
 
     var source: ListeningSource = Bridge
@@ -173,7 +201,9 @@ internal object ShellListeningSource {
  * is what the lower half of the page is made of.
  *
  * The summary is computed when a period is chosen and kept for a few minutes; nothing recomputes
- * while the page is closed, so an app sitting in the tray does no work for it.
+ * while the page is closed, so an app sitting in the tray does no work for it. The one exception is
+ * a change to the stored history (a song removed here, history cleared, an import), which computes
+ * the period last shown once more so it never reopens on deleted plays.
  */
 @Composable
 fun ShellListeningPage(slot: StatisticsPageSlot) =
@@ -185,8 +215,13 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
         var ordinal by rememberSaveable { mutableStateOf(ListeningWindow.FOUR_WEEKS.ordinal) }
         val window = ListeningWindow.entries[ordinal.coerceIn(0, ListeningWindow.entries.lastIndex)]
         LaunchedEffect(window) { source.load(window, false) }
+        // Read when a removal finishes: the listener may have picked another period meanwhile.
+        val currentWindow by rememberUpdatedState(window)
         // Only what belongs to the chosen period: another period's figures must never sit under its name.
         val state = published.takeIf { it.window == window } ?: ListeningState(window, loading = true)
+        // The top song whose "Remove from your listening" is being confirmed.
+        var removing by remember { mutableStateOf<ListeningSong?>(null) }
+        val scope = rememberCoroutineScope()
 
         // The play counts actually on the page, so every "12 plays" is read as its own plural form here
         // rather than inside a lazy item, where a resource read blocks the composing thread.
@@ -268,6 +303,11 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                 failed = stringResource(Res.string.shell_listen_failed),
                 retry = stringResource(Res.string.shell_listen_retry),
                 back = stringResource(Res.string.shell_listen_back),
+                remove = stringResource(Res.string.shell_listen_remove),
+                removeTitle = stringResource(Res.string.shell_listen_remove_title),
+                removeConfirm = stringResource(Res.string.shell_listen_remove_confirm),
+                removeFailed = stringResource(Res.string.shell_listen_remove_failed),
+                cancel = stringResource(SharedRes.string.cancel),
                 hoursMinutes = stringResource(Res.string.shell_listen_hours_minutes, SLOT_A, SLOT_B),
                 minutesOnly = stringResource(Res.string.shell_listen_minutes, SLOT_A),
                 // Read without arguments: a resource read with them leaves "%%" doubled on screen.
@@ -296,7 +336,7 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                     item(key = "header") {
                         Column(row, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             IndexLabel(labels.label)
-                            Text(labels.title, style = Shell.type.display, color = c.ink)
+                            Text(labels.title, style = Shell.type.display, color = c.ink, modifier = Modifier.semantics { heading() })
                             WindowChips(labels, window) { ordinal = it.ordinal }
                         }
                     }
@@ -305,8 +345,12 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                         stats == null && state.failed -> {
                             item(key = "failed") {
                                 Column(row.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(labels.failed, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.ink)
-                                    ShellChip(labels.retry, false, { source.load(window, true) })
+                                    // Announced when it appears: the failure replaces a spinner nobody reads out.
+                                    Text(
+                                        labels.failed, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.ink,
+                                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                    )
+                                    ShellChip(labels.retry, null, { source.load(window, true) })
                                 }
                             }
                         }
@@ -332,7 +376,7 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                             item(key = "totals") { Totals(stats, labels, wide, row) }
                             item(key = "habits") { Habits(stats, labels, row) }
                             item(key = "when") { WhenYouListen(stats, labels, row) }
-                            listeningTopSongs(state.data?.songs.orEmpty(), labels, expanded, row) { expanded = !expanded }
+                            listeningTopSongs(state.data?.songs.orEmpty(), labels, expanded, row, onRemove = { removing = it }) { expanded = !expanded }
                             if (stats.topArtists.isNotEmpty()) {
                                 item(key = "artists") {
                                     RankBlock(
@@ -363,6 +407,29 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                 }
             }
             if (back != null) ListeningTopBar(back, labels, listState, ground, statusTop)
+            removing?.let { song ->
+                ShellDialog(
+                    DialogSlot(
+                        onDismissRequest = { removing = null },
+                        confirmButton = {
+                            ShellDialogButton(labels.removeConfirm, primary = true) {
+                                val entry = song.entry
+                                removing = null
+                                scope.launch {
+                                    // The runtime already recomputes the period on screen; this joins it.
+                                    if (source.forget(entry.identity, entry.storedKeys)) source.load(currentWindow, true) else ShellSnackbar.show(labels.removeFailed)
+                                }
+                            }
+                        },
+                        dismissButton = { ShellDialogButton(labels.cancel) { removing = null } },
+                        icon = null,
+                        title = { Text(labels.removeTitle) },
+                        // Outside any lazy item, so reading the resource here does not block a list.
+                        text = { Text(stringResource(Res.string.shell_listen_remove_body, song.entry.track.title)) },
+                        properties = DialogProperties(),
+                    ),
+                )
+            }
         }
     }
 
@@ -469,7 +536,7 @@ private fun Habits(
         }
     if (tiles.isEmpty()) return
     Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(labels.habits, style = Shell.type.sectionTitle, color = c.ink)
+        Text(labels.habits, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
         // Two to a row on a phone, four on a wide window: the tiles keep their width either way.
         tiles.chunked(if (ShellPlatform.desktop) 4 else 2).forEach { group ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -505,7 +572,7 @@ private fun WhenYouListen(
 ) {
     val c = Shell.colors
     Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(labels.when_, style = Shell.type.sectionTitle, color = c.ink)
+        Text(labels.when_, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(labels.byHour, style = Shell.type.bodySmall, color = c.ink2)
             Bars(stats.byHour, HOUR_BAR_HEIGHT, labelAt = { i -> if (i % 6 == 0) i.toString() else null })
@@ -568,6 +635,7 @@ private fun LazyListScope.listeningTopSongs(
     labels: ListenLabels,
     expanded: Boolean,
     rowModifier: Modifier,
+    onRemove: (ListeningSong) -> Unit,
     onToggle: () -> Unit,
 ) {
     if (songs.isEmpty()) return
@@ -581,7 +649,7 @@ private fun LazyListScope.listeningTopSongs(
         key = { index, song -> "listen_song_${index}_${song.entry.track.key.value}" },
         contentType = { _, _ -> "listen_song" },
     ) { index, song ->
-        TopSongRow(index + 1, song, songs, labels, rowModifier)
+        TopSongRow(index + 1, song, songs, labels, rowModifier, onRemove)
     }
 }
 
@@ -597,22 +665,23 @@ private fun TopSongsHeader(
     val c = Shell.colors
     val controller = LocalPlaybackController.current
     Column(modifier.padding(top = 32.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(labels.topSongs, style = Shell.type.sectionTitle, color = c.ink)
+        Text(labels.topSongs, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
         if (playable.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ShellChip(labels.play, false, { ShellQueue.play(controller, playable, labels.topSongsQueue) })
-                ShellChip(labels.shuffle, false, { ShellQueue.play(controller, playable.shuffled(), labels.topSongsQueue) })
-                if (canExpand) ShellChip(if (expanded) labels.showLess else labels.showAll, false, onToggle)
+                ShellChip(labels.play, null, { ShellQueue.play(controller, playable, labels.topSongsQueue) })
+                ShellChip(labels.shuffle, null, { ShellQueue.play(controller, playable.shuffled(), labels.topSongsQueue) })
+                if (canExpand) ShellChip(if (expanded) labels.showLess else labels.showAll, null, onToggle)
             }
         } else if (canExpand) {
-            Row { ShellChip(if (expanded) labels.showLess else labels.showAll, false, onToggle) }
+            Row { ShellChip(if (expanded) labels.showLess else labels.showAll, null, onToggle) }
         }
     }
 }
 
 /**
  * One top song. A song that only exists in imported history has nothing on the device that can play
- * it, so its row is shown but does nothing rather than failing on a tap.
+ * it, so its row is shown but does nothing rather than failing on a tap. Every row, that one too, can
+ * be removed from the listening.
  */
 @Composable
 private fun TopSongRow(
@@ -621,6 +690,7 @@ private fun TopSongRow(
     all: List<ListeningSong>,
     labels: ListenLabels,
     modifier: Modifier,
+    onRemove: (ListeningSong) -> Unit,
 ) {
     val c = Shell.colors
     val controller = LocalPlaybackController.current
@@ -671,6 +741,7 @@ private fun TopSongRow(
         }
         Spacer(Modifier.width(12.dp))
         Text(labels.playCount(song.entry.listens), style = Shell.type.bodySmall, color = c.ink2, maxLines = 1)
+        GlyphButton(Glyphs.More, labels.remove, { onRemove(song) }, c.ink2, size = 40.dp, iconSize = 18.dp)
     }
 }
 
@@ -684,7 +755,7 @@ private fun RankBlock(
 ) {
     val c = Shell.colors
     Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, style = Shell.type.sectionTitle, color = c.ink)
+        Text(title, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
         rows.forEachIndexed { index, (name, plays) ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text((index + 1).toString(), style = Shell.type.index, color = c.index, modifier = Modifier.width(28.dp), maxLines = 1)
@@ -760,6 +831,11 @@ internal class ListenLabels(
     val failed: String,
     val retry: String,
     val back: String,
+    val remove: String,
+    val removeTitle: String,
+    val removeConfirm: String,
+    val removeFailed: String,
+    val cancel: String,
     private val hoursMinutes: String,
     private val minutesOnly: String,
     private val percent: String,

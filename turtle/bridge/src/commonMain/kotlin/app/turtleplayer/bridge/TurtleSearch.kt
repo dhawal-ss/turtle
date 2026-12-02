@@ -25,6 +25,8 @@ import com.metrolist.shared.model.SearchSummary
 import com.metrolist.shared.model.SearchSummaryPage
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.model.isPodcast
+import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.settings.BlockedContent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -54,7 +56,8 @@ class TurtleSearch(
     /** How taste reads history changed (repair or reset): rebuild history affinity on the next search. */
     suspend fun historyChanged() = affinity.invalidate()
 
-    suspend fun rerank(query: String, page: SearchSummaryPage): SearchSummaryPage? {
+    /** [playable], when given (offline), limits the ranked songs to those ids; see [local]. */
+    suspend fun rerank(query: String, page: SearchSummaryPage, playable: Set<String>? = null): SearchSummaryPage? {
         // Blocked items are dropped before the engine sees them, so none can be ranked or become the
         // top result, and again on the way out, which is what catches the songs the local stage takes
         // from the library index and the song cache rather than from this page.
@@ -75,7 +78,8 @@ class TurtleSearch(
         val songById = songs.associateBy { it.id }
         val artistById = artists.associateBy { it.id }
         val albumById = albums.associateBy { it.id }
-        suspend fun songOf(r: TrackResult): SongItem? = r.track.youtubeId?.let { songById[it] ?: cache.get(it) }
+        suspend fun songOf(r: TrackResult): SongItem? =
+            r.track.youtubeId?.takeIf { playable == null || it in playable }?.let { songById[it] ?: cache.get(it) }
         fun artistOf(r: ArtistResult): ArtistItem? = r.browseId?.let(artistById::get)
         fun albumOf(r: AlbumResult): AlbumItem? = r.browseId?.let(albumById::get)
         suspend fun itemOf(r: ResultItem?): YTItem? = when (r) {
@@ -85,7 +89,8 @@ class TurtleSearch(
             else -> null // a generated mix has no upstream item; keep upstream's top result
         }
 
-        val ourTop = itemOf(results.top)
+        // Offline, the engine's top song may not play; the best one that does takes its place.
+        val ourTop = itemOf(results.top) ?: if (playable != null) results.songs.firstNotNullOfOrNull { songOf(it) } else null
         val upstreamTop = visible.summaries.firstOrNull { it.isTopResult }?.items?.firstOrNull()
         // Title collisions: upstream's top is something our engine cannot rank (a playlist) whose title is
         // what was typed, typos allowed ("lofi lof" for the playlist "Lofi Loft"). It stays on top: our
@@ -105,13 +110,12 @@ class TurtleSearch(
             return if (visible === page) null else visible
         }
 
-        val ours = setOf(SONGS, ARTISTS, ALBUMS)
         val summaries = buildList {
             if (top != null) add(SearchSummary("", listOf(top), isTopResult = true))
             if (rankedSongs.isNotEmpty()) add(SearchSummary(SONGS, rankedSongs))
             if (rankedArtists.isNotEmpty()) add(SearchSummary(ARTISTS, rankedArtists))
             if (rankedAlbums.isNotEmpty()) add(SearchSummary(ALBUMS, rankedAlbums))
-            visible.summaries.filterNot { it.isTopResult || it.title in ours }.forEach(::add)
+            visible.summaries.filterNot { it.isTopResult || replacedByOurs(it) }.forEach(::add)
         }
         val topFrom = if (top === upstreamTop && top !== ourTop) "upstream" else results.top?.kind ?: "upstream"
         TurtleLog.info("search: ${rankedSongs.size} songs, ${rankedArtists.size} artists, top=$topFrom")
@@ -139,12 +143,27 @@ class TurtleSearch(
     /**
      * The local stage: the listener's own library for [query] before (or without) the network, as a
      * page of a top result and Songs. Artists and albums come only from the network page, which
-     * replaces this one when it lands. Null when nothing matches.
+     * replaces this one when it lands. Offline, [playable] keeps only the songs that can play there.
+     * Null when nothing matches (or nothing playable does), so upstream's offline page shows instead.
      */
-    suspend fun local(query: String): SearchSummaryPage? = rerank(query, SearchSummaryPage(emptyList()))
+    suspend fun local(query: String, playable: Set<String>? = null): SearchSummaryPage? =
+        rerank(query, SearchSummaryPage(emptyList()), playable)
 
     /** Songs, artists and albums: what our engine ranks. Anything else (playlists, podcasts) passes through. */
     private fun isRanked(item: YTItem): Boolean = item is SongItem || item is ArtistItem || item is AlbumItem
+
+    /**
+     * An upstream section our Songs, Artists and Albums stand in for. YouTube titles its shelves in the
+     * content language ("Canciones", "Artistas"), so beyond the English titles a section counts by what
+     * it holds: only songs, artists and albums. Videos (video-typed songs) and podcasts are not ranked
+     * as such, so their shelves stay, as does an English "Videos" shelf whatever its items say.
+     */
+    private fun replacedByOurs(s: SearchSummary): Boolean =
+        s.title in OURS ||
+            (
+                !s.title.equals(VIDEOS, ignoreCase = true) && s.items.isNotEmpty() &&
+                    s.items.all { it is ArtistItem || it is AlbumItem || (it is SongItem && !it.isVideoSong && !it.isPodcast) }
+            )
 
     /** [title] reads as [query]: equal once normalized, or within the typos a query of that length may have. */
     private fun titleIsQuery(
@@ -164,10 +183,13 @@ class TurtleSearch(
     }
 
     private companion object {
-        // Category titles upstream's search UI maps to localized labels.
+        // Structural tags for our own sections, which the search UIs map to localized labels; never
+        // matched against YouTube's own titles beyond English ones (see replacedByOurs).
         const val SONGS = "Songs"
         const val ARTISTS = "Artists"
         const val ALBUMS = "Albums"
+        const val VIDEOS = "Videos"
+        val OURS = setOf(SONGS, ARTISTS, ALBUMS)
         const val RERANK_TIMEOUT_MS = 800L
 
         // The online stage reads the page upstream already fetched, so even one character costs no request.

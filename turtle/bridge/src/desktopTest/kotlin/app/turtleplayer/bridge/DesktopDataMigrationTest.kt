@@ -6,10 +6,13 @@ import app.turtleplayer.bridge.DesktopDataMigration.Outcome
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import java.io.File
 import java.nio.file.Files
+import java.util.Properties
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopDataMigrationTest {
@@ -44,7 +47,7 @@ class DesktopDataMigrationTest {
         old.data.write("turtleplayer/turtle.db", "turtle history")
         old.config.write(
             "metrolist/settings.properties",
-            "a=1\nupdateCacheSource=desktop-github-releases-metrolist-v1\nsentryEnabled=false\n",
+            "a=1\nupdateCacheSource=desktop-github-releases-metrolist-v1\nsentryEnabled=true\ndesktopPendingOnboardingSentryConsent=true\n",
         )
         old.state.write("metrolist/secrets.properties", "innerTubeCookie=encrypted")
         old.state.write("metrolist/metrolist.lock", "")
@@ -79,11 +82,36 @@ class DesktopDataMigrationTest {
     }
 
     @Test
-    fun theCopiedUpdateCacheIsResetSoUpstreamReleasesAreNeverOfferedAsTurtleUpdates() {
+    fun upstreamOnlySettingsAreDroppedSoNeitherUpdatesNorCrashReportConsentCarryOver() {
         seedOldInstall()
         DesktopDataMigration.migrate(old, new)
         val settings = File(new.config, "metrolist/settings.properties").readText()
-        assertEquals("a=1\nsentryEnabled=false\n", settings, "only updateCacheSource is dropped; the Sentry opt-in is kept as it was")
+        assertEquals("a=1\n", settings, "updateCacheSource and both Sentry consent keys are dropped; other settings stay byte for byte")
+        val oldSettings = File(old.config, "metrolist/settings.properties").readText()
+        assertTrue("sentryEnabled=true" in oldSettings, "the old install is never changed")
+    }
+
+    @Test
+    fun upstreamsLeftoverPendingSettingsAreCleanedToo() {
+        // Upstream loads this file before settings.properties when a save left it behind.
+        val pending =
+            old.config.write(
+                "metrolist/.settings.properties.pending",
+                "a=1\nupdateCacheSource=desktop-github-releases-metrolist-v1\nsentryEnabled=true\ndesktopPendingOnboardingSentryConsent=true\n",
+            )
+        val before = pending.readText()
+
+        DesktopDataMigration.migrate(old, new)
+
+        assertEquals("a=1\n", File(new.config, "metrolist/.settings.properties.pending").readText())
+        assertEquals(before, pending.readText(), "the old install is never changed")
+    }
+
+    @Test
+    fun droppingSettingsKeepsWindowsLineEndings() {
+        old.config.write("metrolist/settings.properties", "a=1\r\nsentryEnabled=true\r\nb=2\r\n")
+        DesktopDataMigration.migrate(old, new)
+        assertEquals("a=1\r\nb=2\r\n", File(new.config, "metrolist/settings.properties").readText())
     }
 
     @Test
@@ -203,5 +231,105 @@ class DesktopDataMigrationTest {
                 .filter { it.name.startsWith(".") }
         assertEquals(emptyList(), leftovers, "no staging is left behind")
         assertEquals(before, snapshot(File(root, "old")), "the old install is never changed")
+    }
+
+    @Test
+    fun seedFirstLaunchWindowWritesTheWidthOnAFreshInstall() {
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) { null }
+
+        val properties = Properties()
+        File(new.config, "metrolist/settings.properties").inputStream().use { properties.load(it) }
+        assertEquals("1280", properties.getProperty("savedWidth"), "wide enough for Shell to dock Now Playing")
+        assertNull(properties.getProperty("savedHeight"), "the height stays upstream's, which fits 768-pixel screens")
+    }
+
+    private fun seededWidth(usableWidthDp: Int?): String? {
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) { usableWidthDp }
+        val settings = File(new.config, "metrolist/settings.properties")
+        if (!settings.exists()) return null
+        return Properties().also { p -> settings.inputStream().use { p.load(it) } }.getProperty("savedWidth")
+    }
+
+    @Test
+    fun aWideScreenGetsTheFullFirstWidth() {
+        assertEquals("1280", seededWidth(1600))
+    }
+
+    @Test
+    fun aMidWidthScreenGetsAFirstWindowNoWiderThanItself() {
+        assertEquals("1150", seededWidth(1150))
+    }
+
+    @Test
+    fun aNarrowScreenKeepsUpstreamsWidth() {
+        // 1920x1080 at 175% or 1366x768 at 125%: a 1280dp window would hang off both edges.
+        assertNull(seededWidth(1093))
+        assertFalse(File(new.config, "metrolist").exists(), "nothing is written")
+    }
+
+    @Test
+    fun seedFirstLaunchWindowLeavesAnExistingSettingsFileUntouched() {
+        val settings = new.config.write("metrolist/settings.properties", "savedWidth=1080\nappLayout=2\n")
+        val before = settings.readBytes()
+
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) { null }
+
+        assertContentEquals(before, settings.readBytes())
+    }
+
+    @Test
+    fun seedFirstLaunchWindowSkipsWhenAPendingFileExists() {
+        new.config.write("metrolist/.settings.properties.pending", "savedWidth=1080\n")
+
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) { null }
+
+        assertFalse(File(new.config, "metrolist/settings.properties").exists(), "upstream loads the pending file first")
+    }
+
+    @Test
+    fun theScreenIsOnlyReadOnAFreshInstall() {
+        var reads = 0
+        new.config.write("metrolist/settings.properties", "savedWidth=1080\n")
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) {
+            reads++
+            1600
+        }
+        File(new.config, "metrolist/settings.properties").delete()
+        new.config.write("metrolist/.settings.properties.pending", "savedWidth=1080\n")
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) {
+            reads++
+            1600
+        }
+
+        assertEquals(0, reads, "every later launch starts without touching the screen")
+    }
+
+    @Test
+    fun windowsPixelsBecomeDp() {
+        assertEquals(1280, DesktopDataMigration.pixelsToDp(1920, 144), "1920 pixels at 150%")
+        assertEquals(1097, DesktopDataMigration.pixelsToDp(1920, 168), "1920 pixels at 175%, rounded down")
+        assertEquals(1366, DesktopDataMigration.pixelsToDp(1366, 96))
+        assertNull(DesktopDataMigration.pixelsToDp(1920, 0), "no DPI is unknown, not 1x")
+        assertNull(DesktopDataMigration.pixelsToDp(0, 96))
+    }
+
+    @Test
+    fun theStartupHookNeverStartsAwt() {
+        // It runs before upstream's display, scale, toolkit and app identity setup, which AWT reads once.
+        val source = File("src/desktopMain/kotlin/app/turtleplayer/bridge/DesktopDataMigration.kt").readText()
+        assertFalse(Regex("""\bjava\.awt\b|\bjavax\.swing\b""").containsMatchIn(source), "no AWT or Swing in DesktopDataMigration")
+    }
+
+    @Test
+    fun aMigratedInstallKeepsItsOwnWindowSize() {
+        seedOldInstall()
+
+        val steps = DesktopDataMigration.migrate(old, new)
+        DesktopDataMigration.seedFirstLaunchWindow(new.config) { null }
+
+        val config = steps.single { it.to == File(new.config, "metrolist") }
+        assertEquals(Outcome.COPIED, config.outcome, "the seed runs after the copy and never blocks it")
+        // The copy drops Metrolist's crash consent; the seed leaves a migrated settings file alone.
+        assertEquals("a=1\n", File(new.config, "metrolist/settings.properties").readText())
     }
 }

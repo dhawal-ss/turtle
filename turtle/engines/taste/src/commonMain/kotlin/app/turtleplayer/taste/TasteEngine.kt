@@ -13,6 +13,7 @@ import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.PlayEventStore
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -95,6 +96,8 @@ class TasteEngine(
     private val contextAt: ((Long) -> PlayContext)? = null,
     /** The app's own block list, merged into [controls] live and never saved. */
     private val blocks: ExternalBlocks? = null,
+    /** Receives a play that [observe] could not learn from, for the app's log. */
+    private val onObserveError: (Throwable) -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val policy = ExplorationPolicy(random)
@@ -124,6 +127,13 @@ class TasteEngine(
     private var clusters: List<TasteCluster> = emptyList()
     private var profile: TasteProfile = TasteProfile.empty()
     private var loaded = false
+
+    // The newest stored play the last rebuild read. Store ids only grow, so a stored play at or below
+    // it is already in the profile and must not be added again.
+    private var loadedThroughId = 0L
+
+    // Saved controls imported but not yet checked against the profile ([capArtistMarks]).
+    private var marksUnchecked = false
 
     private val session = SessionModel(representation.dim, config.session)
     private var queue: List<QueueItem> = emptyList()
@@ -203,18 +213,39 @@ class TasteEngine(
         if (loaded) refreshLocked()
     }
 
-    /** Collects new events from the store until [scope] is cancelled. Do not also call [onPlayEvent]. */
-    fun observe(scope: CoroutineScope): Job = scope.launch { events.newEvents.collect { onPlayEvent(it) } }
+    /**
+     * Collects new events from the store until [scope] is cancelled. Do not also call [onPlayEvent].
+     * One failing play never stops the later ones: it goes to [onObserveError], and the profile is
+     * rebuilt from the store on next use, so the failed play is not lost and a half-applied one is
+     * not kept.
+     */
+    fun observe(scope: CoroutineScope): Job = scope.launch {
+        events.newEvents.collect { e ->
+            try {
+                onPlayEvent(e)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Exception) {
+                onObserveError(t)
+                // Thrown out of onPlayEvent's lock already, so taking it again cannot deadlock.
+                mutex.withLock { loaded = false }
+            }
+        }
+    }
 
     /**
      * Feeds one recorded play: updates affinities, the session model and the exploration
      * posterior, then re-ranks Up Next beyond the next two items. Returns the new Up Next.
+     * A stored play the last profile rebuild already read is not counted again.
      */
     suspend fun onPlayEvent(event: PlayEvent): List<QueueItem> = mutex.withLock {
         ensureLoaded()
-        builder.add(event)
+        if (event.id !in 1..loadedThroughId) builder.add(event)
         event.context?.let { context = it }
-        if (event.lessLikeThis) own = own.apply(LessLikeThis.Track(event.trackKey, event.artistKey))
+        // A play that started before the song's last undo is not a new mark: the undo took it back.
+        if (event.lessLikeThis && event.startedAtMs > builder.undoneAt(event.trackKey)) {
+            own = own.apply(LessLikeThis.Track(event.trackKey, event.artistKey))
+        }
         // Only the play's own tag says it was a discovery pick: a song that was once ranked and is
         // played again from elsewhere (a search, a playlist) teaches the exploration policy nothing.
         val slot = SurfaceTag.parse(event.surfaceDetail)?.slot
@@ -257,7 +288,11 @@ class TasteEngine(
                     own = own.apply(LessLikeThis.Track(f.track.key, f.track.artistKey))
                     queue = queue.filterNot { it.key == f.track.key }
                 }
-                TrackFeedbackKind.UNDO_NOT_INTERESTED -> own = own.undo(Hidden.Track(f.track.key, f.track.artistKey))
+                // The cap also lifts a mark left under another artist key than the one undone here.
+                TrackFeedbackKind.UNDO_NOT_INTERESTED -> {
+                    own = own.undo(Hidden.Track(f.track.key, f.track.artistKey))
+                    capArtistMarksLocked()
+                }
                 TrackFeedbackKind.SAVED -> Unit
             }
             updateProfileLocked()
@@ -460,7 +495,16 @@ class TasteEngine(
         }
     }
 
-    suspend fun setDiscoveryDial(dial: DiscoveryDial) = updateControls { it.copy(discoveryDial = dial) }
+    /**
+     * The dial shapes ranking and the exploration share, never the profile, so the profile is not
+     * rebuilt: a rebuild re-scores every track and artist, which made each dial tap slow.
+     */
+    suspend fun setDiscoveryDial(dial: DiscoveryDial) {
+        mutex.withLock {
+            own = own.copy(discoveryDial = dial)
+            if (loaded && autoplayActive) rerankLocked()
+        }
+    }
 
     /** Onboarding: favourite artists that carry recommendations until history exists. */
     suspend fun onboard(artists: List<ArtistKey>) = updateControls { it.copy(onboardingArtists = artists.distinct()) }
@@ -760,7 +804,12 @@ class TasteEngine(
             if (group.shelves.none { it.items.isNotEmpty() } || group.cadence in stable) continue
             stable[group.cadence] = group.period to group.shelves
         }
-        if (loaded) updateProfileLocked()
+        // Checked once the profile knows each marked track's artist: now, or at the first load.
+        marksUnchecked = true
+        if (loaded) {
+            capArtistMarksLocked()
+            updateProfileLocked()
+        }
         true
     }
 
@@ -787,17 +836,57 @@ class TasteEngine(
     private suspend fun refreshLocked() {
         val now = clock.nowMs()
         val history = events.since(now - config.historyDays * DAY_MS)
-        builder = TasteProfileBuilder(config.affinity, songs).also { b ->
+        val through = history.maxOfOrNull { it.id } ?: 0L
+        val fresh = TasteProfileBuilder(config.affinity, songs).also { b ->
             b.addAll(history)
             saved.forEach(b::addSaved)
             events.feedbackSince(now - config.historyDays * DAY_MS).forEach(b::addFeedback)
         }
+        // Only together: a read that fails above keeps the old builder, which must still learn new plays.
+        builder = fresh
+        loadedThroughId = through
         val full = builder.build(now, representation, config.clustering)
         clusters = full.clusters
         profile = withColdStart(full)
         session.longTerm = profile.longTermVector
         loaded = true
+        if (marksUnchecked) capArtistMarksLocked()
     }
+
+    /**
+     * Saved artist mark counts from builds where one "less like this" tap counted twice (the instant
+     * mark plus its marked play) are capped at the artist's marked tracks. A mark saved without its
+     * artist is looked up in the profile, then the catalog, then the track's stored plays.
+     */
+    private suspend fun capArtistMarksLocked() {
+        marksUnchecked = false
+        val c = own
+        if (c.lessLikeThisArtists.isEmpty()) return
+        val found = HashMap<TrackKey, ArtistKey>()
+        val open = ArrayList<TrackKey>()
+        for (t in c.lessLikeThisTracks) {
+            if (t in c.lessLikeThisTrackArtists) continue
+            val a = profile.track(t)?.meta?.artistKey
+            if (a != null) found[t] = a else open += t
+        }
+        if (open.isNotEmpty()) {
+            orNullOnError { catalog.metas(open) }?.forEach { (k, meta) -> found[k] = meta.artistKey }
+            for (t in open) {
+                if (t !in found) orNullOnError { events.forTrack(t, 1) }?.firstOrNull()?.let { found[t] = it.artistKey }
+            }
+        }
+        own = c.capArtistMarks { found[it] }
+    }
+
+    // A lookup that fails leaves the mark unresolved instead of failing the caller.
+    private inline fun <T> orNullOnError(block: () -> T): T? =
+        try {
+            block()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            null
+        }
 
     private fun updateProfileLocked() {
         profile = withColdStart(builder.snapshot(clock.nowMs(), representation, clusters))

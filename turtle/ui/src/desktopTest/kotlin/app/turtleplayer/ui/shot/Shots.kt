@@ -56,10 +56,13 @@ import app.turtleplayer.ui.screens.ShellNavigation
 import app.turtleplayer.ui.screens.ShellSearchLocal
 import app.turtleplayer.ui.theme.ShellColors
 import app.turtleplayer.ui.theme.ShellThemes
+import com.metrolist.shared.turtle.DesktopPlayerBarSlot
 import com.metrolist.shared.turtle.TurtleUiSlots
 import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.Navigator
 import com.metrolist.shared.ui.playback.LocalPlaybackController
+import com.metrolist.shared.youtube.playback.PlaybackNetworkState
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import java.io.File
@@ -231,6 +234,8 @@ class ShellDesktopFixture(
     /** Null drops desktop services: the right panel then shows only Now Playing and Devices. */
     val extras: FakeExtras? = FakeExtras(),
     val playerBar: Boolean = true,
+    /** The player bar's slot: volume and its callbacks. */
+    val playerBarSlot: DesktopPlayerBarSlot = fakePlayerBarSlot(),
 ) {
     /** The frame. Registers the desktop slots, so call it inside [ShotScope.render]. */
     @Composable
@@ -242,7 +247,7 @@ class ShellDesktopFixture(
         CompositionLocalProvider(LocalPlaybackController provides controller, LocalNavigator provides navigator) {
             Column(Modifier.fillMaxSize().background(ShellThemes.active.frame)) {
                 Box(Modifier.weight(1f)) { ShellNavigation(fakeNavigationSlot(navigator)) }
-                if (playerBar) ShellDesktopPlayerBar(fakePlayerBarSlot())
+                if (playerBar) ShellDesktopPlayerBar(playerBarSlot)
             }
         }
     }
@@ -267,6 +272,8 @@ fun resetShellState() {
     ShellMixDetails.close()
     ShellInfinity.sheetOpen = false
     ShellSearchLocal.search = ShellSearchLocal.bridge
+    // Process-wide: a test that went offline must not leave the next one offline.
+    PlaybackNetworkStateStore.publish(PlaybackNetworkState(scope = "", connected = true))
     // Explore's own load never reaches the network in tests: an idle source unless a test sets one.
     ShellExploreSource.source = FakeExploreSource()
     // The same for the Moods & genres page, which Explore asks for every time it is drawn.

@@ -7,7 +7,12 @@ import app.turtleplayer.core.TrackMeta
 import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -40,6 +45,28 @@ class TasteProfileTest {
         val p = TasteProfileBuilder().apply { add(play(video, now - HOUR_MS)) }.snapshot(now, null)
         assertTrue(p.hasHeard(audio))
         assertFalse(p.hasHeard(audio.key))
+    }
+
+    @Test
+    fun hasHeardUsesTheSongIdentityWithoutASharedCache() = runTest {
+        val video = TrackMeta(TrackKey.youtube("vid"), "Song Name (Official Music Video)", listOf("Some Artist"))
+        fun audioTwin() = TrackMeta(TrackKey.youtube("aud"), "Song Name", listOf("Some Artist"))
+        val builder = TasteProfileBuilder(songs = SongKeys()).apply { add(play(video, now - HOUR_MS)) }
+        val p = builder.snapshot(now, null)
+        assertTrue(p.hasHeard(audioTwin()))
+        assertEquals(SongKeys().of(audioTwin()), audioTwin().songIdentity)
+
+        // The profile used to look twins up in the builder's own cache, which the engine fills under its
+        // lock while Infinity and Home read the profile on other threads: entries were lost, and a full
+        // cache's eviction could throw into the play being learned. Past the 20,000-entry cap here.
+        val results = withContext(Dispatchers.Default) {
+            val readers = List(8) { async { List(5_000) { p.hasHeard(audioTwin()) } } }
+            launch {
+                repeat(25_000) { i -> builder.add(play(TrackMeta(TrackKey.youtube("t$i"), "Track $i", listOf("Artist ${i % 500}")), now - HOUR_MS)) }
+            }
+            readers.awaitAll().flatten()
+        }
+        assertTrue(results.all { it })
     }
 
     @Test

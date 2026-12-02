@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shell's Now Playing while the player reconnects (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_reconnecting">Reconnecting…</string>
+</resources>

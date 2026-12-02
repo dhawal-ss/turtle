@@ -7,6 +7,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ExplorationTest {
@@ -99,5 +100,15 @@ class ExplorationTest {
         assertEquals(DiscoveryDial.FAMILIAR, DiscoveryDial.fromPosition(0.0))
         assertEquals(DiscoveryDial.BALANCED, DiscoveryDial.fromPosition(0.5))
         assertEquals(DiscoveryDial.ADVENTUROUS, DiscoveryDial.fromPosition(1.0))
+    }
+
+    @Test
+    fun sampleShareFallsBackToThePriorForAnUnusableState() {
+        // The Gamma sampler's require used to throw here, failing autoplay, radio and every re-rank.
+        val share = ExplorationPolicy(Random(1)).sampleShare(ExplorationState(Double.NaN, -1.0), DiscoveryDial.BALANCED)
+        assertTrue(share in 0.0..1.0, "share $share")
+        assertTrue(ExplorationState(2.0, 6.0).isUsable)
+        assertFalse(ExplorationState(0.0, 6.0).isUsable)
+        assertFalse(ExplorationState(2.0, Double.POSITIVE_INFINITY).isUsable)
     }
 }

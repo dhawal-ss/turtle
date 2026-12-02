@@ -24,6 +24,9 @@ import com.metrolist.shared.model.isLive
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongLikeState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +34,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
+
+/** Songs in a new mix's first batch: its opening songs and the rest Shell asks for once they play. */
+internal const val INFINITY_FIRST_BATCH = 12
 
 /** The Infinity Mix's state, readable before our runtime is up (empty until restored). */
 internal val infinityStateFlow = MutableStateFlow(InfinityState())
@@ -128,8 +134,11 @@ sealed interface InfinityWhy {
     /** New to you, from a genre or mood you picked. */
     data class Genre(val id: String) : InfinityWhy
 
-    /** New to you, because you liked [title] while the mix played. */
-    data class MoreLike(val title: String) : InfinityWhy
+    /**
+     * New to you, because you liked [title] ([liked]) or kept it playing for a minute without a
+     * like, while the mix played.
+     */
+    data class MoreLike(val title: String, val liked: Boolean = true) : InfinityWhy
 
     /** New to you, from your listening taste (no genre picked). */
     data object ForYou : InfinityWhy
@@ -183,9 +192,12 @@ class InfinityMix internal constructor(
 
     /** New candidates per genre id, best first. */
     private val pools = HashMap<String, ArrayDeque<SongItem>>()
-    /** Songs liked while the mix played: each seeds a radio of songs like it. */
-    private val likedSeeds = ArrayDeque<SongItem>()
-    private val moreLike = ArrayDeque<Pair<SongItem, String>>()
+    /** Songs liked, or new picks kept on for a minute, while the mix played: each seeds a radio of songs like it. */
+    private val likedSeeds = ArrayDeque<LikeSeed>()
+    private val moreLike = ArrayDeque<Pair<SongItem, InfinityWhy.MoreLike>>()
+
+    /** A seed remembers whether it was liked or only kept on, so its picks never claim a like. */
+    private class LikeSeed(val song: SongItem, val liked: Boolean)
 
     /** "For you" picks from the taste engine, each with the queue item that says which generator proposed it. */
     private var forYou = ArrayDeque<Pair<SongItem, QueueItem>>()
@@ -201,7 +213,30 @@ class InfinityMix internal constructor(
 
     /** Everything served this session, so nothing repeats, an upload twin included. */
     private val served = Taken()
-    private val passedArtists = HashSet<ArtistKey>()
+
+    /** Artists passed in this session, each with the passes that hold it out. */
+    private val passedArtists = HashMap<ArtistKey, ArtistHold>()
+
+    /** An artist's passes: it comes back, with the candidates they took out, when the last one is undone. */
+    private class ArtistHold {
+        var passes = 0
+        // The candidates taken out of each genre pool and the "more like" queue, and how each was ordered (by [servedKey]).
+        val purged = HashMap<String, MutableList<SongItem>>()
+        val purgedMoreLike = ArrayList<Pair<SongItem, InfinityWhy.MoreLike>>()
+        val served = HashMap<String, Served>()
+    }
+
+    /** What a pass changed, so its Undo can take it back; [artist] is the artist it holds out. */
+    private class PassRecord(
+        val genreId: String?,
+        val weightBefore: Double,
+        val weightAfter: Double,
+        val artist: ArtistKey?,
+        val seed: LikeSeed?,
+    )
+
+    // This session's passes, by song id.
+    private val passUndo = HashMap<String, PassRecord>()
 
     // One song per recording across uploads ("X - Topic" twins); version variants (live, remix) stay apart.
     private val songKeys = SongKeys()
@@ -212,19 +247,34 @@ class InfinityMix internal constructor(
     // Genre stock-ups allowed in the current batch, so the first songs are not held up by every genre at once.
     private var fillBudget = 0
 
+    // The reasons saved with the last run's mix; they reach the state only when [resume] picks that mix up.
+    private var savedWhy: Map<String, InfinityWhy> = emptyMap()
+
+    // The opening songs' blend, held until the batch after them reports the blend over both.
+    private var openingBlend: InfinityBlend? = null
+
     suspend fun restore() = mutex.withLock { restoreLocked() }
 
     private suspend fun restoreLocked() {
         if (restored) return
+        // Restored only once every read succeeds: until then the tuning is not saved over what is stored.
+        val (savedGenres, savedWeights, savedLikes, savedPasses) = try {
+            listOf(PREF_GENRES, PREF_WEIGHTS, PREF_LIKES, PREF_PASSES).map { store.pref(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("infinity: could not read saved tuning; will retry", e)
+            return
+        }
         restored = true
-        val savedGenres = runCatching { store.pref(PREF_GENRES) }.getOrNull()
         val genres = savedGenres
             ?.split(',')?.map { it.trim() }?.filter { InfinityGenres[it] != null }.orEmpty()
-        val weights = runCatching { store.pref(PREF_WEIGHTS) }.getOrNull()
+        val weights = savedWeights
             ?.split(';')?.mapNotNull { e -> e.split('=').takeIf { it.size == 2 }?.let { (k, v) -> v.toDoubleOrNull()?.let { k to it } } }
             ?.toMap().orEmpty()
-        val likes = runCatching { store.pref(PREF_LIKES)?.toIntOrNull() }.getOrNull() ?: 0
-        val passes = runCatching { store.pref(PREF_PASSES)?.toIntOrNull() }.getOrNull() ?: 0
+        val likes = savedLikes?.toIntOrNull() ?: 0
+        val passes = savedPasses?.toIntOrNull() ?: 0
+        savedWhy = decodeWhy(runCatching { store.pref(PREF_WHY) }.getOrNull())
         _state.value = _state.value.copy(genres = genres, weights = weights, likes = likes, passes = passes, configured = savedGenres != null && savedGenres != UNSET)
     }
 
@@ -239,15 +289,67 @@ class InfinityMix internal constructor(
 
     /**
      * Opens a fresh mix: forgets what this session served, begins a new queue occurrence (the last
-     * queue's tags and the engine's short-term session end here), then builds the first songs.
+     * queue's tags and the engine's short-term session end here), then picks up to [OPENING] songs to
+     * play at once. They are local favourites when there are any, so no network call holds up the
+     * first sound; without any, a networked pick. The caller then asks [next] for the rest of the
+     * first [INFINITY_FIRST_BATCH], and that batch reports the blend over both.
      */
     suspend fun start(): List<SongItem> = mutex.withLock {
         restoreLocked()
         served.clear()
         passedArtists.clear()
+        passUndo.clear()
         forYou.clear()
+        openingBlend = null
+        // The last mix's blend is not this one's: no blend line until this mix's rest reports one.
+        _state.value = _state.value.copy(blend = null)
         mixGen = observer.beginOccurrence()
-        batchLocked(FIRST_BATCH, emptySet())
+        batchLocked(OPENING, emptySet(), local = true, opening = true)
+            .ifEmpty { batchLocked(OPENING, emptySet(), opening = true) }
+    }
+
+    /**
+     * Picks up a mix the player restored after a relaunch: [queueIds] is the restored queue and
+     * [currentIndex] the song it is on. The queue's mix songs count as served and the upcoming ones are
+     * tagged with their saved reasons, so likes, passes, refills and re-steers work on it again. False
+     * when a mix already started in this run, or when too little of the queue is the saved mix (a
+     * playlist that merely holds one of its songs).
+     */
+    suspend fun resume(
+        queueIds: List<String>,
+        currentIndex: Int,
+    ): Boolean = mutex.withLock {
+        restoreLocked()
+        if (mixGen >= 0) return@withLock false
+        val why = savedWhy.filterKeys { it in queueIds }
+        val distinct = queueIds.toSet().size
+        if (why.isEmpty() || why.size * 2 < distinct) return@withLock false
+        served.clear()
+        passedArtists.clear()
+        passUndo.clear()
+        forYou.clear()
+        for (id in queueIds) if (id in why) served.add(id, cache.get(id))
+        // Mid-song: a queue the listener then starts outside Turtle still begins another occurrence.
+        mixGen = observer.beginOccurrenceMidSong()
+        // The playing song started before this, so it stays untagged; its thumbs go through served and live().
+        val upcoming = queueIds.drop((currentIndex + 1).coerceAtLeast(0)).distinct().filter { it in why }.takeLast(MAX_WHY)
+        observer.tagAll(upcoming.map { id -> id to SurfaceTag.format(originOf(why.getValue(id), null, null)) }, mixGen)
+        val merged = LinkedHashMap(_state.value.why).apply { putAll(why) }
+        while (merged.size > MAX_WHY) merged.remove(merged.keys.first())
+        _state.value = _state.value.copy(why = merged)
+        TurtleLog.info("infinity: resumed after relaunch (${why.size} mix songs queued)")
+        true
+    }
+
+    /**
+     * Undoes a [resume] whose queue the listener replaced while it ran (Shell could not take the queue
+     * back): the queue playing now begins its own occurrence, unless something already began one.
+     */
+    suspend fun abandonResume() = mutex.withLock {
+        if (!live()) return@withLock
+        observer.beginOccurrenceMidSong()
+        mixGen = -1
+        TurtleLog.info("infinity: resume abandoned, the queue was replaced")
     }
 
     /** True while the mix's own queue occurrence is the listener's current one. */
@@ -276,26 +378,91 @@ class InfinityMix internal constructor(
                 origin != null && origin.place == PlayPlace.INFINITY -> whyOf(origin.row)
                 origin == null && song.id in served.ids && live() -> _state.value.why[song.id]
                 else -> null
-            } ?: return@withLock
+            } ?: run {
+                // This tap tuned nothing: its Undo must not take back an earlier pass on the song.
+                if (!liked) passUndo.remove(song.id)
+                return@withLock
+            }
         val s = _state.value
         val weights = s.weights.toMutableMap()
+        val before = (why as? InfinityWhy.Genre)?.let { weights[it.id] ?: 1.0 }
         if (why is InfinityWhy.Genre) {
             val w = weights[why.id] ?: 1.0
             weights[why.id] = if (liked) (w + LIKE_STEP).coerceAtMost(MAX_WEIGHT) else (w * PASS_FACTOR).coerceAtLeast(MIN_WEIGHT)
         }
         if (liked) {
-            likedSeeds.addLast(song)
+            // A like upgrades a song that was only kept on.
+            likedSeeds.removeAll { it.song.id == song.id }
+            likedSeeds.addLast(LikeSeed(song, liked = true))
             while (likedSeeds.size > 6) likedSeeds.removeFirst()
         } else {
             // A passed song builds nothing more, and that artist's other queued candidates go for this session.
-            likedSeeds.removeAll { it.id == song.id }
-            artistOf(song)?.let { artist ->
-                passedArtists += artist
-                pools.values.forEach { pool -> pool.removeAll { artistOf(it) == artist } }
+            val seed = likedSeeds.firstOrNull { it.song.id == song.id }
+            likedSeeds.removeAll { it.song.id == song.id }
+            val artist = artistOf(song)
+            if (artist != null) {
+                val hold = passedArtists.getOrPut(artist) { ArtistHold() }
+                hold.passes++
+                pools.forEach { (id, pool) ->
+                    val out = pool.filter { artistOf(it) == artist }
+                    if (out.isNotEmpty()) {
+                        hold.purged.getOrPut(id) { ArrayList() } += out
+                        out.forEach { keepServed(hold, servedKey(id, it.id)) }
+                        pool.removeAll { artistOf(it) == artist }
+                    }
+                }
+                val out = moreLike.filter { artistOf(it.first) == artist }
+                hold.purgedMoreLike += out
+                out.forEach { keepServed(hold, servedKey(MORE_LIKE_POOL, it.first.id)) }
                 moreLike.removeAll { artistOf(it.first) == artist }
             }
+            val genreId = (why as? InfinityWhy.Genre)?.id
+            val record = PassRecord(genreId, before ?: 1.0, genreId?.let { weights[it] } ?: 1.0, artist, seed)
+            // A repeat pass on the song replaces its record, and that record's hold on the artist.
+            passUndo.put(song.id, record)?.artist?.let { a -> passedArtists[a]?.let { it.passes -= 1 } }
         }
         _state.value = s.copy(weights = weights, likes = s.likes + if (liked) 1 else 0, passes = s.passes + if (liked) 0 else 1)
+        saveTuningLocked()
+    }
+
+    /**
+     * Takes back this session's last pass on [song] (its Undo): the genre's cut (scaled back, so plays
+     * tuned since still count), the seed it dropped and the count. Its artist comes back only when no
+     * other pass still holds it out, and then with every candidate those passes purged (at the back of
+     * their pools, skipping any served since). A no-op when the pass tuned nothing.
+     */
+    suspend fun undoPass(song: SongItem) = mutex.withLock {
+        val record = passUndo.remove(song.id) ?: return@withLock
+        record.artist?.let { artist ->
+            val hold = passedArtists[artist] ?: return@let
+            hold.passes -= 1
+            if (hold.passes > 0) return@let
+            passedArtists -= artist
+            hold.purged.forEach { (id, songs) ->
+                val pool = pools.getOrPut(id) { ArrayDeque() }
+                songs.filter { it.id !in served.ids && pool.none { p -> p.id == it.id } }.forEach {
+                    pool.addLast(it)
+                    putServedBack(hold, servedKey(id, it.id))
+                }
+            }
+            hold.purgedMoreLike
+                .filter { (s, _) -> s.id !in served.ids && moreLike.none { it.first.id == s.id } }
+                .forEach {
+                    moreLike.addLast(it)
+                    putServedBack(hold, servedKey(MORE_LIKE_POOL, it.first.id))
+                }
+        }
+        record.seed?.let { seed ->
+            if (likedSeeds.none { it.song.id == seed.song.id }) likedSeeds.addLast(seed)
+            while (likedSeeds.size > 6) likedSeeds.removeFirst()
+        }
+        val s = _state.value
+        val weights = s.weights.toMutableMap()
+        record.genreId?.let { id ->
+            val w = weights[id] ?: record.weightAfter
+            weights[id] = (w * record.weightBefore / record.weightAfter).coerceIn(MIN_WEIGHT, MAX_WEIGHT)
+        }
+        _state.value = s.copy(weights = weights, passes = (s.passes - 1).coerceAtLeast(0))
         saveTuningLocked()
     }
 
@@ -314,7 +481,7 @@ class InfinityMix internal constructor(
             // A new song kept for a minute is a find: songs like it come next, without a tap.
             val kept = why != InfinityWhy.Familiar && !event.isQuickSkip && event.msPlayed >= KEEP_MS
             if (kept) cache.get(id)?.let { song ->
-                if (likedSeeds.none { it.id == id }) likedSeeds.addLast(song)
+                if (likedSeeds.none { it.song.id == id }) likedSeeds.addLast(LikeSeed(song, liked = false))
                 while (likedSeeds.size > 6) likedSeeds.removeFirst()
             }
             if (why !is InfinityWhy.Genre) return
@@ -342,16 +509,20 @@ class InfinityMix internal constructor(
         servedBy.clear()
         served.clear()
         passedArtists.clear()
+        passUndo.clear()
         _state.value = InfinityState()
         runCatching {
             store.setPref(PREF_GENRES, UNSET)
-            for (k in listOf(PREF_WEIGHTS, PREF_LIKES, PREF_PASSES)) store.setPref(k, "")
+            for (k in listOf(PREF_WEIGHTS, PREF_LIKES, PREF_PASSES, PREF_WHY)) store.setPref(k, "")
         }.onFailure { TurtleLog.error("infinity: could not reset", it) }
+        savedWhy = emptyMap()
         restored = true
         TurtleLog.info("infinity: started fresh")
     }
 
     private suspend fun saveTuningLocked() {
+        // Saved tuning not read yet: saving now would replace it with what this run learned alone.
+        if (!restored) return
         val s = _state.value
         runCatching {
             store.setPref(PREF_WEIGHTS, s.weights.entries.joinToString(";") { "${it.key}=${(it.value * 1000).toLong() / 1000.0}" })
@@ -362,7 +533,16 @@ class InfinityMix internal constructor(
 
     // ---- Building batches ----------------------------------------------------------------------
 
-    private suspend fun batchLocked(count: Int, queued: Set<String>): List<SongItem> {
+    /**
+     * [local]: no network call (no genre stock-up, radio or "for you"), only favourites and genre pools
+     * already stocked. [opening]: the mix's opening songs, whose blend waits for the batch after them.
+     */
+    private suspend fun batchLocked(
+        count: Int,
+        queued: Set<String>,
+        local: Boolean = false,
+        opening: Boolean = false,
+    ): List<SongItem> {
         val picks = ArrayList<SongItem>(count)
         val why = LinkedHashMap<String, InfinityWhy>()
         val taken =
@@ -379,7 +559,7 @@ class InfinityMix internal constructor(
         val batch = Batch(taken, Exclusions(ruled, ruledSongs(ruled, profile)), profile)
         val familiar = familiarCandidates(batch).toCollection(ArrayDeque())
         val favouritesAvailable = familiar.size
-        fillBudget = FILLS_PER_BATCH
+        fillBudget = if (local) 0 else FILLS_PER_BATCH
         forYouPicked.clear()
         discoveryPicked.clear()
         var acc = if (familiarShare >= 0.5) 0.5 else 0.0
@@ -392,7 +572,7 @@ class InfinityMix internal constructor(
                 val pick = if (wantFamiliar && familiar.isNotEmpty()) {
                     takeSpaced(familiar, batch)?.let { it to InfinityWhy.Familiar }
                 } else {
-                    discoveryPick(batch)
+                    discoveryPick(batch, local)
                         ?: takeSpaced(familiar, batch)?.let { it to InfinityWhy.Familiar }
                 } ?: continue
                 val (song, reason) = pick
@@ -411,10 +591,27 @@ class InfinityMix internal constructor(
         val merged = LinkedHashMap(_state.value.why).apply { putAll(why) }
         while (merged.size > MAX_WHY) merged.remove(merged.keys.first())
         val familiarPicked = why.values.count { it == InfinityWhy.Familiar }
+        val held = openingBlend
         // An empty batch (offline, nothing usable) keeps the last blend rather than report 0 of 0.
-        val blend = if (picks.isEmpty()) _state.value.blend else InfinityBlend(familiarShare, familiarPicked, picks.size, favouritesAvailable)
+        // The opening songs are too few to show the dial's aim, so the batch after them reports both.
+        val blend =
+            when {
+                picks.isEmpty() -> _state.value.blend
+                opening -> {
+                    openingBlend = InfinityBlend(familiarShare, familiarPicked, picks.size, favouritesAvailable)
+                    _state.value.blend
+                }
+                held != null -> {
+                    openingBlend = null
+                    InfinityBlend(familiarShare, familiarPicked + held.familiar, picks.size + held.total, held.favouritesAvailable)
+                }
+                else -> InfinityBlend(familiarShare, familiarPicked, picks.size, favouritesAvailable)
+            }
         _state.value = _state.value.copy(why = merged, blend = blend)
-        TurtleLog.info("infinity: ${picks.size} songs (${why.values.count { it == InfinityWhy.Familiar }} familiar, dial ${(dial * 100).toInt()}%)")
+        // Saved so a mix the player restores after a relaunch keeps its reasons ([resume]).
+        if (picks.isNotEmpty()) runCatching { store.setPref(PREF_WHY, encodeWhy(merged)) }.onFailure { TurtleLog.error("infinity: could not save reasons", it) }
+        val marker = if (opening) " opening" else ""
+        TurtleLog.info("infinity: ${picks.size} songs (${why.values.count { it == InfinityWhy.Familiar }} familiar, dial ${(dial * 100).toInt()}%)$marker")
         return picks
     }
 
@@ -467,6 +664,44 @@ class InfinityMix internal constructor(
         }
     }
 
+    /** [PREF_WHY]'s format: one `id<TAB>reason` line per song, the reason as [decodeWhy] reads it. */
+    private fun encodeWhy(why: Map<String, InfinityWhy>): String =
+        why.entries.joinToString("\n") { (id, reason) ->
+            val r =
+                when (reason) {
+                    InfinityWhy.Familiar -> "familiar"
+                    InfinityWhy.ForYou -> "foryou"
+                    is InfinityWhy.Genre -> "genre:${reason.id}"
+                    // Liked and kept-on seeds apart, so a resumed mix never claims a like.
+                    is InfinityWhy.MoreLike -> (if (reason.liked) "moreliked:" else "morekept:") + reason.title.replace('\t', ' ').replace('\n', ' ')
+                }
+            "$id\t$r"
+        }
+
+    /** Reads [encodeWhy]'s lines back in order; a malformed line or a genre we no longer offer is skipped. */
+    private fun decodeWhy(saved: String?): LinkedHashMap<String, InfinityWhy> {
+        val out = LinkedHashMap<String, InfinityWhy>()
+        if (saved.isNullOrEmpty()) return out
+        for (line in saved.split('\n')) {
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val r = line.substring(tab + 1)
+            out[line.substring(0, tab)] =
+                when {
+                    r == "familiar" -> InfinityWhy.Familiar
+                    r == "foryou" -> InfinityWhy.ForYou
+                    r.startsWith("genre:") -> r.removePrefix("genre:").takeIf { InfinityGenres[it] != null }?.let { InfinityWhy.Genre(it) } ?: continue
+                    r.startsWith("moreliked:") -> InfinityWhy.MoreLike(r.removePrefix("moreliked:"), liked = true)
+                    r.startsWith("morekept:") -> InfinityWhy.MoreLike(r.removePrefix("morekept:"), liked = false)
+                    // Saved before the flag: liked or only kept on, so no like is claimed.
+                    r.startsWith("morelike:") -> InfinityWhy.MoreLike(r.removePrefix("morelike:"), liked = false)
+                    else -> continue
+                }
+        }
+        while (out.size > MAX_WHY) out.remove(out.keys.first())
+        return out
+    }
+
     /** [servedBy]'s key: a song can sit in two pools (two genres, or a genre and "more like") ordered differently. */
     private fun servedKey(
         pool: String,
@@ -485,6 +720,22 @@ class InfinityMix internal constructor(
     ) {
         val key = servedKey(pool, song.id)
         if (earlier) servedBy.getOrPut(key) { how } else servedBy[key] = how
+    }
+
+    /** Keeps how a candidate a pass purges was ordered, so its Undo restores the play attribution too. */
+    private fun keepServed(
+        hold: ArtistHold,
+        key: String,
+    ) {
+        servedBy[key]?.let { hold.served[key] = it }
+    }
+
+    /** Puts a restored candidate's entry back in [servedBy], unless the pool holds another copy's. */
+    private fun putServedBack(
+        hold: ArtistHold,
+        key: String,
+    ) {
+        hold.served[key]?.let { servedBy.getOrPut(key) { it } }
     }
 
     /** Moves a picked song's entry from [servedBy] to [discoveryPicked]. */
@@ -546,7 +797,7 @@ class InfinityMix internal constructor(
         // The mix's own recording keys under its lock; a private set for a read outside it ([favouriteCount]).
         private val keys: SongKeys = songKeys,
         // Artists passed in this session; none for a read outside the lock, where that set may be changing.
-        private val passed: Set<ArtistKey> = passedArtists,
+        private val passed: Set<ArtistKey> = passedArtists.keys,
     ) {
         operator fun contains(song: SongItem): Boolean {
             val meta = song.toTrackMeta()
@@ -673,19 +924,25 @@ class InfinityMix internal constructor(
             .coerceAtMost(FAMILIAR_POOL)
     }
 
-    /** One new song: from a liked song's radio, a picked genre (by tuned weight), or your taste. */
-    private suspend fun discoveryPick(batch: Batch): Pair<SongItem, InfinityWhy>? {
+    /**
+     * One new song: from a liked song's radio, a picked genre (by tuned weight), or your taste.
+     * [local]: only from genre pools already stocked, since a radio or "for you" can reach the network.
+     */
+    private suspend fun discoveryPick(
+        batch: Batch,
+        local: Boolean = false,
+    ): Pair<SongItem, InfinityWhy>? {
         val genres = _state.value.genres
-        val useMoreLike = likedSeeds.isNotEmpty() && random.nextDouble() < MORE_LIKE_CHANCE
+        val useMoreLike = !local && likedSeeds.isNotEmpty() && random.nextDouble() < MORE_LIKE_CHANCE
         if (useMoreLike) {
             moreLike.removeAll { !batch.usable(it.first) }
             fillMoreLike(batch)
             moreLike.removeAll { !batch.usable(it.first) }
             val i = moreLike.indexOfFirst { batch.spaced(it.first) }
             if (i >= 0) {
-                moreLike.removeAt(i).let { (song, seed) ->
+                moreLike.removeAt(i).let { (song, why) ->
                     pickedFrom(MORE_LIKE_POOL, song)
-                    return song to InfinityWhy.MoreLike(seed)
+                    return song to why
                 }
             }
         }
@@ -695,6 +952,7 @@ class InfinityMix internal constructor(
                 // Count only usable songs: a pool of ruled-out ones must not stop a refill.
                 pools[g]?.removeAll { !batch.usable(it) }
                 val stocked = pools[g]?.size ?: 0
+                // A stocked pool comes back from fillGenre without a network call; a local batch has no fill budget.
                 val pool = if (stocked >= POOL_LOW || fillBudget-- > 0) fillGenre(g, batch) else pools[g] ?: continue
                 takeSpaced(pool, batch)?.let {
                     pickedFrom(g, it)
@@ -702,6 +960,8 @@ class InfinityMix internal constructor(
                 }
             }
         }
+        // The engine's "for you" generators can reach the network: a local batch falls back to favourites.
+        if (local) return null
         forYou.removeAll { !batch.usable(it.first) }
         if (forYou.isEmpty()) {
             // Read-only picks: refilling never resets the session or Up Next of the queue that is playing.
@@ -738,7 +998,7 @@ class InfinityMix internal constructor(
         if (pool.size >= POOL_LOW) return pool
         val genre = InfinityGenres[id] ?: return pool
         try {
-            val likedHere = likedSeeds.lastOrNull { (_state.value.why[it.id] as? InfinityWhy.Genre)?.id == id && it !in batch.excluded }
+            val likedHere = likedSeeds.lastOrNull { (_state.value.why[it.song.id] as? InfinityWhy.Genre)?.id == id && it.song !in batch.excluded }?.song
             val seeds = buildList {
                 if (likedHere != null) add(likedHere)
                 val hits = source.search(genre.query)
@@ -760,9 +1020,22 @@ class InfinityMix internal constructor(
                         noteServed(id, song, Served.DIRECT, earlier)
                     }
             }
+            // The seeds' radios load together; awaitAll keeps seed order, so a Random seed still gives one batch.
             val radios =
-                seeds
-                    .flatMap { seed -> runCatching { source.radio(seed.id) }.getOrDefault(emptyList()) }
+                coroutineScope {
+                    seeds
+                        .map { seed ->
+                            async {
+                                try {
+                                    source.radio(seed.id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    emptyList()
+                                }
+                            }
+                        }.awaitAll()
+                }.flatten()
                     .filter { !it.isLive }
             cache.putAll(radios)
             batch.excluded.learn(radios)
@@ -790,17 +1063,17 @@ class InfinityMix internal constructor(
     private suspend fun fillMoreLike(batch: Batch) {
         if (moreLike.size >= POOL_LOW) return
         // A liked song the listener has since ruled out seeds nothing.
-        likedSeeds.removeAll { it in batch.excluded }
+        likedSeeds.removeAll { it.song in batch.excluded }
         val seed = likedSeeds.removeLastOrNull() ?: return
-        val radio = runCatching { source.radio(seed.id) }.getOrDefault(emptyList())
+        val radio = runCatching { source.radio(seed.song.id) }.getOrDefault(emptyList())
         cache.putAll(radio)
         batch.excluded.learn(radio)
-        val skip = moreLike.mapTo(hashSetOf(songOf(seed))) { songOf(it.first) }
+        val skip = moreLike.mapTo(hashSetOf(songOf(seed.song))) { songOf(it.first) }
         val songs = radio.distinctBy(::songOf).filter { songOf(it) !in skip && batch.usable(it) }
-        val (ranked, how) = rankByTaste(seed, songs)
+        val (ranked, how) = rankByTaste(seed.song, songs)
         ranked.take(MORE_LIKE_TAKE).forEach { song ->
             val earlier = moreLike.any { it.first.id == song.id }
-            moreLike.addLast(song to seed.title)
+            moreLike.addLast(song to InfinityWhy.MoreLike(seed.song.title, seed.liked))
             noteServed(MORE_LIKE_POOL, song, how, earlier)
         }
         likedSeeds.addFirst(seed)
@@ -833,7 +1106,9 @@ class InfinityMix internal constructor(
         const val PREF_WEIGHTS = "infinity_weights"
         const val PREF_LIKES = "infinity_likes"
         const val PREF_PASSES = "infinity_passes"
-        const val FIRST_BATCH = 12
+        const val PREF_WHY = "infinity_why"
+        // Songs a mix opens with, played at once while the rest of its first batch is built.
+        const val OPENING = 2
         const val FAMILIAR_POOL = 80
         const val LIKED_BONUS = 1.0
         const val RECENT_GAP_MS = 3 * 60 * 60 * 1000L

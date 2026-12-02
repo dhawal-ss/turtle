@@ -37,7 +37,8 @@ object TurtleUiSlots {
 
     /**
      * Replaces upstream's generated Material color scheme everywhere (Shell's palette). Called with
-     * `darkTheme`; returning null keeps upstream's scheme (Shell is dark only, so light theme stays upstream's).
+     * `darkTheme`; Shell returns its dark palette whatever the flag (Shell is dark only, so upstream's chrome
+     * never shows a light frame around Shell). Returning null keeps upstream's scheme.
      */
     var colorScheme: ((Boolean) -> ColorScheme?)? = null
 

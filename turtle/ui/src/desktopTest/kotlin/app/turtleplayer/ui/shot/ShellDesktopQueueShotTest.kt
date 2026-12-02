@@ -14,6 +14,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
@@ -23,9 +24,14 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.screens.DesktopPanel
 import app.turtleplayer.ui.screens.LibraryFilter
 import app.turtleplayer.ui.screens.ShellDesktop
+import com.metrolist.shared.settings.BlockedContent
+import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.state.SongLikeState
+import com.russhwolf.settings.PropertiesSettings
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -43,7 +49,10 @@ class ShellDesktopQueueShotTest {
     fun reset() = resetShellState()
 
     @AfterTest
-    fun cleanUp() = resetShellState()
+    fun cleanUp() {
+        ShellSnackbar.dismiss()
+        resetShellState()
+    }
 
     /** 1 and 2: the narrow overlay opens from the right over a dimmed page, and the scrim and Escape close it. */
     @Test
@@ -210,7 +219,156 @@ class ShellDesktopQueueShotTest {
         clickLabel("Queue")
         assertTrue(queueButtonLit(), "Queue did not open once a song was playing")
     }
+
+    /** "Play next" on a queue row (its screen-reader action) moves it up and says so. */
+    @Test
+    fun queueRowPlayNextMovesItUpAndConfirms() = shellShots(1080.dp, 720.dp) {
+        val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true))
+        render { shell.Content() }
+        clickLabel("Queue")
+        text("Song 5").assertIsDisplayed()
+        assertFalse("Play next" in customActions(label("Song 1")), "the first upcoming row offers Play next")
+
+        val row = label("Song 5").fetchSemanticsNode()
+        val playNext = row.config[SemanticsActions.CustomActions].first { it.label == "Play next" }
+        // The clock held, so the snackbar's own timeout can't end it before it is checked.
+        ui.mainClock.autoAdvance = false
+        onUi { playNext.action() }
+        advance(1_000)
+        idle()
+        assertTrue("reorderQueue" in shell.controller.calls, "Play next did not reorder the queue")
+        assertEquals("song-5", shell.controller.state.value.queue[1].id, "Song 5 is not next")
+        assertEquals("Plays next", ShellSnackbar.current?.message)
+        text("Plays next").assertIsDisplayed()
+        ui.mainClock.autoAdvance = true
+    }
+
+    /** "Play next" the player refuses moves nothing, and says so instead of "Plays next". */
+    @Test
+    fun queueRowPlayNextSaysSoWhenRefused() = shellShots(1080.dp, 720.dp) {
+        val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true).apply { refuseReorder = true })
+        render { shell.Content() }
+        clickLabel("Queue")
+        text("Song 5").assertIsDisplayed()
+        val before = shell.controller.state.value.queue
+
+        val row = label("Song 5").fetchSemanticsNode()
+        val playNext = row.config[SemanticsActions.CustomActions].first { it.label == "Play next" }
+        ui.mainClock.autoAdvance = false
+        onUi { playNext.action() }
+        advance(1_000)
+        idle()
+        assertTrue("reorderQueue" in shell.controller.calls, "Play next did not ask the player")
+        assertEquals(before, shell.controller.state.value.queue, "the queue changed")
+        assertEquals("Couldn't move this song", ShellSnackbar.current?.message)
+        ui.mainClock.autoAdvance = true
+    }
+
+    /**
+     * More > Never play this song, then Undo: the dislike goes, the like it removed comes back, and the
+     * song the skip moved past plays again.
+     */
+    @Test
+    fun neverPlaySongUndoPutsBackTheLikeAndTheSong() = withLikesIsolated {
+        shellShots(1400.dp, 900.dp) {
+            val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true))
+            render { shell.Content() }
+            val song = shell.controller.state.value.currentSong!!
+            onUi { SongLikeState.addLike(song) }
+            onUi { ShellDesktop.panel = DesktopPanel.MORE }
+
+            ui.mainClock.autoAdvance = false
+            clickLabel("Never play this song")
+            // The skip runs on ShellActions' own scope, in real time.
+            ui.waitUntil(timeoutMillis = 5_000) { "skipToNext" in shell.controller.calls }
+            advance(1_000)
+            idle()
+            assertTrue(SongLikeState.isDisliked(song.id), "the song was not disliked")
+            clickText("Undo")
+            ui.mainClock.autoAdvance = true
+            ui.waitUntil(timeoutMillis = 5_000) { "play:${song.id}" in shell.controller.calls }
+            assertFalse(SongLikeState.isDisliked(song.id), "Undo left the dislike")
+            assertTrue(SongLikeState.isLiked(song.id), "Undo did not put back the like")
+        }
+    }
+
+    /** More > Never play <artist>, then Undo, leaves an artist the listener had blocked before still blocked. */
+    @Test
+    fun neverPlayArtistUndoKeepsAnEarlierBlock() = withLikesIsolated {
+        shellShots(1400.dp, 900.dp) {
+            val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true))
+            render { shell.Content() }
+            val song = shell.controller.state.value.currentSong!!
+            val artist = song.artists.first()
+            onUi { BlockedContent.blockArtist(artist) }
+            onUi { ShellDesktop.panel = DesktopPanel.MORE }
+
+            ui.mainClock.autoAdvance = false
+            clickLabel("Never play ${artist.name}")
+            ui.waitUntil(timeoutMillis = 5_000) { "skipToNext" in shell.controller.calls }
+            advance(1_000)
+            idle()
+            clickText("Undo")
+            ui.mainClock.autoAdvance = true
+            ui.waitUntil(timeoutMillis = 5_000) { "play:${song.id}" in shell.controller.calls }
+            assertTrue(BlockedContent.isArtistBlocked(artist.id), "Undo unblocked an artist blocked before")
+        }
+    }
+
+    /** More > Add to queue confirms with Undo, and Undo removes the copy it added. */
+    @Test
+    fun moreAddToQueueConfirmsWithUndo() = shellShots(1400.dp, 900.dp) {
+        val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true))
+        render { shell.Content() }
+        onUi { ShellDesktop.panel = DesktopPanel.MORE }
+        label("Play again after this").assertIsDisplayed()
+
+        ui.mainClock.autoAdvance = false
+        clickLabel("Add to queue")
+        advance(1_000)
+        idle()
+        assertTrue("addToQueue:1" in shell.controller.calls, "Add to queue did not reach the player")
+        assertEquals("Added to queue", ShellSnackbar.current?.message)
+        text("Added to queue").assertIsDisplayed()
+        clickText("Undo")
+        ui.mainClock.autoAdvance = true
+        idle()
+        // The playing song (index 0) went on the end: Undo removes that copy, not the one playing.
+        assertEquals(listOf(30), shell.extras!!.removed)
+    }
+
+    /** With Prevent duplicates on, the queue drops the playing song, so More doesn't offer to queue it. */
+    @Test
+    fun moreHidesQueueRowsWhenDuplicatesArePrevented() = shellShots(1400.dp, 900.dp) {
+        Settings.replaceSharedForTest(Settings(PropertiesSettings(java.util.Properties())).apply { preventDuplicateTracksInQueue = true })
+        try {
+            val shell = ShellDesktopFixture()
+            render { shell.Content() }
+            onUi { ShellDesktop.panel = DesktopPanel.MORE }
+            label("Start radio").assertIsDisplayed()
+            assertTrue(ui.onAllNodes(hasContentDescription("Add to queue")).fetchSemanticsNodes().isEmpty(), "Add to queue still offered")
+            assertTrue(ui.onAllNodes(hasContentDescription("Play again after this")).fetchSemanticsNodes().isEmpty(), "Play again still offered")
+        } finally {
+            Settings.replaceSharedForTest(null)
+        }
+    }
 }
+
+/** Runs [block] on empty settings, so likes, dislikes and blocks never touch the real ones. */
+private fun withLikesIsolated(block: () -> Unit) {
+    Settings.replaceSharedForTest(Settings(PropertiesSettings(java.util.Properties())))
+    SongLikeState.refreshFromSettings()
+    try {
+        block()
+    } finally {
+        Settings.replaceSharedForTest(null)
+        SongLikeState.refreshFromSettings()
+    }
+}
+
+/** The labels of a node's screen-reader actions. */
+private fun customActions(node: SemanticsNodeInteraction): List<String> =
+    node.fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
 
 /** The Queue player-bar button is lit (its stateDescription says On and its dot shows). */
 private fun ShotScope.queueButtonLit(): Boolean =

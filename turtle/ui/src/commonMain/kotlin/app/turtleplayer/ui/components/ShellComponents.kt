@@ -9,6 +9,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -66,12 +68,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +92,7 @@ import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_more
 import app.turtleplayer.ui.generated.resources.shell_play
+import app.turtleplayer.ui.generated.resources.shell_sp_loading
 import org.jetbrains.compose.resources.stringResource
 import coil3.compose.AsyncImage
 
@@ -153,15 +160,25 @@ fun ShellArt(url: String?, modifier: Modifier = Modifier, shape: Shape = ShellSh
     }
 }
 
+/**
+ * A 32 dp pill. Pass a Boolean [selected] for a tab or filter (announced as a tab, on or off) and null
+ * for an action (announced as a button). [lit] draws it lime without claiming a selection. Phones get
+ * a 48 dp target around the pill; desktop keeps its 32 dp layout.
+ */
 @Composable
-fun ShellChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun ShellChip(label: String, selected: Boolean?, onClick: () -> Unit, modifier: Modifier = Modifier, lit: Boolean = selected == true) {
     val c = Shell.colors
-    val bg by animateColorAsState(if (selected) c.accent else c.surface2, ShellMotion.emphasized())
-    val fg by animateColorAsState(if (selected) c.onAccent else c.ink, ShellMotion.emphasized())
+    val bg by animateColorAsState(if (lit) c.accent else c.surface2, ShellMotion.emphasized())
+    val fg by animateColorAsState(if (lit) c.onAccent else c.ink, ShellMotion.emphasized())
     Box(
-        modifier.height(32.dp).clip(CircleShape).background(bg).shellPressable(onClick, Role.Tab, selected = selected).padding(horizontal = 14.dp),
+        modifier.heightIn(min = if (ShellPlatform.desktop) 32.dp else 48.dp).clip(CircleShape)
+            .shellPressable(onClick, if (selected == null) Role.Button else Role.Tab, selected = selected, focusShape = CircleShape),
         contentAlignment = Alignment.Center,
-    ) { Text(label, style = Shell.type.label, color = fg) }
+    ) {
+        Box(Modifier.height(32.dp).clip(CircleShape).background(bg).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = Shell.type.label, color = fg)
+        }
+    }
 }
 
 @Composable
@@ -172,7 +189,7 @@ fun IndexLabel(text: String, modifier: Modifier = Modifier, color: Color = Shell
 @Composable
 fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, style = Shell.type.sectionTitle, color = Shell.colors.ink, modifier = Modifier.weight(1f))
+        Text(title, style = Shell.type.sectionTitle, color = Shell.colors.ink, modifier = Modifier.weight(1f).semantics { heading() })
         if (action != null && onAction != null) {
             Text(action, style = Shell.type.label, color = Shell.colors.ink2, modifier = Modifier.shellPressable(onAction).padding(4.dp))
         }
@@ -319,15 +336,57 @@ fun MixCard(
     }
 }
 
-/** Play/pause that morphs: the outgoing glyph rotates and shrinks away as the new one arrives. */
+/**
+ * Play/pause that morphs: the outgoing glyph rotates and shrinks away as the new one arrives.
+ * While [busy] (loading, stalled, reconnecting, or a mix still starting) it shows only a spinning arc,
+ * named [busyLabel] or Loading. A tap still runs [onClick]; upstream's toggle follows what the player
+ * wants (Android's wantsPlayback, a cast receiver's state), which Shell can't see, so a busy button
+ * shows neither Play nor Pause rather than one a tap might contradict.
+ */
 @Composable
-fun PlayPauseButton(playing: Boolean, onClick: () -> Unit, size: Dp, background: Color, contentColor: Color, modifier: Modifier = Modifier, playLabel: String, pauseLabel: String) {
+fun PlayPauseButton(
+    playing: Boolean,
+    onClick: () -> Unit,
+    size: Dp,
+    background: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    playLabel: String,
+    pauseLabel: String,
+    busy: Boolean = false,
+    busyLabel: String? = null,
+) {
+    val loadingLabel = stringResource(Res.string.shell_sp_loading)
+    val label = when {
+        busy -> busyLabel ?: loadingLabel
+        playing -> pauseLabel
+        else -> playLabel
+    }
     Box(
-        modifier.size(size).clip(CircleShape).background(background).shellPressable(onClick, label = if (playing) pauseLabel else playLabel),
+        modifier.size(size).clip(CircleShape).background(background).shellPressable(onClick, label = label),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(playing, animationSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized)) { isPlaying ->
-            if (isPlaying) PauseGlyph(contentColor, size * 0.42f) else PlayGlyph(contentColor, size * 0.42f)
+        // Null while busy: no glyph under the spinner.
+        Crossfade(playing.takeUnless { busy }, animationSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized)) { shown ->
+            when (shown) {
+                true -> PauseGlyph(contentColor, size * 0.42f)
+                false -> PlayGlyph(contentColor, size * 0.42f)
+                null -> Unit
+            }
+        }
+        // Only a busy button runs the transition, so idle ones never animate.
+        if (busy) {
+            val t = rememberInfiniteTransition()
+            val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
+            Canvas(Modifier.matchParentSize()) {
+                val stroke = 2.dp.toPx()
+                inset(2.dp.toPx() + stroke / 2) {
+                    drawArc(
+                        color = contentColor.copy(alpha = 0.9f), startAngle = angle, sweepAngle = 90f, useCenter = false,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    )
+                }
+            }
         }
     }
 }

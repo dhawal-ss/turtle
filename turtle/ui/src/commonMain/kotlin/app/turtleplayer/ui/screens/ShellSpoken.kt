@@ -300,20 +300,20 @@ fun SpokenWordControls(song: SongItem?, controller: PlaybackController, modifier
                     }
                 } else if (panel == SpokenPanel.SLEEP) {
                     ShellSpoken.SLEEP_MINUTES.forEach { m ->
-                        ShellChip(stringResource(Res.string.shell_sp_minutes, m), false, {
+                        ShellChip(stringResource(Res.string.shell_sp_minutes, m), null, {
                             ShellSpoken.startSleep(controller, m)
                             panel = SpokenPanel.NONE
                         })
                     }
-                    ShellChip(stringResource(Res.string.shell_sp_sleep_end), false, {
+                    ShellChip(stringResource(Res.string.shell_sp_sleep_end), null, {
                         ShellSpoken.startSleep(controller, null)
                         panel = SpokenPanel.NONE
                     })
                     if (sleepOn) {
-                        ShellChip(stringResource(Res.string.shell_sp_sleep_off), true, {
+                        ShellChip(stringResource(Res.string.shell_sp_sleep_off), null, {
                             ShellSpoken.cancelSleep(controller)
                             panel = SpokenPanel.NONE
-                        })
+                        }, lit = true)
                     }
                 }
             }

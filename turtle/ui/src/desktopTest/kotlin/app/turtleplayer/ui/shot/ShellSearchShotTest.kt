@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.bridge.SongCache
 import app.turtleplayer.bridge.TurtleSearch
@@ -52,6 +53,8 @@ import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.viewmodels.SearchViewModel.SearchUiState
+import com.metrolist.shared.youtube.playback.PlaybackNetworkState
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -201,7 +204,7 @@ class ShellSearchShotTest {
         }
         assertNotNull(runBlocking { engine.local("lofi loft") }, "the bridge's local stage finds the library song")
         val asked = mutableListOf<String>()
-        ShellSearchLocal.search = { q -> asked += q; engine.local(q) }
+        ShellSearchLocal.search = { q, _, _ -> asked += q; engine.local(q) }
 
         val search = FakeSearch(submitted(page = null, searching = true))
         val frame = SearchFrame(search)
@@ -224,6 +227,170 @@ class ShellSearchShotTest {
         ui.onAllNodes(hasText("From your library")).assertCountEquals(0)
         text("Top result").assertIsDisplayed()
         ui.onNode(hasText("Lofi Loft") and hasText("Playlist · Lofi Records")).assertIsDisplayed()
+    }
+
+    /**
+     * While typing, before Enter: the listener's own songs and matching recent searches show for the
+     * prefix, with no network suggestions at all (offline, or YouTube not answering yet).
+     */
+    @Test
+    fun typingShowsLibraryAndHistoryMatches() = shellShots(1400.dp, 900.dp) {
+        val mine = song("lib-lofi", "Lofi Loft Sessions", "Chill Beats")
+        val engine = runBlocking {
+            val library = LocalLibrary()
+            library.upsert(mine.toTrackMeta(), setOf(LocalSource.LIBRARY))
+            TurtleSearch(library, InMemoryPlayEventStore(), SongCache().apply { replaceLibrary(listOf(mine)) })
+        }
+        val typing = mutableListOf<Boolean>()
+        ShellSearchLocal.search = { q, _, t -> typing += t; engine.local(q) }
+
+        val search = FakeSearch(SearchUiState(query = "lofi", isQuerySubmitted = false, searchHistory = listOf("lofi loft", "rock classics")))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+
+        // The engine may hop threads, which waitForIdle does not track.
+        ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodes(hasText("From your library")).fetchSemanticsNodes().isNotEmpty() }
+        text("From your library").assertIsDisplayed()
+        ui.onNode(hasText("Lofi Loft Sessions", substring = true)).assertIsDisplayed()
+        // A recent search that starts with what is typed; one that does not stays out.
+        ui.onNode(hasText("lofi loft")).assertIsDisplayed()
+        ui.onAllNodes(hasText("rock classics")).assertCountEquals(0)
+        // Typing may reuse the bridge's recent offline read; only a submitted search must read afresh.
+        assertTrue(typing.isNotEmpty() && typing.all { it }, "typing searches were not marked as typing: $typing")
+        val shot = shot("search-typing-local")
+        assertTrue(shot.distinctColors() > 50, "a real render, not a blank frame")
+    }
+
+    /** The bridge's real local stage over a library of [songs]. */
+    private fun libraryEngine(vararg songs: SongItem): TurtleSearch =
+        runBlocking {
+            val library = LocalLibrary()
+            songs.forEach { library.upsert(it.toTrackMeta(), setOf(LocalSource.LIBRARY)) }
+            TurtleSearch(library, InMemoryPlayEventStore(), SongCache().apply { replaceLibrary(songs.toList()) })
+        }
+
+    private fun goOffline() = PlaybackNetworkStateStore.publish(PlaybackNetworkState(scope = "", connected = false))
+
+    /**
+     * Searched offline: upstream's page is a SQL match of the library, already limited to what plays
+     * offline. Our ranked songs replace its songs; its playlists stay below them.
+     */
+    @Test
+    fun offlinePageKeepsUpstreamCardsBelowLocalSongs() = shellShots(1400.dp, 1100.dp) {
+        val mine = song("lib-lofi", "Lofi Loft Sessions", "Chill Beats")
+        val engine = libraryEngine(mine)
+        ShellSearchLocal.search = { q, _, _ -> engine.local(q) }
+        goOffline()
+        val saved = PlaylistItem(id = "VLsaved", title = "Saved Lofi Loft", thumbnail = null, author = "Me")
+        val offlinePage = SearchSummaryPage(listOf(SearchSummary("Songs", listOf(mine)), SearchSummary("Playlists", listOf(saved))))
+
+        val search = FakeSearch(submitted(page = null, searching = true))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+        // The page lands while Search is open and offline, as in the app.
+        onUi { search.state = submitted(offlinePage) }
+
+        fun assertMerged() {
+            // The engine may hop threads, which waitForIdle does not track.
+            ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodes(hasText("From your library")).fetchSemanticsNodes().isNotEmpty() }
+            val row = ui.onAllNodes(hasText("Lofi Loft Sessions", substring = true)).onFirst()
+            row.assertIsDisplayed()
+            val card = ui.onNode(hasText("Saved Lofi Loft", substring = true))
+            card.assertIsDisplayed()
+            assertTrue(row.bounds().top < card.bounds().top, "upstream's offline playlist sits below our songs")
+        }
+        assertMerged()
+
+        // Away and back, still offline: the rebuilt screen still knows the page was searched offline.
+        onUi { frame.shell.navigator.navigate(Screen.Home) }
+        ui.onAllNodes(hasText("Saved Lofi Loft", substring = true)).assertCountEquals(0)
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+        assertMerged()
+    }
+
+    /**
+     * Searched online, then the connection dropped: the page still holds YouTube's artists and
+     * playlists, which may not open offline, so only the listener's own songs show, under the note.
+     */
+    @Test
+    fun onlinePageThenOfflineShowsOnlyLocalSongs() = shellShots(1400.dp, 1100.dp) {
+        val mine = song("lib-nights", "Lofi Loft Nights", "Chill Beats")
+        val engine = libraryEngine(mine)
+        ShellSearchLocal.search = { q, _, _ -> engine.local(q) }
+
+        val search = FakeSearch(submitted(rerankedPage()))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+        text("Top result").assertIsDisplayed()
+        ui.onAllNodes(hasText("From your library")).assertCountEquals(0)
+
+        onUi { goOffline() }
+        ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodes(hasText("From your library")).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(hasText("Lofi Loft Nights", substring = true)).onFirst().assertIsDisplayed()
+        // None of YouTube's page: no same-name artist, no community playlist, no online song.
+        ui.onAllNodes(hasText("Lofi Loft") and hasText("Artist")).assertCountEquals(0)
+        ui.onAllNodes(hasText("Lofi Loft vibes", substring = true)).assertCountEquals(0)
+        ui.onAllNodes(hasText("Rainy Loft", substring = true)).assertCountEquals(0)
+    }
+
+    /**
+     * Searched online, left Search (an album, another tab), and the connection dropped meanwhile. The
+     * view model still holds YouTube's page, so the rebuilt screen must not take it for an offline page.
+     */
+    @Test
+    fun onlinePageRebuiltOfflineShowsOnlyLocalSongs() = shellShots(1400.dp, 1100.dp) {
+        val mine = song("lib-nights", "Lofi Loft Nights", "Chill Beats")
+        val engine = libraryEngine(mine)
+        ShellSearchLocal.search = { q, _, _ -> engine.local(q) }
+
+        val search = FakeSearch(submitted(page = null, searching = true))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+        // YouTube's page lands while Search is open and online.
+        onUi { search.state = submitted(rerankedPage()) }
+        text("Top result").assertIsDisplayed()
+
+        onUi { frame.shell.navigator.navigate(Screen.Home) }
+        ui.onAllNodes(hasText("Top result")).assertCountEquals(0)
+        onUi { goOffline() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+
+        ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodes(hasText("From your library")).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(hasText("Lofi Loft Nights", substring = true)).onFirst().assertIsDisplayed()
+        // None of YouTube's page: no same-name artist, no community playlist, no online song.
+        ui.onAllNodes(hasText("Lofi Loft") and hasText("Artist")).assertCountEquals(0)
+        ui.onAllNodes(hasText("Lofi Loft vibes", substring = true)).assertCountEquals(0)
+        ui.onAllNodes(hasText("Rainy Loft", substring = true)).assertCountEquals(0)
+    }
+
+    /**
+     * Connected, but YouTube could not be reached: upstream fell back to its offline page (empty here).
+     * The local stage is asked for offline-playable songs only; with none, the failure and Retry show
+     * instead of songs that would not play.
+     */
+    @Test
+    fun unreachableYouTubeKeepsOnlyOfflineSongsAndShowsTheFailure() = shellShots(1400.dp, 900.dp) {
+        val mine = song("lib-lofi", "Lofi Loft Sessions", "Chill Beats")
+        val engine = libraryEngine(mine)
+        val asked = mutableListOf<Boolean>()
+        // Nothing in the library plays offline, so the offline-only stage finds nothing.
+        ShellSearchLocal.search = { q, unreachable, _ -> asked += unreachable; if (unreachable) null else engine.local(q) }
+
+        val failed = SearchSummaryPage(emptyList(), onlineSearchFailed = true)
+        val search = FakeSearch(submitted(failed).copy(searchFailed = true))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+
+        ui.waitUntil(timeoutMillis = 5_000) { asked.isNotEmpty() && ui.onAllNodes(hasText("Try again")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(asked.all { it }, "the local stage was not told YouTube could not be reached: $asked")
+        text("Couldn’t load results. Check your connection.").assertIsDisplayed()
+        ui.onAllNodes(hasText("From your library")).assertCountEquals(0)
+        ui.onAllNodes(hasText("Lofi Loft Sessions", substring = true)).assertCountEquals(0)
     }
 }
 

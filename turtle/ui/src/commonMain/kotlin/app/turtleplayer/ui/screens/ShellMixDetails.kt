@@ -302,6 +302,7 @@ internal fun ShellMixPage(snapshot: MixSnapshot, slot: HomeSlot, onBack: () -> U
                         CollectionActions(
                             showPlayback = shown.isNotEmpty(),
                             playing = active && now.isPlaying,
+                            busy = active && (now.isLoading || now.isReconnecting),
                             onPlay = { if (active) playback.togglePlayPause() else ShellMixDetails.play(playback, snapshot, shown, 0) },
                             // A mix plays in the order it shows; there is no shuffle here.
                             onShuffle = null,

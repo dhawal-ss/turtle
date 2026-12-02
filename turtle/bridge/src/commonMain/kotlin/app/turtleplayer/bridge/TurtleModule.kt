@@ -23,11 +23,13 @@ import app.turtleplayer.taste.Served
 import app.turtleplayer.taste.SurfaceTag
 import app.turtleplayer.taste.TasteEngine
 import com.metrolist.shared.db.MusicDatabase
+import com.metrolist.shared.db.OfflineSongAvailability
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.RadioQueuePage
 import com.metrolist.shared.model.SearchSummaryPage
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.settings.LibraryFilterType
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.playback.PlaybackController
@@ -133,6 +135,7 @@ val turtleModule: Module = module {
             upstream = YouTubeRadioSource(get(), get()), localDay = deviceDay,
             contextAt = { ms -> deviceTime.hourAndWeekday(ms).let { (hour, weekday) -> PlayContext(hour, weekday) } },
             blocks = get<UpstreamBlocks>(),
+            onObserveError = { TurtleLog.error("taste: a play could not be learned from; the profile is rebuilt on next use", it) },
         )
     }
     // Shell's listening page. Reads the stored history on demand; nothing runs until it is opened.
@@ -155,6 +158,9 @@ val turtleModule: Module = module {
         TurtleRuntime(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             saves = get(),
+            listening = get(),
+            // Desktop binds it (AppModule); Android has none, so the song table's flags decide, as upstream.
+            offlineSongIds = { getOrNull<OfflineSongAvailability>()?.songIds() },
         )
     }
 }
@@ -202,7 +208,8 @@ object TurtleBridge {
                 var found: TurtleRuntime? = null
                 while (found == null) {
                     found = try {
-                        runtimeOrThrow()
+                        // The caller's scope is the UI thread on both platforms; building the graph is not.
+                        withContext(Dispatchers.Default) { runtimeOrThrow() }
                     } catch (_: NotReady) {
                         delay(KOIN_POLL_MS)
                         null
@@ -238,12 +245,37 @@ object TurtleBridge {
         }
     }
 
-    internal fun startInBackground() {
-        runtime
+    /**
+     * Starts the runtime as soon as Koin can resolve it. Retries only while our definitions are missing
+     * (Koin still loading modules); a real build failure is logged once and upstream behavior kept.
+     */
+    internal suspend fun startWhenReady() {
+        withTimeoutOrNull(STARTUP_WAIT_MS) {
+            while (true) {
+                try {
+                    runtimeOrThrow()
+                    return@withTimeoutOrNull
+                } catch (_: NotReady) {
+                    delay(KOIN_POLL_MS)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TurtleLog.error("runtime unavailable; upstream behavior kept", e)
+                    return@withTimeoutOrNull
+                }
+            }
+        }
     }
 
-    /** The Infinity Mix's opening queue (empty when our runtime is not available). Off the calling thread. */
+    /**
+     * The Infinity Mix's opening songs: up to two, local favourites first, to play at once (empty when
+     * our runtime is not available). Ask [infinityNext] for [infinityRestAfter] more once they play.
+     * Off the calling thread.
+     */
     suspend fun infinityMix(): List<SongItem> = withContext(Dispatchers.Default) { runtime?.infinityMix() }.orEmpty()
+
+    /** How many songs complete a new mix's first batch after its [opening] songs. */
+    fun infinityRestAfter(opening: Int): Int = (INFINITY_FIRST_BATCH - opening).coerceAtLeast(0)
 
     /**
      * The Infinity Mix's next songs after the ones already [queued] (empty when unavailable). Off the
@@ -276,6 +308,35 @@ object TurtleBridge {
             TurtleLog.error("infinity: could not work out what to re-steer", e)
             emptySet()
         }
+
+    /**
+     * Picks up the Infinity Mix the player restored after a relaunch ([queueIds] is the whole queue,
+     * [currentIndex] the playing song). False when the queue is not that mix, a mix already started in
+     * this run, or our runtime is unavailable. Off the calling thread.
+     */
+    suspend fun infinityResume(
+        queueIds: List<String>,
+        currentIndex: Int,
+    ): Boolean =
+        try {
+            withContext(Dispatchers.Default) { runtime?.infinity?.resume(queueIds, currentIndex) } ?: false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("infinity: could not resume the mix", e)
+            false
+        }
+
+    /** Takes back an [infinityResume] whose queue the listener replaced before Shell could claim it. */
+    suspend fun infinityAbandonResume() {
+        try {
+            runtime?.infinity?.abandonResume()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("infinity: could not abandon the resume", e)
+        }
+    }
 
     /**
      * A new queue occurrence begins (Shell's Start radio): what Turtle learned and tagged for the last
@@ -318,11 +379,13 @@ object TurtleBridge {
     /**
      * Search's local stage: songs from the listener's library for [query], shown while YouTube Music
      * answers and preferred offline. Null until the library index is ready, when nothing matches, or
-     * when our runtime is unavailable (fail open). Off the calling thread.
+     * when our runtime is unavailable (fail open). Off the calling thread. [offline]: YouTube could not
+     * be reached, so only songs that can play offline count; [fresh] false (typing) may reuse a recent
+     * read of which songs those are.
      */
-    suspend fun searchLocal(query: String): SearchSummaryPage? =
+    suspend fun searchLocal(query: String, offline: Boolean = false, fresh: Boolean = true): SearchSummaryPage? =
         try {
-            withContext(Dispatchers.Default) { runtime?.searchLocal(query) }
+            withContext(Dispatchers.Default) { runtime?.searchLocal(query, offline, fresh) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -398,7 +461,8 @@ object TurtleBridge {
     private suspend fun waitForStore(): SqlitePlayEventStore? = withTimeoutOrNull(STARTUP_WAIT_MS) {
         var store: SqlitePlayEventStore? = null
         while (store == null) {
-            store = GlobalContext.getOrNull()?.getOrNull<SqlitePlayEventStore>()
+            // Shell restores its preferences from MainScope: resolving our singles is kept off the UI thread.
+            store = withContext(Dispatchers.Default) { GlobalContext.getOrNull()?.getOrNull<SqlitePlayEventStore>() }
             if (store == null) delay(KOIN_POLL_MS)
         }
         store
@@ -483,8 +547,33 @@ object TurtleBridge {
         }
     }
 
-    /** "Less like this" on a song (no-op when our runtime is unavailable). */
-    suspend fun lessLikeThis(song: SongItem) { runtime?.lessLikeThis(song) }
+    /**
+     * "Less like this" on a song (no-op when our runtime is unavailable). Off the calling thread, as
+     * [notInterested]: Shell calls it from a MainScope. Fails open, so a failure never crashes the UI.
+     */
+    suspend fun lessLikeThis(song: SongItem) {
+        try {
+            withContext(Dispatchers.Default) { runtime?.lessLikeThis(song) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not apply less like this", e)
+        }
+    }
+
+    /**
+     * Undo for [lessLikeThis] (no-op when our runtime is unavailable): the Infinity Mix's pass and, with
+     * [takeBackMark], the song's mark. Off the calling thread, as [undoHidden].
+     */
+    suspend fun undoLessLikeThis(song: SongItem, takeBackMark: Boolean = true) {
+        try {
+            withContext(Dispatchers.Default) { runtime?.undoLessLikeThis(song, takeBackMark) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not undo less like this", e)
+        }
+    }
 
     /**
      * "Not interested" on a Home song, artist or Turtle mix (no-op when our runtime is unavailable). Off the
@@ -514,16 +603,34 @@ object TurtleBridge {
     /** What the listener hid in Turtle, for the Hidden page. */
     val hidden: StateFlow<List<HiddenEntry>> get() = hiddenEntriesState
 
+    /**
+     * True when [song] already carries a Turtle mark ("Not interested", "Less like this"), as last
+     * published to [hidden]. Read before a new mark, so its Undo leaves an earlier one in place.
+     */
+    fun isMarked(song: SongItem): Boolean {
+        val key = song.toTrackMeta().key.value
+        return hiddenEntriesState.value.any { it.kind == HiddenKind.SONG && it.key == key }
+    }
+
     /** What Home must not show. Compose state: read it during composition and Home follows changes. */
     val hiddenSet: HiddenSet get() = hiddenSetState
 
     /** Which Home item the next menu belongs to, for its "Not interested" row. */
     val homeMenu: HomeMenuLatch = HomeMenuLatch(Clock.System::nowMs)
 
-    /** Discovery dial: 0 familiar, 0.5 balanced, 1 adventurous. Saved, and applied to the taste engine. */
+    /**
+     * Discovery dial: 0 familiar, 0.5 balanced, 1 adventurous. Saved, and applied to the taste engine.
+     * The stop shows at once; the engine work runs off the calling thread and fails open.
+     */
     suspend fun setDiscoveryDial(position: Double) {
         discoveryDialState.value = position
-        runtime?.setDiscoveryDial(position)
+        try {
+            withContext(Dispatchers.Default) { runtime?.setDiscoveryDial(position) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not apply the discovery dial", e)
+        }
     }
 
     /** The dial's current position, restored from our database at startup. */
@@ -547,6 +654,37 @@ object TurtleBridge {
             TurtleLog.error("could not mark a bulk playlist save", e)
         }
     }
+
+    /**
+     * Upstream's add-to-playlist order (PickerOrder.kt) for the playlists [ids], which hook #33
+     * passes oldest first. Null when upstream's database is absent, slow (1 s) or failing, so
+     * Shell keeps the order it was given.
+     */
+    suspend fun pickerOrder(ids: List<String>): List<String>? =
+        try {
+            withTimeoutOrNull(1_000) {
+                withContext<List<String>?>(Dispatchers.Default) {
+                    val db = GlobalContext.getOrNull()?.getOrNull<MusicDatabase>() ?: return@withContext null
+                    val idSet = ids.toSet()
+                    val playlists = db.dao().editablePlaylistsByCreateDateAsc().first().filter { it.id in idSet }
+                    val playtimes = db.dao().playlistLibraryStats(ids).associate { it.playlistId to it.playtime }
+                    val settings = Settings.shared
+                    pickerOrder(
+                        playlists,
+                        playtimes,
+                        settings.playlistPickerSort,
+                        settings.playlistPickerSortDirection,
+                        settings.librarySorting(LibraryFilterType.PLAYLISTS),
+                        settings.libraryManualOrder,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("playlist picker: could not read the order", e)
+            null
+        }
 
     /** False until startup's Turtle shelves are published; true when our module is absent (fail open). Compose state. */
     val homeShelvesReady: Boolean get() = GlobalContext.getOrNull()?.getOrNull<TurtleHomeShelves>()?.ready ?: true
@@ -581,18 +719,40 @@ object TurtleBridge {
     }
 
     /**
-     * Smart Shuffle: [songs] shuffled with taste-matched recommendations mixed in (SmartShuffleBridge.kt).
-     * Takes at most about 3 s; a plain shuffle when our runtime is unavailable, slow or failing.
-     * [morePlaylistId]: the page showed only the first part of this YouTube playlist; the rest loads
-     * within the same budget, so long playlists are shuffled whole, as upstream's Shuffle does.
+     * Smart Shuffle's opening (SmartShuffleBridge.kt): the head of a plain shuffle of [songs], to play
+     * at once, while [smartShuffleRest] builds the rest with recommendations. Without our runtime, the
+     * whole list plainly shuffled, with nothing to follow.
      */
-    suspend fun smartShuffle(songs: List<SongItem>, morePlaylistId: String? = null): List<SongItem> {
-        val r = runtime
-        val koin = GlobalContext.getOrNull()
-        if (r == null || koin == null) return songs.shuffled()
+    suspend fun smartShuffleOpen(songs: List<SongItem>): SmartShuffleRun =
+        withContext(Dispatchers.Default) {
+            val r = runtime
+            val koin = GlobalContext.getOrNull()
+            if (r == null || koin == null) {
+                SmartShuffleRun(songs.filter { it.id.isNotBlank() }.distinctBy { it.id }.shuffled(), emptyList(), -1L, null)
+            } else {
+                // Its radio calls also teach the co-listening graph.
+                SmartShuffleBridge(koin.get(), koin.get(), r.observer, YouTubeRadioSource(koin.get(), koin.get())).open(songs)
+            }
+        }
+
+    /**
+     * The rest of [run]'s Smart Shuffle after its head, taste-matched recommendations mixed in, to
+     * append to the queue. Takes at most about 3 s; plainly shuffled when slow or failing, and empty
+     * when there is nothing to add or the listener moved on. [morePlaylistId]: the page showed only
+     * the first part of this YouTube playlist; the rest loads within the same budget, so long
+     * playlists are shuffled whole, as upstream's Shuffle does.
+     */
+    suspend fun smartShuffleRest(run: SmartShuffleRun, morePlaylistId: String?): List<SongItem> {
+        val bridge = run.bridge ?: return emptyList()
         val rest: (suspend () -> List<SongItem>?)? = morePlaylistId?.let { id -> { wholePlaylist(id) } }
-        // Its radio calls also teach the co-listening graph.
-        return SmartShuffleBridge(koin.get(), koin.get(), r.observer, YouTubeRadioSource(koin.get(), koin.get())).shuffle(songs, rest)
+        return try {
+            bridge.rest(run, rest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("smart shuffle: could not build the rest", e)
+            emptyList()
+        }
     }
 
     /** Every playable song of a paged YouTube playlist; null when it fails (the caller bounds the time). */
@@ -702,6 +862,37 @@ object TurtleBridge {
 
     private fun listeningLoader(): TurtleListening? = GlobalContext.getOrNull()?.getOrNull<TurtleListening>()
 
+    /** Whether Turtle's listening is here to delete from (not where our module is not loaded, as on iOS). */
+    val listeningAvailable: Boolean get() = runCatching { listeningLoader() != null }.getOrDefault(false)
+
+    /**
+     * "Remove from your listening" on the listening page, for the song grouped under [identity] from
+     * [storedKeys] (as [app.turtleplayer.events.ListeningTrack] carries them). False without our runtime or on failure. Off the calling thread.
+     */
+    suspend fun forgetListeningSong(
+        identity: String,
+        storedKeys: Set<String>,
+    ): Boolean =
+        try {
+            withContext(Dispatchers.Default) { runtime?.forgetSong(identity, storedKeys) != null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not remove a song from listening", e)
+            false
+        }
+
+    /** "Clear listening history" in Settings. False without our runtime or on failure. Off the calling thread. */
+    suspend fun clearListeningHistory(): Boolean =
+        try {
+            withContext(Dispatchers.Default) { runtime?.clearListeningHistory() != null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not clear listening history", e)
+            false
+        }
+
     private val noListening: StateFlow<ListeningState> = kotlinx.coroutines.flow.MutableStateFlow(ListeningState(failed = true))
 
     // Spoken word (TurtleSpoken.kt): podcast shelves, the audiobook catalog and per-book resume.
@@ -719,16 +910,16 @@ object TurtleBridge {
  */
 internal expect val warmStreamResolverOnStart: Boolean
 
-/** Created eagerly by Koin; starts the runtime off the startup path once Koin has finished loading. */
+/**
+ * Created eagerly by Koin; starts the runtime off the UI thread as soon as Koin can resolve it,
+ * retrying briefly when it races module loading.
+ */
 class TurtleAutoStart(turtleScope: TurtleScope) {
     init {
         turtleScope.scope.launch {
-            delay(AUTO_START_DELAY_MS)
-            TurtleBridge.startInBackground()
+            // Before the runtime starts: no screen may restore a stored Spotify session first.
+            TurtleDefaults.applyEveryStart()
+            TurtleBridge.startWhenReady()
         }
-    }
-
-    private companion object {
-        const val AUTO_START_DELAY_MS = 1_000L
     }
 }

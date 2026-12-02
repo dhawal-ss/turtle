@@ -55,6 +55,7 @@ import com.metrolist.shared.ui.playback.PlaybackUiState
 import com.metrolist.shared.ui.screens.HomeContentText
 import com.metrolist.shared.ui.screens.HomeShelfCache
 import com.metrolist.shared.viewmodels.HomeViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -157,8 +158,12 @@ class FakePlaybackController(
         update { it.copy(queue = it.queue + songs) }
     }
 
+    /** True: the player refuses every reorder (a locked queue, or indices out of step), as the platforms may. */
+    var refuseReorder = false
+
     override fun reorderQueue(order: List<Int>): Boolean {
         calls += "reorderQueue"
+        if (refuseReorder) return false
         update { s -> s.copy(queue = order.map { s.queue[it] }) }
         return true
     }
@@ -284,14 +289,14 @@ class FakeExtras {
 }
 
 /** Upstream's player bar slot with inert actions. */
-fun fakePlayerBarSlot(restoredSong: SongItem? = null): DesktopPlayerBarSlot = DesktopPlayerBarSlot(
+fun fakePlayerBarSlot(restoredSong: SongItem? = null, onVolumeChange: (Float) -> Unit = {}): DesktopPlayerBarSlot = DesktopPlayerBarSlot(
     onExpand = {},
     onToggleQueue = {},
     onToggleLyrics = {},
     onToggleDevices = {},
     onToggleFullscreen = {},
     volume = 0.6f,
-    onVolumeChange = {},
+    onVolumeChange = onVolumeChange,
     restoredSong = restoredSong,
 )
 
@@ -350,6 +355,26 @@ internal class FakeListeningSource(
     val mutable = MutableStateFlow(ListeningState())
     override val state: StateFlow<ListeningState> get() = mutable
     val loads = mutableListOf<Pair<ListeningWindow, Boolean>>()
+
+    /** Identities "Remove from your listening" was confirmed for; [forgetResult] is what each answers. */
+    val forgets = mutableListOf<String>()
+
+    /** The stored keys passed with each of [forgets]. */
+    val forgetKeys = mutableListOf<Set<String>>()
+    var forgetResult = true
+
+    /** Suspends each forget until completed, so a test can act while a removal runs. */
+    var forgetHold: CompletableDeferred<Unit>? = null
+
+    override suspend fun forget(
+        identity: String,
+        storedKeys: Set<String>,
+    ): Boolean {
+        forgets += identity
+        forgetKeys += storedKeys
+        forgetHold?.await()
+        return forgetResult
+    }
 
     override fun load(
         window: ListeningWindow,

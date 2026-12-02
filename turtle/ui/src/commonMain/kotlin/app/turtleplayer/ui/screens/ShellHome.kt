@@ -95,6 +95,7 @@ import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_inf_tune
 import app.turtleplayer.ui.generated.resources.shell_inf_more_genres
+import app.turtleplayer.ui.generated.resources.shell_inf_opening
 import app.turtleplayer.ui.generated.resources.shell_liked_songs
 import app.turtleplayer.ui.generated.resources.shell_home_jump_back_in
 import app.turtleplayer.ui.generated.resources.shell_theme_open
@@ -124,6 +125,7 @@ import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellShapes
 import app.turtleplayer.ui.theme.ShellTheme
+import app.turtleplayer.ui.theme.readableTint
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.BuiltinPlaylist
@@ -144,7 +146,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
-private val MIX_TINTS = listOf(0xFFC4577A, 0xFF3E6FD8, 0xFF2E9E7A, 0xFFE8B04B, 0xFF8A4FD1, 0xFFD9704A, 0xFF2E7E9E).map { Color(it) }
+internal val MIX_TINTS = listOf(0xFFC4577A, 0xFF3E6FD8, 0xFF2E9E7A, 0xFFE8B04B, 0xFF8A4FD1, 0xFFD9704A, 0xFF2E7E9E)
+    // MixCard's titles are white and sit on the bare tint until the artwork loads: darkened just enough to read.
+    .map { readableTint(Color(it), listOf(Color.White)) }
 
 /** "Made for you" turns from a scrolling row into a grid of this many columns on wide desktop windows. */
 private const val MIX_GRID_COLUMNS = 5
@@ -234,6 +238,9 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
     // The one place Home decides "the Infinity Mix is what's playing". Read it only inside leaves.
     val infinityPlaying by remember(infinityTitle) {
         derivedStateOf { calm.value.isPlaying && ShellQueue.activeTitle(calm.value) == infinityTitle }
+    }
+    val infinityBusy by remember(infinityTitle) {
+        derivedStateOf { ShellQueue.activeTitle(calm.value) == infinityTitle && (calm.value.isLoading || calm.value.isReconnecting) }
     }
     val emptyMessage = stringResource(Res.string.shell_home_infinity_empty)
     var notice by remember { mutableStateOf<String?>(null) }
@@ -441,7 +448,7 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
                                             playing = playing,
                                             onClick = ::openInfinity,
                                             modifier = Modifier.weight(1f),
-                                            onPlay = if (playing) null else ::playInfinity,
+                                            onPlay = if (playing || ShellInfinity.opening) null else ::playInfinity,
                                             onHover = { if (it) { glowInfinity = true; glowArt = null } },
                                         )
                                     } else {
@@ -507,7 +514,9 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
 
             // Infinity needs no network to show (its cube has fallback colours), so it never waits.
             item(key = "infinity") {
-                InfinityCard(lists.artUrls, infinityPlaying, wide, ::playInfinity, Modifier.riseIn(rise, "infinity", 3), onOpen = ::openInfinity)
+                InfinityCard(
+                    lists.artUrls, infinityPlaying, wide, ::playInfinity, Modifier.riseIn(rise, "infinity", 3), onOpen = ::openInfinity, busy = infinityBusy,
+                )
             }
 
             val music = current == HomeFilter.ALL.ordinal || current == HomeFilter.MUSIC.ordinal
@@ -587,7 +596,15 @@ private fun LoadMoreNearEnd(slot: HomeSlot, enabled: Boolean, allowChipFeeds: Bo
 }
 
 @Composable
-private fun InfinityCard(artUrls: List<String?>, playing: Boolean, wide: Boolean, onPlay: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = onPlay) {
+private fun InfinityCard(
+    artUrls: List<String?>,
+    playing: Boolean,
+    wide: Boolean,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpen: () -> Unit = onPlay,
+    busy: Boolean = false,
+) {
     val c = Shell.colors
     val desktop = ShellPlatform.desktop
     val genres by TurtleBridge.infinity.collectAsState()
@@ -618,6 +635,8 @@ private fun InfinityCard(artUrls: List<String?>, playing: Boolean, wide: Boolean
             playing = playing, onClick = onPlay, size = if (wide) 64.dp else 52.dp,
             background = c.accent, contentColor = c.onAccent,
             playLabel = stringResource(Res.string.shell_play_infinity), pauseLabel = stringResource(Res.string.shell_pause_infinity),
+            busy = busy || ShellInfinity.opening,
+            busyLabel = if (ShellInfinity.opening) stringResource(Res.string.shell_inf_opening) else null,
         )
     }
 }
