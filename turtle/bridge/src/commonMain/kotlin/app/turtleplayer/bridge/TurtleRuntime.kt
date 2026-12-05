@@ -49,7 +49,7 @@ import com.metrolist.shared.viewmodels.libraryContentSearchOverride
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
-import androidx.compose.runtime.snapshotFlow
+
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -154,7 +154,7 @@ class TurtleRuntime(
         observer.startCheckpoints(scope)
         // Pausing listening history drops the play in progress at once, even when the player is in the
         // background with Shell gone. Explicit votes (likes, playlist adds, Not interested) still apply.
-        observer.followHistoryPause(scope, snapshotFlow { listenHistoryPaused() })
+        observer.followHistoryPause(scope, settledSnapshotFlow { listenHistoryPaused() })
         playlistAdds.start(scope)
         // Early: in-app like events are not replayed, so a like made before this collects is lost.
         saves?.start(scope)
@@ -177,7 +177,7 @@ class TurtleRuntime(
                 }
                 // Home's Turtle row keys are rebuilt with the shelves (a cluster mix's id is its index), so
                 // which rows are dismissed is worked out again for each new set.
-                scope.launch { snapshotFlow { home.shelves.map { it.key } }.collect { publishHidden() } }
+                scope.launch { settledSnapshotFlow { home.shelves.map { it.key } }.collect { publishHidden() } }
                 restoreDiscoveryDial()
                 // So playlist pages and Now Playing know what taste leaves out before Settings opens.
                 runCatching { historyLens.loadNotLearned() }
@@ -593,7 +593,7 @@ class TurtleRuntime(
     /** A like made anywhere in the app becomes a taste signal for the song playing now. */
     private suspend fun watchLikes() {
         var previous: Set<String>? = null
-        snapshotFlow { SongLikeState.likedSongIds }.collect { liked ->
+        settledSnapshotFlow { SongLikeState.likedSongIds }.collect { liked ->
             val before = previous
             previous = liked
             if (before == null) return@collect
