@@ -57,6 +57,8 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:${libs.versions.kotlinxCoroutines.get()}")
             // In-memory Settings (MapSettings), so tests never write the machine's own preferences.
             implementation(libs.multiplatform.settings.test)
+            // Tests that open a database; see the exclusion on :shared below.
+            implementation(libs.sqlite.jdbc)
         }
         iosMain.dependencies {
             // Exported from the framework above, which needs it as an api dependency here.
@@ -67,7 +69,10 @@ kotlin {
             implementation(libs.activity)
         }
         commonMain.dependencies {
-            implementation(project(":shared"))
+            // Without upstream's whole SQLite jar, as in turtle-bridge: the desktop app packs its own.
+            implementation(project(":shared")) {
+                exclude(group = "org.xerial", module = "sqlite-jdbc")
+            }
             api(project(":turtle-bridge"))
             implementation(libs.runtime)
             implementation(libs.foundation)
