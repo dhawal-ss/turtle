@@ -9,6 +9,8 @@ import app.turtleplayer.events.Surface
 import app.turtleplayer.taste.PlayOrigin
 import app.turtleplayer.taste.SurfaceTag
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.playback.QUEUE_SOURCE_ADDED_MANUALLY
+import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.PlaybackController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -94,10 +96,12 @@ class PlayerObserver(
     private val pendingTags = LinkedHashMap<String, Tag>()
     private val stamps = AtomicLong(0)
 
+    // [rest]: the tag for songs of the same queue the caller could not list (see [attribute]).
     private class QueueTags(
         val tags: Map<String, String>,
         val stamp: Long,
         val occurrence: Long,
+        val rest: String? = null,
     )
 
     // The tag the playing song was bound to when it started (null: not attributed).
@@ -248,11 +252,20 @@ class PlayerObserver(
      * The queue the listener is starting, song id → surface detail. It begins a new queue occurrence,
      * replaces the previous queue's attribution and lasts until a song outside it starts. Not
      * suspending: call it on the UI thread right before starting playback. A per-song [tag] made
-     * later (in the same occurrence) wins over it, and an earlier one loses.
+     * later (in the same occurrence) wins over it, and an earlier one loses. Returns the new occurrence.
+     *
+     * [rest] tags the queue's songs missing from [tags] (a playlist page that loaded only part of its
+     * playlist), so the attribution does not end at the first of them. Only while Shell's controller is
+     * attached, which notices a queue replaced outside Turtle; and never for autoplay or songs the
+     * listener added, which end it as any song outside the queue does.
      */
-    fun attribute(tags: Map<String, String>) {
+    fun attribute(
+        tags: Map<String, String>,
+        rest: String? = null,
+    ): Long {
         val occ = nextOccurrence()
-        queueTags.store(QueueTags(tags.toMap(), stamps.incrementAndFetch(), occ))
+        queueTags.store(QueueTags(tags.toMap(), stamps.incrementAndFetch(), occ, rest))
+        return occ
     }
 
     /**
@@ -268,7 +281,7 @@ class PlayerObserver(
         while (true) {
             val q = queueTags.load() ?: return false
             if (q.occurrence != gen || occurrence() != gen) return false
-            if (queueTags.compareAndSet(q, QueueTags(q.tags + tags, q.stamp, q.occurrence))) return true
+            if (queueTags.compareAndSet(q, QueueTags(q.tags + tags, q.stamp, q.occurrence, q.rest))) return true
         }
     }
 
@@ -390,13 +403,13 @@ class PlayerObserver(
         val q = queueTags.load()
         if (q != null && q.occurrence != occ) queueTags.compareAndSet(q, null)
         val live = q?.takeIf { it.occurrence == occ }
-        val fromQueue = live?.tags?.get(song.id)
+        val fromQueue = live?.tags?.get(song.id) ?: live?.rest?.takeIf { controller() != null && song.isOwnQueueSong() }
         // A song outside the attributed queue: the listener moved on, so the attribution ends.
         if (live != null && fromQueue == null) queueTags.compareAndSet(live, null)
         val tag =
             when {
                 own == null -> fromQueue
-                fromQueue == null || own.stamp > live.stamp -> own.detail
+                fromQueue == null || live == null || own.stamp > live.stamp -> own.detail
                 else -> fromQueue
             }
         currentTag = tag
@@ -492,6 +505,12 @@ class PlayerObserver(
         // Upstream caps crossfades at 15 s; a switch this close to the end is a transition, not a skip.
         const val CROSSFADE_WINDOW_MS = 16_000L
     }
+}
+
+/** Not autoplay's or recommendations' song, nor one the listener added: one of the queue that was started. */
+private fun SongItem.isOwnQueueSong(): Boolean {
+    val source = queueSourceTitle ?: return true
+    return !(source.isRecommendationGeneratedQueueSource() || source == QUEUE_SOURCE_ADDED_MANUALLY)
 }
 
 /** The taste engine's key for queue occurrence [occurrence] ([app.turtleplayer.taste.TasteEngine.beginOccurrence]). */

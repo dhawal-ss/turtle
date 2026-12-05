@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.koin.core.context.GlobalContext
 import kotlin.concurrent.Volatile
 
@@ -41,7 +43,11 @@ enum class AudiobookCategory(internal val query: String) {
     FICTION("novel full audiobook"),
     MYSTERY("mystery thriller full audiobook"),
     SCIFI("science fiction fantasy full audiobook"),
+    ROMANCE("romance novel full audiobook"),
+    HORROR("horror full audiobook"),
     SELF_HELP("self help full audiobook"),
+    BUSINESS("business money full audiobook"),
+    PHILOSOPHY("philosophy full audiobook"),
     BIOGRAPHY("biography memoir full audiobook"),
     HISTORY("history full audiobook"),
     KIDS("children's stories full audiobook"),
@@ -119,19 +125,32 @@ object TurtleSpoken {
 
     private const val PREF_BOOKS = "spoken_books"
     private const val PREF_SPEED = "spoken_speed"
+    private const val PREF_SHOWS = "spoken_show_lookups_2" // 2: every result is checked and a miss is retried as "<name> podcast", so older misses do not hold
+    private const val FOUND_SHOW_TTL_MS = 14 * 24 * 60 * 60_000L
+    private const val MISSING_SHOW_TTL_MS = 24 * 60 * 60_000L
     private const val MAX_BOOKS = 40
     private const val FIELD = '\u001F'
     private val BOOK_WORDS = listOf("audiobook", "audio book", "audio-book", "librivox", "unabridged", "full book")
     private val NOT_BOOK_WORDS = listOf("summary", "sample", "trailer", "preview", "review", "reaction")
 
     private val repository: () -> YouTubeRepository = { GlobalYouTubeRepository.instance }
+
+    /** YouTube's own search for long uploads, where the full readings are ([YouTubeVideos]). */
+    internal var longVideos: suspend (String) -> List<SongItem>? = YouTubeVideos::long
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val loadLock = Mutex()
     private val writeLock = Mutex()
     private var loaded = false
 
     private val catalog = HashMap<AudiobookCategory, List<SpokenBook>>()
-    private var popularShowsCache: List<PodcastItem>? = null
+    private val categoryShowsCache = HashMap<PodcastCategory, List<PodcastItem>>()
+
+    /** Shows looked up by name ([SpokenCatalog]), kept on disk so a shelf of them needs no search next time. */
+    private var showLookups: Map<String, ShowLookup>? = null
+    private val showLookupLock = Mutex()
+
+    /** Name lookups and searches run a few at a time: a shelf of thirty names must not fire thirty requests at once. */
+    private val lookups = Semaphore(6)
 
     private val booksState = MutableStateFlow<List<BookProgress>>(emptyList())
 
@@ -196,48 +215,117 @@ object TurtleSpoken {
     }
 
     /**
-     * Shows to discover (cached for the session): the top results of several topic searches,
-     * interleaved, so the shelf leads with the biggest show in each topic. A single "popular"
-     * search matches shows with "popular" in their title instead.
+     * The best-known shows ([SpokenCatalog.popularShows]), in that order. Each is looked up by name
+     * once and remembered, so the shelf is the same famous names every time rather than whatever a
+     * topic search ranks first.
      */
-    suspend fun popularShows(): List<PodcastItem> {
-        popularShowsCache?.let { return it }
-        val topics = listOf("comedy", "true crime", "news", "interview", "technology", "sports", "business", "health", "history", "music")
-        val perTopic = coroutineScope {
-            topics.map { topic ->
-                async { soft { repository().searchFiltered("$topic podcast", SearchFilter.PODCAST).items }.orEmpty().filterIsInstance<PodcastItem>().take(4) }
-            }.awaitAll()
+    suspend fun popularShows(): List<PodcastItem> = shows(SpokenCatalog.popularShows)
+
+    /**
+     * Shows in [category] (cached for the session): its best-known shows first, then everything two
+     * searches for the category find.
+     */
+    suspend fun categoryShows(category: PodcastCategory, refresh: Boolean = false): List<PodcastItem> {
+        if (!refresh) categoryShowsCache[category]?.let { return it }
+        val found = coroutineScope {
+            val known = async { shows(category.shows) }
+            val searched = listOf(category.query, "best ${category.query}s").map { query ->
+                async { lookups.withPermit { soft { repository().searchFiltered(query, SearchFilter.PODCAST).items } }.orEmpty().filterIsInstance<PodcastItem>() }
+            }
+            (known.await() + searched.awaitAll().flatten()).distinctBy { it.id }
         }
-        val found = (0 until 4).flatMap { rank -> perTopic.mapNotNull { it.getOrNull(rank) } }.distinctBy { it.id }
-        if (found.isNotEmpty()) popularShowsCache = found
+        if (found.isNotEmpty()) categoryShowsCache[category] = found
         return found
     }
+
+    /** The newest episode of each of the first [limit] of [shows]: what the well-known shows put out last. */
+    suspend fun latestEpisodes(shows: List<PodcastItem>, limit: Int = 10): List<SongItem> = coroutineScope {
+        shows.take(limit).map { show ->
+            async { lookups.withPermit { soft { repository().getLatestPodcastEpisode(show.id) } }?.toSongItem(show.title) }
+        }.awaitAll().filterNotNull().distinctBy { it.id }
+    }
+
+    /**
+     * The shows called [names], in that order; names YouTube Music has no show for are left out.
+     * Lookups are remembered on disk: a found show for two weeks, a missing one for a day.
+     */
+    internal suspend fun shows(names: List<String>): List<PodcastItem> {
+        val known = showLookupLock.withLock {
+            showLookups ?: decodeLookups(soft { TurtleBridge.uiPref(PREF_SHOWS) }).also { showLookups = it }
+        }
+        val now = now()
+        val due = names.distinct().filter { name -> known[name]?.let { it.isStale(now) } ?: true }
+        if (due.isEmpty()) return names.mapNotNull { known[it]?.show }
+        val fresh = coroutineScope {
+            due.map { name ->
+                async {
+                    // A failed search says nothing about the show; an answered one settles it either way.
+                    val first = findShow(name, name) ?: return@async null
+                    // Short names ("Serial", "Mindscape") drown among songs' shows; asking for the podcast finds them.
+                    val found = first.show ?: findShow(name, "$name podcast")?.show
+                    name to ShowLookup(found, now)
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+        // Nothing found at all is a sign of no connection (or a changed response), not of thirty missing shows.
+        val merged = if (fresh.values.none { it.show != null }) known else known + fresh
+        if (merged !== known) {
+            showLookupLock.withLock { showLookups = showLookups.orEmpty() + fresh }
+            writer.launch { writeLock.withLock { soft { TurtleBridge.setUiPref(PREF_SHOWS, encodeLookups(showLookups.orEmpty())) } } }
+        }
+        return names.mapNotNull { merged[it]?.show }
+    }
+
+    /** The show called [name] among the answers to [query]; null when the search itself failed. */
+    private suspend fun findShow(name: String, query: String): ShowLookup? =
+        lookups.withPermit { soft { repository().searchFiltered(query, SearchFilter.PODCAST).items } }
+            ?.let { items -> ShowLookup(items.filterIsInstance<PodcastItem>().firstOrNull { SpokenCatalog.sameShow(name, it.title) }, 0L) }
+
+    /** One remembered name lookup: the [show] found (null when YouTube Music has none) and when. */
+    internal class ShowLookup(val show: PodcastItem?, val atMs: Long) {
+        fun isStale(now: Long): Boolean = now - atMs > (if (show != null) FOUND_SHOW_TTL_MS else MISSING_SHOW_TTL_MS)
+    }
+
+    internal fun encodeLookups(saved: Map<String, ShowLookup>): String =
+        saved.entries.joinToString("\n") { (name, l) ->
+            listOf(clean(name), l.atMs.toString(), clean(l.show?.id), clean(l.show?.title), clean(l.show?.author), clean(l.show?.thumbnail), clean(l.show?.channelId))
+                .joinToString(FIELD.toString())
+        }
+
+    internal fun decodeLookups(raw: String?): Map<String, ShowLookup> =
+        raw?.lineSequence()?.mapNotNull { line ->
+            val f = line.split(FIELD)
+            if (f.size < 7 || f[0].isBlank()) return@mapNotNull null
+            val show = f[2].takeIf { it.isNotBlank() }?.let { id ->
+                PodcastItem(id = id, title = f[3], thumbnail = f[5].ifBlank { null }, author = f[4].ifBlank { null }, channelId = f[6].ifBlank { null })
+            }
+            f[0] to ShowLookup(show, f[1].toLongOrNull() ?: 0L)
+        }?.toMap().orEmpty()
 
     // ---------------------------------------------------------------------------------------------
     // Audiobooks
     // ---------------------------------------------------------------------------------------------
 
-    /** Full audiobooks for [category]: long uploads and chapter playlists, interleaved (cached per session). */
+    /**
+     * Full audiobooks for [category] (cached per session): the category's well-known books first
+     * ([SpokenCatalog.books], each looked up by title and author), then the long uploads a search
+     * for the category finds, then chapter playlists.
+     */
     suspend fun audiobooks(category: AudiobookCategory, refresh: Boolean = false): List<SpokenBook> {
         if (!refresh) catalog[category]?.let { return it }
-        val (videos, playlists) = coroutineScope {
-            val v = async { soft { repository().searchFiltered(category.query, SearchFilter.VIDEO).items }.orEmpty() }
-            val p = async { soft { repository().searchFiltered(category.query, SearchFilter.COMMUNITY_PLAYLIST).items }.orEmpty() }
-            v.await() to p.await()
+        val (known, videos, playlists) = coroutineScope {
+            val k = SpokenCatalog.books[category].orEmpty().map { seed -> async { lookups.withPermit { reading(seed) } } }
+            val v = async { lookups.withPermit { longVideos(category.query) ?: soft { repository().searchFiltered(category.query, SearchFilter.VIDEO).items } }.orEmpty() }
+            val p = async { lookups.withPermit { soft { repository().searchFiltered(category.query, SearchFilter.COMMUNITY_PLAYLIST).items } }.orEmpty() }
+            Triple(k.awaitAll().filterNotNull(), v.await(), p.await())
         }
         val singles = videos.filterIsInstance<SongItem>()
-            .filter { !it.isPodcast && looksLikeBook(it.title) && (it.duration ?: 0L) >= MIN_BOOK_SECONDS }
-            .map { SpokenBook(it.id, it.title, it.artists.firstOrNull()?.name, it.thumbnail, it.duration, null, null, it) }
+            .filter { isFullReading(it) }
+            .map { it.toBook() }
         val sets = playlists.filterIsInstance<PlaylistItem>()
             .filter { looksLikeBook(it.title) }
             .map { SpokenBook(it.id, it.title, it.author, it.thumbnail, null, it.id, it.songCount, null) }
-        val mixed = buildList {
-            val n = maxOf(singles.size, sets.size)
-            for (i in 0 until n) {
-                singles.getOrNull(i)?.let { add(it) }
-                sets.getOrNull(i)?.let { add(it) }
-            }
-        }.distinctBy { it.id }.distinctBy { bookKey(it.title) }
+        val mixed = (known + singles + sets).distinctBy { it.id }.distinctBy { bookKey(it.title) }
         if (mixed.isNotEmpty()) catalog[category] = mixed
         return mixed
     }
@@ -255,6 +343,31 @@ object TurtleSpoken {
         val id = book.playlistId ?: return emptyList()
         return soft { repository().getPlaylist(id).playlistSongs() }.orEmpty().filter { !it.isUnavailable }
     }
+
+    /** A full reading of [seed] as one long upload: the first search result that is a book and names its title. */
+    /**
+     * The best reading of [seed] a search finds: a whole one before a "Part 1", one naming the
+     * author before one that does not, and otherwise the one YouTube ranks first.
+     */
+    private suspend fun reading(seed: BookSeed): SpokenBook? =
+        longVideos("${seed.title} ${seed.author} full audiobook").orEmpty()
+            .filter { isFullReading(it) && SpokenCatalog.isReadingOf(seed, it.title) }
+            .withIndex()
+            .minWithOrNull(
+                compareBy<IndexedValue<SongItem>>(
+                    { SpokenCatalog.extent(it.value.title).ordinal },
+                    { if (SpokenCatalog.namesAuthor(seed, it.value.title)) 0 else 1 },
+                    { it.index },
+                ),
+            )
+            ?.value?.toBook()
+
+    /** A long upload that calls itself an audiobook and is not one chapter, a later part or a clip. */
+    private fun isFullReading(song: SongItem): Boolean =
+        !song.isPodcast && looksLikeBook(song.title) && (song.duration ?: 0L) >= MIN_BOOK_SECONDS &&
+            SpokenCatalog.extent(song.title) != SpokenCatalog.Extent.FRAGMENT
+
+    private fun SongItem.toBook(): SpokenBook = SpokenBook(id, title, artists.firstOrNull()?.name, thumbnail, duration, null, null, this)
 
     private fun looksLikeBook(title: String): Boolean {
         val t = title.lowercase()

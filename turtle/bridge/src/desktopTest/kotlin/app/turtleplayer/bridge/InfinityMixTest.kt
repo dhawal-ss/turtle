@@ -9,7 +9,10 @@ import app.turtleplayer.events.ListeningSessionTracker
 import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
+import app.turtleplayer.core.DAY_MS
 import app.turtleplayer.taste.CandidateSource
+import app.turtleplayer.taste.ClusterSteer
+import app.turtleplayer.taste.EMBEDDING_DIM
 import app.turtleplayer.taste.InMemoryEmbeddingStore
 import app.turtleplayer.taste.InMemoryTrackCatalog
 import app.turtleplayer.taste.LessLikeThis
@@ -21,6 +24,7 @@ import app.turtleplayer.taste.TasteEngine
 import app.turtleplayer.taste.UserControls
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.model.ArtistTiny
+import com.metrolist.shared.model.BrowseItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
@@ -70,20 +74,35 @@ class InfinityMixTest {
         title: String = "Song $id",
     ) = SongItem(id = id, title = title, thumbnail = null, artists = listOf(ArtistTiny(null, artist)), album = null, duration = 200)
 
-    /** YouTube as the mix sees it; remembers every search and radio it was asked for, and how many radios overlapped. */
+    /**
+     * YouTube as the mix sees it; remembers every search, radio and category it was asked for, and how
+     * many radios overlapped.
+     */
     private class FakeSource(
         var hits: List<SongItem>,
         private val radioDelayMs: Long = 0,
         var radio: (String) -> List<SongItem> = { emptyList() },
     ) : InfinitySource {
         val seeds = ArrayList<String>()
+        val queries = ArrayList<String>()
+        val categories = ArrayList<Pair<String, String?>>()
+        var categorySongs: (String, String?) -> List<SongItem> = { _, _ -> emptyList() }
         var searches = 0
         var maxInFlight = 0
         private var inFlight = 0
 
         override suspend fun search(query: String): List<SongItem> {
             searches++
+            queries += query
             return hits
+        }
+
+        override suspend fun category(
+            browseId: String,
+            params: String?,
+        ): List<SongItem> {
+            categories += browseId to params
+            return categorySongs(browseId, params)
         }
 
         override suspend fun radio(seedId: String): List<SongItem> {
@@ -122,6 +141,10 @@ class InfinityMixTest {
         seed: Int = 7,
         store: SqlitePlayEventStore? = null,
         controller: () -> PlaybackController? = { null },
+        plays: List<PlayEvent> = emptyList(),
+        embeddings: InMemoryEmbeddingStore = InMemoryEmbeddingStore(),
+        // Null leaves the picks as saved (a relaunch that must not pick anything itself).
+        genres: List<String>? = listOf("metal"),
     ): Mix {
         val db =
             store ?: run {
@@ -135,8 +158,8 @@ class InfinityMixTest {
         val clock = Clock { t0 }
         val taste =
             TasteEngine(
-                events = InMemoryPlayEventStore(),
-                store = InMemoryEmbeddingStore(),
+                events = InMemoryPlayEventStore().also { it.appendAll(plays) },
+                store = embeddings,
                 catalog = InMemoryTrackCatalog(emptyList()),
                 clock = clock,
                 random = Random(seed),
@@ -151,13 +174,13 @@ class InfinityMixTest {
                 spokenReady = {},
             )
         val mix = InfinityMix(db, taste, cache, observer, source, Random(seed), votes, clock)
-        mix.setGenres(listOf("metal"))
+        if (genres != null) mix.setGenres(genres) else mix.restore()
         return Mix(mix, taste, observer, db)
     }
 
     /** A new mix's whole first batch, as Shell builds it: the opening songs, then the rest behind them. */
-    private suspend fun Mix.firstBatch(): List<SongItem> {
-        val head = mix.start()
+    private suspend fun Mix.firstBatch(seed: InfinitySeed? = null): List<SongItem> {
+        val head = mix.start(seed)
         return head + mix.next(INFINITY_FIRST_BATCH - head.size, head.mapTo(HashSet()) { it.id })
     }
 
@@ -719,6 +742,79 @@ class InfinityMixTest {
             assertEquals(batch(count = false), batch(count = true), "counting drew random numbers")
         }
 
+    // ---- Taste corners steer the familiar side too ----------------------------------------------------
+
+    private val alpha = List(4) { song("alpha$it") }
+    private val beta = List(4) { song("beta$it") }
+
+    /** Vectors that put [alpha] and [beta] in two taste clusters far apart. */
+    private fun corners() =
+        InMemoryEmbeddingStore().apply {
+            alpha.forEachIndexed { i, s -> putTrack(TrackKey.youtube(s.id), cornerVector(0, 2 + i)) }
+            beta.forEachIndexed { i, s -> putTrack(TrackKey.youtube(s.id), cornerVector(1, 6 + i)) }
+        }
+
+    private fun cornerVector(
+        main: Int,
+        side: Int,
+    ) = FloatArray(EMBEDDING_DIM).also {
+        it[main] = 1f
+        it[side] = 0.2f
+    }
+
+    // Three finishes each, days ago: every one an equal favourite.
+    private fun cornerPlays() = (alpha + beta).flatMap { s -> List(3) { finished(s, null).copy(startedAtMs = t0 - (10L + it) * DAY_MS) } }
+
+    private suspend fun Mix.cornerOf(song: SongItem) = taste.profile().clusters.first { TrackKey.youtube(song.id) in it.members }
+
+    private fun List<SongItem>.ids() = mapTo(HashSet()) { it.id }
+
+    @Test
+    fun aLessCornerKeepsItsSongsOutOfTheFamiliarPicks() =
+        runBlocking {
+            discoveryDialState.value = 0.0
+            val m = mix(FakeSource(hits) { radioOf(it) }, known = alpha + beta, plays = cornerPlays(), embeddings = corners())
+            val less = m.cornerOf(alpha[0])
+            assertEquals(alpha.map { TrackKey.youtube(it.id) }.toSet(), less.members.toSet(), "the fixture's corners")
+            assertEquals(8, m.mix.favouriteCount())
+
+            m.taste.steerCluster(less, ClusterSteer.LESS)
+            assertEquals(4, m.mix.favouriteCount(), "the Less corner's songs are no longer favourites")
+            val batch = m.firstBatch()
+            val familiar = batch.filter { m.mix.state.value.why[it.id] == InfinityWhy.Familiar }
+            assertTrue(familiar.isNotEmpty())
+            assertTrue(familiar.none { it.id in alpha.ids() }, "served from the Less corner: ${familiar.map { it.id }}")
+        }
+
+    @Test
+    fun aMoreCornerLeadsTheFamiliarOpeningMoreOften() =
+        runBlocking {
+            discoveryDialState.value = 0.0
+
+            suspend fun firstFamiliar(
+                seed: Int,
+                more: Boolean,
+            ): String? {
+                infinityStateFlow.value = InfinityState()
+                val m = mix(FakeSource(hits) { radioOf(it) }, known = alpha + beta, seed = seed, plays = cornerPlays(), embeddings = corners())
+                if (more) m.taste.steerCluster(m.cornerOf(alpha[0]), ClusterSteer.MORE)
+                return m.mix.start().firstOrNull { m.mix.state.value.why[it.id] == InfinityWhy.Familiar }?.id
+            }
+            var plain = 0
+            var steered = 0
+            for (seed in 1..12) {
+                // The same seed draws the same shuffle, so the boost can only move a corner song up.
+                val before = firstFamiliar(seed, more = false)
+                val after = firstFamiliar(seed, more = true)
+                if (before in alpha.ids()) {
+                    plain++
+                    assertTrue(after in alpha.ids(), "seed $seed: More of this lost the lead to $after")
+                }
+                if (after in alpha.ids()) steered++
+            }
+            assertTrue(steered > plain, "More of this led $steered of 12 openings, against $plain without it")
+        }
+
     // ---- Picking the mix up after a relaunch --------------------------------------------------------
 
     /** The same app relaunched on [m1]'s turtle.db: nothing kept in memory, the process-wide state included. */
@@ -939,5 +1035,170 @@ class InfinityMixTest {
             val m2 = relaunch(m1)
             assertFalse(m2.mix.resume(batch.map { it.id }, currentIndex = 0))
             assertTrue(m2.mix.state.value.why.isEmpty())
+        }
+
+    // ---- Infinity from anything: a seeded mix ----------------------------------------------------
+
+    private val seedSong = song("seed1", title = "Blinding Lights")
+
+    private val seedTag =
+        SurfaceTag.format(PlayOrigin(PlayPlace.INFINITY, CandidateSource.UPSTREAM_RADIO, SlotKind.DISCOVERY, row = "seed"))
+
+    private fun Mix.whyOf(song: SongItem) = mix.state.value.why[song.id]
+
+    @Test
+    fun aSongSeedOpensOnTheSongThenItsRadio() =
+        runBlocking {
+            val m = mix(FakeSource(hits) { radioOf(it) })
+            val head = m.mix.start(InfinitySeed.song(seedSong))
+            assertEquals(seedSong.id, head.first().id, "the mix did not open on its seed")
+            assertEquals(InfinityWhy.Seed(seedSong.title, start = true), m.whyOf(seedSong))
+            assertEquals(InfinitySeedLabel(InfinitySeed.Kind.SONG, seedSong.title), m.mix.state.value.seed)
+
+            val rest = m.mix.next(INFINITY_FIRST_BATCH - head.size, head.mapTo(HashSet()) { it.id })
+            val lead = rest.take(INFINITY_FIRST_BATCH / 2)
+            val radio = radioOf(seedSong.id).mapTo(HashSet()) { it.id }
+            assertEquals(INFINITY_FIRST_BATCH / 2, lead.size)
+            assertTrue(lead.all { it.id in radio }, "lead ${lead.map { it.id }}")
+            assertTrue(lead.all { m.whyOf(it) == InfinityWhy.Seed(seedSong.title) }, "${lead.map { m.whyOf(it) }}")
+        }
+
+    @Test
+    fun aSeedLeadsTheFirstBatchOverPickedGenres() =
+        runBlocking {
+            val m = mix(FakeSource(hits) { radioOf(it) })
+            val batch = m.firstBatch(InfinitySeed.song(seedSong))
+            val lead = batch.filter { it.id != seedSong.id }.take(INFINITY_FIRST_BATCH / 2)
+            assertEquals(INFINITY_FIRST_BATCH / 2, lead.size)
+            assertTrue(lead.all { m.whyOf(it) is InfinityWhy.Seed }, "${lead.map { m.whyOf(it) }}")
+            assertTrue(lead.none { m.whyOf(it) == InfinityWhy.Genre("metal") })
+            // Control: the same mix without a seed opens with the picked genre.
+            infinityStateFlow.value = InfinityState()
+            val plain = mix(FakeSource(hits) { radioOf(it) })
+            val plainBatch = plain.firstBatch()
+            assertTrue(plainBatch.any { plain.whyOf(it) == InfinityWhy.Genre("metal") })
+        }
+
+    @Test
+    fun aSeededMixTakesFavouritesOnlyFromTheSeedsArtists() =
+        runBlocking {
+            val seed = song("seed1", artist = "Band S")
+            val mine = song("fav-s", artist = "Band S")
+            val other = song("fav-o", artist = "Band O")
+            val m = mix(FakeSource(hits) { radioOf(it) }, Votes(liked = setOf(mine.id, other.id)), known = listOf(mine, other))
+            discoveryDialState.value = 0.0
+            assertEquals(2, m.mix.favouriteCount())
+            val head = m.mix.start(InfinitySeed.song(seed))
+            // The dial's explanation counts only what the seeded mix can pick.
+            assertEquals(1, m.mix.favouriteCount())
+            val played = head.mapTo(mutableSetOf()) { it.id }
+            val all = head + m.serve(played, batches = 3)
+            assertTrue(other.id !in all.map { it.id }, "a favourite by another artist played: ${all.map { it.id }}")
+            assertTrue(mine.id in all.map { it.id }, "the seed artist's favourite never played: ${all.map { it.id }}")
+        }
+
+    @Test
+    fun aPhraseSeedSearchesThePhrase() =
+        runBlocking {
+            val source = FakeSource(hits) { radioOf(it) }
+            val m = mix(source)
+            val batch = m.firstBatch(InfinitySeed.phrase("  rainy sunday jazz "))
+            assertTrue("rainy sunday jazz" in source.queries, "searched ${source.queries}")
+            assertEquals(InfinitySeedLabel(InfinitySeed.Kind.PHRASE, "rainy sunday jazz"), m.mix.state.value.seed)
+            val seeded = batch.filter { m.whyOf(it) is InfinityWhy.Seed }
+            assertTrue(seeded.size >= INFINITY_FIRST_BATCH / 2, "${batch.map { m.whyOf(it) }}")
+            assertTrue(seeded.all { m.whyOf(it) == InfinityWhy.Seed("rainy sunday jazz") })
+        }
+
+    @Test
+    fun aPlainStartOrDropSeedEndsTheSeed() =
+        runBlocking {
+            val m = mix(FakeSource(hits) { radioOf(it) })
+            val head = m.mix.start(InfinitySeed.song(seedSong))
+            assertNotNull(m.mix.state.value.seed)
+            m.mix.dropSeed()
+            assertNull(m.mix.state.value.seed)
+            val played = head.mapTo(mutableSetOf()) { it.id }
+            val more = m.serve(played, batches = 2)
+            assertTrue(more.isNotEmpty())
+            assertTrue(more.none { m.whyOf(it) is InfinityWhy.Seed }, "${more.map { m.whyOf(it) }}")
+
+            m.mix.start(InfinitySeed.song(seedSong))
+            assertNotNull(m.mix.state.value.seed)
+            val plain = m.firstBatch()
+            assertNull(m.mix.state.value.seed)
+            assertTrue(plain.none { m.whyOf(it) is InfinityWhy.Seed }, "${plain.map { m.whyOf(it) }}")
+        }
+
+    @Test
+    fun aPassOnASeedPickPurgesTheArtistAndUndoRestoresIt() =
+        runBlocking {
+            val source = FakeSource(hits) { artistRadio(it) }
+            val m = mix(source)
+            val played = m.mix.start(InfinitySeed.song(seedSong)).mapTo(mutableSetOf()) { it.id }
+            val pick = m.mix.next(1, played).single()
+            played += pick.id
+            assertTrue(m.whyOf(pick) is InfinityWhy.Seed, "${m.whyOf(pick)}")
+            val artist = pick.artistKey()
+            val pooled = artistRadio(seedSong.id).map { it.id }.filterTo(HashSet()) { it !in played }
+            assertTrue(pooled.isNotEmpty())
+
+            m.mix.feedback(pick, liked = false, origin = SurfaceTag.parse(seedTag))
+            // Nothing new from YouTube: only an Undo can bring the artist's songs back.
+            source.radio = { emptyList() }
+            source.hits = emptyList()
+            val during = m.serve(played)
+            assertTrue(during.none { it.artistKey() == artist }, "$artist played while passed: ${during.map { it.id }}")
+
+            m.mix.undoPass(pick)
+            val back = m.serve(played, batches = 6).filter { it.id in pooled }
+            assertTrue(back.isNotEmpty(), "the purged seed songs did not come back")
+            assertTrue(back.all { m.whyOf(it) is InfinityWhy.Seed }, "${back.map { m.whyOf(it) }}")
+        }
+
+    @Test
+    fun aYouTubeCategoryPickStocksFromTheCategoryAndSurvivesRestore() =
+        runBlocking {
+            val catSongs = List(8) { song("cat$it") }
+            val source = FakeSource(hits) { radioOf(it) }.apply { categorySongs = { _, _ -> catSongs } }
+            val m = mix(source)
+            val cat = InfinityCategories.of(BrowseItem(id = "FEmusic_moods_and_genres_category", title = "Chill", params = "ggMPOg1uX1"))
+            assertTrue(InfinityCategories.isCategory(cat.id))
+            assertEquals(cat.id, InfinityCategories.of(BrowseItem(id = "FEmusic_moods_and_genres_category", title = "Calme", params = "ggMPOg1uX1")).id, "the id changed with the title's language")
+
+            m.mix.setGenres(listOf("metal", cat.id), listOf(cat))
+            assertEquals(listOf("metal", cat.id), m.mix.state.value.genres)
+            assertEquals("Chill", m.mix.state.value.genreTitles[cat.id])
+            val picks = m.serve(mutableSetOf(), batches = 3)
+            assertTrue(picks.any { m.whyOf(it) == InfinityWhy.Genre(cat.id) }, "${picks.map { m.whyOf(it) }}")
+            assertTrue("FEmusic_moods_and_genres_category" to "ggMPOg1uX1" in source.categories)
+
+            infinityStateFlow.value = InfinityState()
+            val m2 = mix(FakeSource(hits) { radioOf(it) }, store = m.store, genres = null)
+            assertEquals(listOf("metal", cat.id), m2.mix.state.value.genres)
+            assertEquals("Chill", m2.mix.state.value.genreTitles[cat.id])
+
+            m2.mix.setGenres(listOf("yt:unknown"))
+            assertEquals(emptyList(), m2.mix.state.value.genres)
+        }
+
+    @Test
+    fun resumeKeepsASeedThatCanStillStock() =
+        runBlocking {
+            val m1 = mix(FakeSource(hits) { radioOf(it) })
+            val batch = m1.firstBatch(InfinitySeed.phrase("rainy sunday jazz"))
+            val m2 = relaunch(m1)
+            assertTrue(m2.mix.resume(queueOf(batch), currentIndex = 0))
+            assertEquals(InfinitySeedLabel(InfinitySeed.Kind.PHRASE, "rainy sunday jazz"), m2.mix.state.value.seed)
+            assertTrue(batch.any { m2.whyOf(it) == InfinityWhy.Seed("rainy sunday jazz") }, "${batch.map { m2.whyOf(it) }}")
+
+            // A song seed whose song the relaunched app no longer knows cannot stock the mix: its label goes, its reasons stay.
+            infinityStateFlow.value = InfinityState()
+            val m3 = mix(FakeSource(hits) { radioOf(it) })
+            val songBatch = m3.firstBatch(InfinitySeed.song(seedSong))
+            val m4 = relaunch(m3)
+            assertTrue(m4.mix.resume(queueOf(songBatch), currentIndex = 0))
+            assertNull(m4.mix.state.value.seed)
+            assertEquals(InfinityWhy.Seed(seedSong.title, start = true), m4.whyOf(seedSong))
         }
 }

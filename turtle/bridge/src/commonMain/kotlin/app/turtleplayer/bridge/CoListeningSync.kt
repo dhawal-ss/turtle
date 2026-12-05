@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlin.time.TimeSource
@@ -82,7 +84,7 @@ class CoListeningSync(
                 }
                 // Saved often: phones kill the app at any time, and what was learned since the last save is lost.
                 if (now != saved) {
-                    guarded("save") { save() }
+                    saveLock.withLock { guarded("save") { save() } }
                     saved = now
                 }
                 requests.forEach { it.complete(Unit) }
@@ -95,9 +97,24 @@ class CoListeningSync(
         scope.launch { events.newEvents.collect { guarded("play") { graph.observePlay(it) } } }
     }
 
-    private suspend fun load() {
+    // Held by each save, and by a restore of Turtle's data until the graph is reloaded, so the graph
+    // from before the restore is never saved over the restored one.
+    private val saveLock = Mutex()
+
+    /** Runs [block] with no save of the graph in between. */
+    suspend fun <T> holdingSaves(block: suspend () -> T): T = saveLock.withLock { block() }
+
+    /** Replaces the graph in memory with the saved one, an empty one included (after a restore). */
+    suspend fun reload() {
+        load(keepWhenEmpty = false)
+    }
+
+    private suspend fun load(keepWhenEmpty: Boolean = true) {
         val (links, songJson) = db.loadCoListening()
-        if (links.isEmpty() && songJson.isEmpty()) return
+        if (links.isEmpty() && songJson.isEmpty()) {
+            if (!keepWhenEmpty) graph.load(CoListeningGraph.Data(emptyList(), emptyList()))
+            return
+        }
         val songs = songJson.mapNotNull { runCatching { json.decodeFromString(SongItem.serializer(), it) }.getOrNull() }
         cache.putAll(songs)
         graph.load(

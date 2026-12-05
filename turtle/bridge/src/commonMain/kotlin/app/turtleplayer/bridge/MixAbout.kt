@@ -2,6 +2,7 @@ package app.turtleplayer.bridge
 
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.TrackKey
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.QueueItem
 import app.turtleplayer.taste.Reason
 import app.turtleplayer.taste.Shelf
@@ -47,6 +48,13 @@ data class MixAbout(
      * shows at most 24 of a mix, only songs it can play, and none the listener hid).
      */
     val knownSongs: Set<String> = emptySet(),
+    /**
+     * Weekly Discovery only: songs it showed in the last weeks that the listener never played, and
+     * that this week's build left out (see [app.turtleplayer.taste.TasteEngine.weeklyHeldBack]). 0 otherwise.
+     */
+    val heldBack: Int = 0,
+    /** The time of week a Right now mix is for; null for every other kind. */
+    val dayPart: DayPart? = null,
 ) {
     companion object {
         const val MAX_TOP_ARTISTS = 3
@@ -60,7 +68,8 @@ internal fun cadenceOf(kind: ShelfKind): ShelfCadence? = when (kind) {
     ShelfKind.WEEKLY_DISCOVERY -> ShelfCadence.WEEKLY
     ShelfKind.FRESH_FOR_YOU -> ShelfCadence.DAILY_FRESH
     ShelfKind.REDISCOVER -> ShelfCadence.DAILY_REDISCOVER
-    ShelfKind.ON_REPEAT, ShelfKind.UP_NEXT, ShelfKind.RADIO -> null
+    // Right now follows the day part (MixAbout.dayPart), not a calendar cadence.
+    ShelfKind.ON_REPEAT, ShelfKind.UP_NEXT, ShelfKind.RADIO, ShelfKind.RIGHT_NOW -> null
 }
 
 /**
@@ -75,13 +84,14 @@ internal fun knownBy(profile: TasteProfile?): (QueueItem) -> Boolean =
 /**
  * Describes [shelf]. Names come from [track] and [artist] (the taste engine's display names, which
  * are suspend); an artist without one falls back to the name written on its tracks. [known] says
- * whether the listener has heard an item (see [knownBy]).
+ * whether the listener has heard an item (see [knownBy]). [heldBack] is carried as given ([MixAbout.heldBack]).
  */
 internal suspend fun mixAbout(
     shelf: Shelf,
     track: suspend (TrackKey) -> String?,
     artist: suspend (ArtistKey) -> String?,
     known: (QueueItem) -> Boolean = knownBy(null),
+    heldBack: Int = 0,
 ): MixAbout {
     val reason = shelf.reason
     val seed =
@@ -92,10 +102,15 @@ internal suspend fun mixAbout(
             is Reason.BecauseYouListened -> track(reason.track)
             else -> null
         }
-    // The mix's own artists first (a Daily Mix names them), then the items' artists by how often they appear.
+    // The mix's own artists first (a Daily Mix or Right now names them), then the items' artists by how often they appear.
     val written = HashMap<ArtistKey, String>()
     shelf.items.forEach { written.getOrPut(it.track.artistKey) { it.track.primaryArtist } }
-    val fromReason = (reason as? Reason.DailyMix)?.let { listOfNotNull(it.seedArtist) + it.topArtists }.orEmpty()
+    val fromReason =
+        when (reason) {
+            is Reason.DailyMix -> listOfNotNull(reason.seedArtist) + reason.topArtists
+            is Reason.RightNow -> reason.artists
+            else -> emptyList()
+        }
     val byCount =
         shelf.items
             .groupingBy { it.track.artistKey }
@@ -125,5 +140,7 @@ internal suspend fun mixAbout(
         total = shelf.items.size,
         seedTie = tie,
         knownSongs = shelf.items.filter(known).mapNotNullTo(HashSet()) { it.track.youtubeId },
+        heldBack = heldBack,
+        dayPart = (reason as? Reason.RightNow)?.part,
     )
 }

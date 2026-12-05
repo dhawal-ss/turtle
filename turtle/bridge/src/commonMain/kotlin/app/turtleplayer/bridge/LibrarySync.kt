@@ -10,14 +10,21 @@ import app.turtleplayer.taste.SavedTrack
 import app.turtleplayer.taste.TrackCatalog
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.toSongItem
+import com.metrolist.shared.model.SongItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -25,16 +32,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** The taste engine's saved songs; [likesComplete] when the LIKED rows are every current like (see [LibrarySync.saved]). */
+data class SavedSongs(
+    val tracks: List<SavedTrack>,
+    val likesComplete: Boolean,
+)
+
 /**
  * Mirrors upstream's song table into our search index and the taste engine's catalog. Songs in the
  * library are indexed as LIBRARY, songs only played before as HISTORY. Re-runs whenever the table
- * changes, so edits, likes and downloads show up without app restarts: the first snapshot at once,
- * later changes debounced.
+ * changes, so edits and downloads show up without app restarts: the first snapshot at once, later
+ * changes debounced.
+ *
+ * Likes come from upstream's like state ([likes], which holds YouTube Music account likes once
+ * synced), not the song table: upstream's like paths do not write `Song.liked`. Each like is dated
+ * by [likeTimes].
  */
 class LibrarySync(
     private val database: () -> MusicDatabase,
     private val library: LocalLibrary,
     private val cache: SongCache,
+    // Read when started, never at construction: upstream's like state is a lazily built object, and a failure there must not stop the sync.
+    private val likes: () -> Flow<List<SongItem>>,
+    private val likeTimes: LikeTimes,
 ) : TrackCatalog {
     private val mutex = Mutex()
     private var byKey: Map<TrackKey, TrackMeta> = emptyMap()
@@ -45,14 +65,31 @@ class LibrarySync(
     private var localIds: Set<String> = emptySet()
     private var storedIds: Set<String> = emptySet()
     private var synced = false
-    private val savedFlow = MutableStateFlow<List<SavedTrack>?>(null)
+    private val savedFlow = MutableStateFlow<SavedSongs?>(null)
+    private val libraryFlow = MutableStateFlow<List<SavedTrack>?>(null)
     private val firstSync = CompletableDeferred<Unit>()
 
+    // The song table's part of [saved], from its latest snapshot.
+    private class Rows(
+        val metaById: Map<String, TrackMeta>,
+        val library: List<SavedTrack>,
+        val likedDates: Map<String, Long>,
+        // The table's own liked rows, used only when upstream's like state cannot be read.
+        val dbLiked: List<SavedTrack>,
+    )
+
+    private val rowsFlow = MutableStateFlow<Rows?>(null)
+
     /**
-     * The listener's liked and library songs (YouTube Music likes sync into the same table), for the
-     * taste engine. Null until the first sync.
+     * The listener's liked and library songs, for the taste engine: one LIKED row per current like in
+     * upstream's like state (a liked library song is LIKED only), one LIBRARY row per other library
+     * song. Null until the first sync. When upstream's like state cannot be read, the song table's
+     * liked rows stand in and [SavedSongs.likesComplete] is false.
      */
-    val saved: StateFlow<List<SavedTrack>?> = savedFlow.asStateFlow()
+    val saved: StateFlow<SavedSongs?> = savedFlow.asStateFlow()
+
+    /** Every library song as a LIBRARY row, liked or not (SaveWatcher's library adds). Null until the first sync. */
+    val librarySongs: StateFlow<List<SavedTrack>?> = libraryFlow.asStateFlow()
 
     /** True once the first full sync finished, so searches never see a half-built index. */
     suspend fun isReady(): Boolean = mutex.withLock { synced }
@@ -64,6 +101,7 @@ class LibrarySync(
 
     @OptIn(FlowPreview::class)
     fun start(scope: CoroutineScope): Job = scope.launch {
+        launch { followLikes() }
         // The first snapshot is mirrored at once (a zero timeout emits immediately), so Home's fresh
         // shelves need not wait out the debounce; later changes stay debounced.
         var first = true
@@ -86,16 +124,22 @@ class LibrarySync(
                 library.upsert(state.first, state.second)
             }
             for (gone in previous.keys - current.keys) library.remove(gone)
-            savedFlow.value = rows.indices.mapNotNull { i ->
-                val song = rows[i].song
-                val kind = when {
-                    song.liked -> SavedKind.LIKED
-                    song.inLibrary != null -> SavedKind.LIBRARY
-                    else -> return@mapNotNull null
-                }
-                val at = (if (song.liked) song.likedDate else null) ?: song.inLibrary ?: song.dateModified ?: song.date
-                SavedTrack(metas[i].second, kind, at?.epochMs() ?: 0L)
-            }.sortedBy { it.meta.key.value }
+            val table = Rows(
+                metaById = rows.indices.associate { rows[it].song.id to metas[it].second },
+                library = rows.indices.mapNotNull { i ->
+                    val at = rows[i].song.inLibrary ?: return@mapNotNull null
+                    SavedTrack(metas[i].second, SavedKind.LIBRARY, at.epochMs())
+                }.sortedBy { it.meta.key.value },
+                likedDates = rows.mapNotNull { r -> r.song.likedDate?.let { r.song.id to it.epochMs() } }.toMap(),
+                dbLiked = rows.indices.mapNotNull { i ->
+                    val song = rows[i].song
+                    if (!song.liked) return@mapNotNull null
+                    val at = song.likedDate ?: song.inLibrary ?: song.dateModified ?: song.date
+                    SavedTrack(metas[i].second, SavedKind.LIKED, at?.epochMs() ?: 0L)
+                },
+            )
+            rowsFlow.value = table
+            libraryFlow.value = table.library
             val local = rows.filter { it.song.isLocal }.mapTo(HashSet()) { it.song.id }
             val stored = rows.filter { it.song.isDownloaded || it.song.isCached }.mapTo(HashSet()) { it.song.id }
             mutex.withLock {
@@ -108,6 +152,58 @@ class LibrarySync(
             }
             firstSync.complete(Unit)
         }
+    }
+
+    /**
+     * Keeps [saved] current with the song table and upstream's likes. A burst of likes (a multi-select
+     * like, an account sync) is debounced so taste rebuilds once; the first value is not.
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun followLikes() {
+        val liked: Flow<List<SongItem>?> =
+            try {
+                likes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                TurtleLog.error("library: could not follow in-app likes", e)
+                flowOf(null)
+            }
+        var first = true
+        val debounced =
+            liked
+                .debounce {
+                    if (first) {
+                        first = false
+                        0L
+                    } else {
+                        LIKE_DEBOUNCE_MS
+                    }
+                }.catch { e ->
+                    if (e is CancellationException) throw e
+                    TurtleLog.error("library: in-app likes stopped; the song table's likes stand in", e)
+                    emit(null)
+                }
+        combine(rowsFlow.filterNotNull(), debounced) { rows, songs -> rows to songs }
+            .collect { (rows, songs) -> savedFlow.value = savedOf(rows, songs) }
+    }
+
+    /** Upstream's likes as LIKED (the song table's metadata first), plus the library songs not liked. */
+    private suspend fun savedOf(
+        rows: Rows,
+        liked: List<SongItem>?,
+    ): SavedSongs {
+        if (liked == null) {
+            val likedKeys = rows.dbLiked.mapTo(HashSet()) { it.meta.key }
+            val tracks = rows.dbLiked + rows.library.filter { it.meta.key !in likedKeys }
+            return SavedSongs(tracks.sortedBy { it.meta.key.value }, likesComplete = false)
+        }
+        val songs = liked.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        val times = likeTimes.observe(songs.map { it.id }, rows.likedDates)
+        val likedRows = songs.map { SavedTrack(rows.metaById[it.id] ?: it.toTrackMeta(), SavedKind.LIKED, times.getValue(it.id)) }
+        val likedKeys = likedRows.mapTo(HashSet()) { it.meta.key }
+        val tracks = likedRows + rows.library.filter { it.meta.key !in likedKeys }
+        return SavedSongs(tracks.sortedBy { it.meta.key.value }, likesComplete = true)
     }
 
     /**
@@ -134,5 +230,6 @@ class LibrarySync(
 
     private companion object {
         const val DEBOUNCE_MS = 2_000L
+        const val LIKE_DEBOUNCE_MS = 300L
     }
 }

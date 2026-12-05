@@ -15,4 +15,7 @@ object TurtleRelease {
 
     /** The releases page people open; the desktop updater links `$RELEASES_PAGE/tag/<tag>`. */
     const val RELEASES_PAGE = "https://github.com/$REPOSITORY/releases"
+
+    /** Turtle's privacy policy (`turtle/docs/privacy.md`), opened from Shell's Privacy settings. */
+    const val PRIVACY_POLICY = "https://github.com/$REPOSITORY/blob/main/turtle/docs/privacy.md"
 }

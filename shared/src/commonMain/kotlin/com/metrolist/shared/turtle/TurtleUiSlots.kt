@@ -99,7 +99,27 @@ object TurtleUiSlots {
 
     /** Shell's panel for upstream's desktop dropdown and context menus; null keeps upstream's. */
     var menuSurface: (@Composable (MenuSurfaceSlot) -> Unit)? = null
+
+    /** One more button in Android's Home top bar, before History and the account; drawn with upstream's own top-bar button. */
+    var homeTopBarAction: TopBarActionSlot? = null
+
+    /**
+     * True where Android's floating buttons (new playlist, identify a song, shuffle) should not show:
+     * Shell's TV layout, where a remote cannot reach them. Read as Compose state; null keeps upstream's.
+     */
+    var floatingActionsHidden: (() -> Boolean)? = null
 }
+
+/**
+ * A top-bar button: its [icon], its name for screen readers and what a tap does. [modifier] is put
+ * on upstream's button, so Shell can give it a focus handle and its own focus mark on a TV.
+ */
+class TopBarActionSlot(
+    val icon: ImageVector,
+    val label: @Composable () -> String,
+    val modifier: @Composable () -> Modifier = { Modifier },
+    val onClick: () -> Unit,
+)
 
 /** Everything upstream's HomeContent receives that our Home needs; callbacks keep upstream's wiring. */
 class HomeSlot(

@@ -8,6 +8,7 @@ import app.turtleplayer.search.EditDistance
 import app.turtleplayer.search.TypoTolerance
 import app.turtleplayer.search.ArtistResult
 import app.turtleplayer.search.HistoryAffinityProvider
+import app.turtleplayer.search.Intent
 import app.turtleplayer.search.LocalLibrary
 import app.turtleplayer.search.OnlineAlbum
 import app.turtleplayer.search.OnlineArtist
@@ -148,6 +149,19 @@ class TurtleSearch(
      */
     suspend fun local(query: String, playable: Set<String>? = null): SearchSummaryPage? =
         rerank(query, SearchSummaryPage(emptyList()), playable)
+
+    /**
+     * [query], trimmed, when our engine reads it as a mood phrase ("rainy sunday jazz"), so search can
+     * offer an Infinity Mix from it; null otherwise. The parse uses the library's names, so a library
+     * artist called "Chill" stays an artist. No network call.
+     */
+    suspend fun moodPhrase(query: String): String? {
+        val q = query.trim()
+        if (q.isEmpty()) return null
+        // A submitted query: whole words, so no last word matches a name as a prefix.
+        val parsed = SearchEngine(library = library).parse("$q ")
+        return q.takeIf { parsed.intent == Intent.MOOD && parsed.mood != null }
+    }
 
     /** Songs, artists and albums: what our engine ranks. Anything else (playlists, podcasts) passes through. */
     private fun isRanked(item: YTItem): Boolean = item is SongItem || item is ArtistItem || item is AlbumItem

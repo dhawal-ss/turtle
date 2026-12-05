@@ -5,6 +5,7 @@ import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
 import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.EventSource
+import app.turtleplayer.events.HistoryLens
 import app.turtleplayer.events.ListeningWindow
 import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.PlayEventStore
@@ -15,7 +16,9 @@ import app.turtleplayer.events.imports.ExportFile
 import app.turtleplayer.events.imports.PlayerHistoryImporter
 import app.turtleplayer.events.imports.SpotifyHistoryImporter
 import app.turtleplayer.taste.CatalogWithObserved
+import app.turtleplayer.taste.ClusterSteer
 import app.turtleplayer.taste.CoListeningGraph
+import app.turtleplayer.taste.PlayOrigin
 import app.turtleplayer.taste.PlayPlace
 import app.turtleplayer.taste.Reason
 import app.turtleplayer.taste.RecommendationSource
@@ -24,6 +27,7 @@ import app.turtleplayer.taste.ShelfKind
 import app.turtleplayer.taste.SurfaceTag
 import app.turtleplayer.taste.TasteConfig
 import app.turtleplayer.taste.TasteEngine
+import app.turtleplayer.taste.steer
 import com.metrolist.shared.api.searchSummaryOverride
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.db.MusicDatabase
@@ -150,6 +154,7 @@ class TurtleRuntimeTest {
                     continueRadio = continueRadio,
                     listening = get(),
                     historyImportWaitMs = historyImportWaitMs,
+                    songWhys = get(),
                 )
             }
         }
@@ -387,6 +392,33 @@ class TurtleRuntimeTest {
         }
 
     @Test
+    fun yourTasteNamesThinHistoryAndALessCornerCanBeShownAgain() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+
+            // A fresh profile has no corners yet, and the page says how far it has to go.
+            TurtleBridge.loadTasteClusters()
+            val state = TurtleBridge.tasteClusters.value
+            assertEquals(TasteClustersStatus.FEW_PLAYS, state.status)
+            assertEquals(0, state.finishedPlays)
+            assertEquals(TasteConfig().coldStartPlays, state.playsNeeded)
+            assertFalse(TurtleBridge.steerCluster("0:nobody", ClusterSteer.LESS), "a corner the page never showed was steered")
+
+            // A corner marked Less of this is listed on the Hidden page, and Show again takes it back.
+            val taste = koin.get<TasteEngine>()
+            taste.updateControls { it.steer(FloatArray(64) { i -> if (i == 3) 1f else 0f }, ClusterSteer.LESS) }
+            val anchor = taste.listenerControls.mutedClusters.single()
+            // Show again on something not hidden changes nothing, but publishes the list.
+            TurtleBridge.undoHidden(HiddenEntry(HiddenKind.MIX, "mix:nobody", "Nobody Mix"))
+            val listed = TurtleBridge.hidden.value.single { it.kind == HiddenKind.CLUSTER }
+            assertEquals(anchor.hiddenKey(), listed.key)
+            TurtleBridge.undoHidden(listed)
+            assertTrue(taste.listenerControls.mutedClusters.isEmpty())
+            assertTrue(TurtleBridge.hidden.value.none { it.kind == HiddenKind.CLUSTER })
+        }
+
+    @Test
     fun undoOfARepeatMarkKeepsTheEarlierOne() =
         runBlocking {
             hiddenEntriesState.value = emptyList()
@@ -602,6 +634,76 @@ class TurtleRuntimeTest {
         labelVersion = if (source == EventSource.LOCAL) PlayEvent.LABEL_VERSION else null,
     )
 
+    /** Every ranked radio song names the station's song, and only a song never played is called new. */
+    @Test
+    fun radioSongsSayWhichRadioTheyCameFrom() =
+        runBlocking {
+            songWhysFlow.value = SongWhyMap()
+            val koin = bootTurtle()
+            koin.get<TurtleRuntime>().start()
+            val station = song("b1", "Station Song", "Station Artist")
+            koin.get<SongCache>().putAll(listOf(station))
+            val heard = song("x1", "One", "Artist X")
+            koin.get<SqlitePlayEventStore>().appendAll(listOf(finishedPlay(heard.toTrackMeta(), 1)))
+            koin.get<TasteEngine>().refresh()
+
+            val ranked = TurtleBridge.rankRadio(page(heard, song("y1", "Two", "Artist Y"), song("z1", "Three", "Artist Z")), seedId = station.id)
+
+            assertEquals(setOf("x1", "y1", "z1"), ranked.ids().toSet())
+            val whys = TurtleBridge.songWhys.value
+            for (id in ranked.ids()) {
+                val why = assertNotNull(whys[id], "no reason for $id")
+                assertEquals(PlayPlace.RADIO, why.place)
+                assertEquals(Reason.UpstreamRadio(station.toTrackMeta().key), why.reason)
+                assertEquals("Station Song", why.subject)
+                assertEquals(Served.RANKED, why.served)
+                assertFalse(why.canDismiss)
+            }
+            assertEquals(false, whys["x1"]?.newToYou, "a song played yesterday called new")
+            assertEquals(true, whys["y1"]?.newToYou)
+        }
+
+    /** A page kept in upstream's order still says which radio it is from, but never that Turtle ranked it. */
+    @Test
+    fun slowRadioIsStillLabelledButNotClaimedRanked() =
+        runBlocking {
+            songWhysFlow.value = SongWhyMap()
+            val koin = bootTurtle(rankTimeoutMs = 0)
+            val station = song("b2", "Slow Station", "Station Artist")
+            koin.get<SongCache>().putAll(listOf(station))
+
+            val kept = TurtleBridge.rankRadio(page(song("x2", "One", "Artist X"), song("y2", "Two", "Artist Y")), seedId = station.id)
+
+            assertEquals(listOf("x2", "y2"), kept.ids())
+            for (id in kept.ids()) {
+                val why = assertNotNull(TurtleBridge.songWhys.value[id], "no reason for $id")
+                assertEquals(Served.TIMEOUT, why.served)
+                assertNull(why.newToYou)
+                assertEquals("Slow Station", why.subject)
+            }
+        }
+
+    @Test
+    fun notForReasonSuppressesAndUndoes() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val taste = koin.get<TasteEngine>()
+            val reason = Reason.UpstreamRadio(TrackKey.youtube("seed1"))
+            fun listed() = TurtleBridge.hidden.value.firstOrNull { it.kind == HiddenKind.MIX && it.key == reason.key }
+
+            assertTrue(TurtleBridge.notForReason(reason, "Added by Turtle · like Seed"))
+            assertTrue("upstream:yt:seed1" in taste.controls.suppressedReasons)
+            withTimeout(30_000) { while (listed() == null) delay(20) }
+            assertEquals("Added by Turtle · like Seed", listed()?.title)
+            // Already dismissed: a second tap changes nothing, so its Undo must not take the first back.
+            assertFalse(TurtleBridge.notForReason(reason, "Added by Turtle · like Seed"))
+
+            TurtleBridge.undoNotForReason(reason)
+            assertFalse(reason.key in taste.controls.suppressedReasons)
+            withTimeout(30_000) { while (listed() != null) delay(20) }
+        }
+
     @Test
     fun removeFromYourListeningDropsASongFromTasteAndThePage() =
         runBlocking {
@@ -635,6 +737,53 @@ class TurtleRuntimeTest {
                     s
                 }
             assertTrue(assertNotNull(after.data).songs.none { it.entry.track.title == "Forget Me" })
+        }
+
+    @Test
+    fun dontLearnFromThisLeavesPlaysOutOfTasteButOnTheListeningPage() =
+        runBlocking {
+            val koin = bootTurtle()
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            val store = koin.get<SqlitePlayEventStore>()
+            val kids = TrackMeta(TrackKey.youtube("kids1"), "Baby Song", listOf("Kids Band"), durationMs = 200_000, youtubeId = "kids1")
+            val mine = TrackMeta(TrackKey.youtube("mine1"), "My Song", listOf("My Band"), durationMs = 200_000, youtubeId = "mine1")
+            val other = TrackMeta(TrackKey.youtube("other1"), "Other Song", listOf("Other Band"), durationMs = 200_000, youtubeId = "other1")
+            val fromKids = SurfaceTag.format(PlayOrigin(PlayPlace.PLAYLIST, row = HistoryLens.playlistRow("PLkids")))
+            store.appendAll(
+                listOf(
+                    finishedPlay(kids, 1).copy(surface = Surface.PLAYLIST, surfaceDetail = fromKids),
+                    finishedPlay(kids, 2).copy(surface = Surface.PLAYLIST, surfaceDetail = fromKids),
+                    finishedPlay(mine, 1),
+                    finishedPlay(other, 1),
+                ),
+            )
+            val taste = koin.get<TasteEngine>()
+            taste.refresh()
+            assertNotNull(taste.profile().tracks[kids.key])
+            assertNotNull(taste.profile().artists[kids.artistKey])
+
+            // The playlist, as its page passes a YouTube browse id.
+            assertEquals(2, TurtleBridge.dontLearnFromPlaylist("VLPLkids", "Kids", null))
+            assertNull(taste.profile().tracks[kids.key], "taste still learns from the playlist")
+            assertNull(taste.profile().artists[kids.artistKey])
+            assertNotNull(taste.profile().tracks[other.key])
+            // A song, from Now Playing.
+            assertEquals(1, TurtleBridge.dontLearnFromSong(song("mine1", "My Song", "My Band")))
+            assertNull(taste.profile().tracks[mine.key])
+            assertEquals(listOf(NotLearnedKind.SONG, NotLearnedKind.PLAYLIST), TurtleBridge.notLearned.value.map { it.kind })
+
+            // The listening page still counts every play.
+            val summary = assertNotNull(koin.get<TurtleListening>().summarize(ListeningWindow.ALL, force = true).data)
+            assertEquals(2, summary.songs.single { it.entry.track.title == "Baby Song" }.entry.listens)
+            assertEquals(1, summary.songs.single { it.entry.track.title == "My Song" }.entry.listens)
+
+            // Learn again: taste reads them at once.
+            assertTrue(TurtleBridge.learnAgain(TurtleBridge.notLearned.value.first { it.kind == NotLearnedKind.PLAYLIST }))
+            assertNotNull(taste.profile().tracks[kids.key])
+            assertTrue(runtime.learnAgain(NotLearnedKind.SONG, TurtleBridge.learnSongKey(song("mine1", "My Song", "My Band"))))
+            assertNotNull(taste.profile().tracks[mine.key])
+            assertTrue(TurtleBridge.notLearned.value.isEmpty())
         }
 
     /** A play in upstream's own history, [daysAgo] days ago (upstream stores UTC wall time). */

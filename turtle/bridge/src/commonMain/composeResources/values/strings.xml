@@ -10,5 +10,14 @@
     <string name="turtle_shelf_weekly_discovery">Weekly discovery</string>
     <string name="turtle_shelf_fresh_for_you">Fresh for you</string>
     <string name="turtle_shelf_rediscover">Rediscover</string>
+    <!-- Right now: the time of week the mix is for. -->
+    <string name="turtle_shelf_right_now_weekday_night">Weekday night</string>
+    <string name="turtle_shelf_right_now_weekday_morning">Weekday morning</string>
+    <string name="turtle_shelf_right_now_weekday_afternoon">Weekday afternoon</string>
+    <string name="turtle_shelf_right_now_weekday_evening">Weekday evening</string>
+    <string name="turtle_shelf_right_now_weekend_night">Weekend night</string>
+    <string name="turtle_shelf_right_now_weekend_morning">Weekend morning</string>
+    <string name="turtle_shelf_right_now_weekend_afternoon">Weekend afternoon</string>
+    <string name="turtle_shelf_right_now_weekend_evening">Weekend evening</string>
     <string name="turtle_shelf_label">Made for you by Turtle</string>
 </resources>

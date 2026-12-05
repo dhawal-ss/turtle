@@ -13,9 +13,19 @@ import app.turtleplayer.bridge.generated.resources.turtle_shelf_fresh_for_you
 import app.turtleplayer.bridge.generated.resources.turtle_shelf_label
 import app.turtleplayer.bridge.generated.resources.turtle_shelf_on_repeat
 import app.turtleplayer.bridge.generated.resources.turtle_shelf_rediscover
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekday_afternoon
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekday_evening
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekday_morning
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekday_night
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekend_afternoon
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekend_evening
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekend_morning
+import app.turtleplayer.bridge.generated.resources.turtle_shelf_right_now_weekend_night
 import app.turtleplayer.bridge.generated.resources.turtle_shelf_weekly_discovery
+import app.turtleplayer.core.Clock
 import app.turtleplayer.core.HOUR_MS
 import app.turtleplayer.events.PlayEventStore
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.PlayOrigin
 import app.turtleplayer.taste.PlayPlace
 import app.turtleplayer.taste.Reason
@@ -33,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import kotlin.concurrent.Volatile
 
@@ -52,6 +63,8 @@ class TurtleHomeShelves(
     private val events: PlayEventStore,
     private val cache: SongCache,
     private val db: SqlitePlayEventStore,
+    /** Milliseconds from an epoch time to the next day part (00, 06, 12, 18 local), when Right now changes. */
+    private val untilDayPartChangeMs: (Long) -> Long = { REFRESH_INTERVAL_MS },
 ) {
     var shelves: List<HomeShelf> by mutableStateOf(emptyList())
         private set
@@ -117,7 +130,8 @@ class TurtleHomeShelves(
         }
         scope.launch {
             while (true) {
-                delay(REFRESH_INTERVAL_MS)
+                // Every two hours, and just after each day part starts, so Right now turns over on time.
+                delay(minOf(REFRESH_INTERVAL_MS, untilDayPartChangeMs(Clock.System.nowMs()) + DAY_PART_SLACK_MS))
                 refresh()
             }
         }
@@ -179,7 +193,9 @@ class TurtleHomeShelves(
 
     private suspend fun publishLocked(fromEngine: List<Shelf>) {
         val label = getString(Res.string.turtle_shelf_label)
-        val built = fromEngine.mapIndexedNotNull { index, shelf -> toHomeShelf(shelf, index, label) }
+        // Daily Mixes are numbered among themselves, so a Right now card before them does not shift "Daily Mix 1".
+        var daily = 0
+        val built = fromEngine.mapNotNull { shelf -> toHomeShelf(shelf, if (shelf.kind == ShelfKind.DAILY_MIX) daily++ else 0, label) }
         val shown = built.mapTo(HashSet()) { it.key }
         val onHome = fromEngine.associateBy { homeKey(it) }.filterKeys { it in shown }
         engineShelves = onHome
@@ -188,7 +204,11 @@ class TurtleHomeShelves(
             try {
                 // Known songs are counted against the profile as it is now, never taken from the mix's planned familiar share.
                 val known = knownBy(taste.profile())
-                onHome.mapValues { (_, shelf) -> mixAbout(shelf, { taste.displayName(it) }, { taste.displayName(it) }, known) }
+                val heldBack = taste.weeklyHeldBack()
+                onHome.mapValues { (_, shelf) ->
+                    val held = if (shelf.kind == ShelfKind.WEEKLY_DISCOVERY) heldBack else 0
+                    mixAbout(shelf, { taste.displayName(it) }, { taste.displayName(it) }, known, heldBack = held)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -286,13 +306,35 @@ class TurtleHomeShelves(
         ShelfKind.WEEKLY_DISCOVERY -> getString(Res.string.turtle_shelf_weekly_discovery)
         ShelfKind.FRESH_FOR_YOU -> getString(Res.string.turtle_shelf_fresh_for_you)
         ShelfKind.REDISCOVER -> getString(Res.string.turtle_shelf_rediscover)
+        ShelfKind.RIGHT_NOW -> (shelf.reason as? Reason.RightNow)?.part?.let { getString(rightNowTitle(it)) }
         else -> null
     }
+
+    /** "Weekday morning", "Weekend evening": the time of week a Right now mix is for. */
+    private fun rightNowTitle(part: DayPart): StringResource =
+        if (part.weekend) {
+            when (part.hourBucket) {
+                0 -> Res.string.turtle_shelf_right_now_weekend_night
+                1 -> Res.string.turtle_shelf_right_now_weekend_morning
+                2 -> Res.string.turtle_shelf_right_now_weekend_afternoon
+                else -> Res.string.turtle_shelf_right_now_weekend_evening
+            }
+        } else {
+            when (part.hourBucket) {
+                0 -> Res.string.turtle_shelf_right_now_weekday_night
+                1 -> Res.string.turtle_shelf_right_now_weekday_morning
+                2 -> Res.string.turtle_shelf_right_now_weekday_afternoon
+                else -> Res.string.turtle_shelf_right_now_weekday_evening
+            }
+        }
 
     private companion object {
         const val MIN_ITEMS = 4
         const val MAX_ITEMS = 24
         const val PLAYS_PER_REFRESH = 8
         const val REFRESH_INTERVAL_MS = 2 * HOUR_MS
+
+        /** Refreshes this long after a day part starts, so the clock is surely past the boundary. */
+        const val DAY_PART_SLACK_MS = 60_000L
     }
 }
