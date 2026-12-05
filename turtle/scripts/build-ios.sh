@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Builds Turtle's unsigned IPA (dist/Turtle.ipa) for sideloading. Needs a Mac with Xcode.
+# With --simulator it builds dist/Turtle.app for the iOS simulator instead (a debug build for an
+# Apple Silicon Mac), which turtle/scripts/ios-smoke.sh installs and starts.
 #
 # The app is upstream's Xcode project. Editing it would cost hook lines (turtle/HOOKS.md) and would
 # conflict at every upstream merge, so this script copies iosApp/ into build/turtle-ios/ and changes
@@ -7,6 +9,13 @@
 # Compose entry is Turtle's, and the name, id and version are Turtle's. Each change names the exact
 # text it expects, and the build stops when upstream has moved that text.
 set -euo pipefail
+
+mode="ipa"
+case "${1:-}" in
+  "") ;;
+  --simulator) mode="simulator" ;;
+  *) echo "build-ios: unknown option $1 (the only one is --simulator)" >&2; exit 1 ;;
+esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$root/build/turtle-ios"
@@ -49,6 +58,29 @@ replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_NAME = Metrolist' 
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id"
 replace "$work/iosApp/Configuration/Info.plist" '<string>Metrolist</string>' "<string>$app_name</string>"
 replace "$work/iosApp/Configuration/Info.plist" '<string>METROLIST_VERSION</string>' "<string>$version</string>"
+
+if [[ "$mode" == "simulator" ]]; then
+  echo "build-ios: building $app_name $version ($bundle_id) for the simulator"
+  xcodebuild build \
+    -project "$work/iosApp/iosApp.xcodeproj" \
+    -scheme iosApp \
+    -configuration Debug \
+    -destination 'generic/platform=iOS Simulator' \
+    -derivedDataPath "$work/DerivedData" \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGN_IDENTITY="" \
+    ARCHS=arm64 \
+    ONLY_ACTIVE_ARCH=NO \
+    COMPILER_INDEX_STORE_ENABLE=NO
+  app="$(find "$work/DerivedData/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name "*.app" -type d | head -n 1)"
+  [[ -n "$app" && -d "$app" ]] || { echo "build-ios: the build left no .app" >&2; exit 1; }
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == "$bundle_id" ]]
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" == "$version" ]]
+  rm -rf "$dist/$app_name.app"
+  cp -R "$app" "$dist/$app_name.app"
+  echo "build-ios: $dist/$app_name.app"
+  exit 0
+fi
 
 archive="$work/$app_name.xcarchive"
 echo "build-ios: archiving $app_name $version ($bundle_id), unsigned"

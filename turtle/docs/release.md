@@ -239,11 +239,13 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
   `iosApp/` into `build/` and, in the copy, points it at the framework `:turtle-ui` builds and sets
   the name (Turtle), the id (`app.turtleplayer`) and the version from `branding.properties`. No
   hook line is spent on it. The engines, the bridge and Shell compile for iOS on GitHub's Mac
-  (`turtle-ios.yml`), and the engines pass their tests on the simulator. As of 5 Dec 2026 the app
-  itself has not been built or run: the first device link ran out of memory on the 7 GB runner,
-  and on the 14 GB one it ran out again after 52 minutes: the release link is one whole-program
-  pass. The job now tries two ways to fit it (per-library release caches, and a larger heap); see
-  the comments in `turtle-ios.yml`. Nothing has run on a simulator, an iPhone or an iPad.
+  (`turtle-ios.yml`), and the engines pass their tests on the simulator. On 5 Dec 2026 the same
+  workflow built the unsigned `Turtle.ipa` for the first time (34 MB), on GitHub's 14 GB Intel
+  Mac. Upstream's whole-program release link does not fit there, so the job turns on the Kotlin
+  plugin's per-library release caches (`kotlin.internal.native.enableReleaseBinaryCache`, set on
+  the runner only); see the comments in `turtle-ios.yml`. A build on a Mac with 24 GB or more can
+  leave that off. Nothing has run on a simulator, an iPhone or an iPad yet; the workflow's
+  simulator job is there to change the first of those.
 - Turtle ships no IPA today. For a release, add an `ios` job to `turtle-release.yml` that runs
   `build-ios.sh`, and publish a Turtle-branded AltStore/SideStore source in place of the Metrolist
   one that `scripts/generate_altstore_source.py` writes.
@@ -260,7 +262,7 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | Windows | `Turtle-windows-x64.zip` | Unzip and run |
 | macOS | `Turtle-macos-arm64.dmg` (Apple Silicon) and `Turtle-macos-x64.dmg` (Intel), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
-| iOS | Nothing yet | The code compiles for iOS; the app has not been built or run; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
+| iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac (5 Dec); it has not been run; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 
 On macOS and Linux the app and its window are still named Metrolist in places, as on Windows (the
 rename is in the table below). A signed release still goes through `turtle-release.yml`, which
