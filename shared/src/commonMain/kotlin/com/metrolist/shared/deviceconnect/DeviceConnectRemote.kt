@@ -438,7 +438,10 @@ class DeviceConnectRemote(
         startingDefaultPlayback = false
         port?.setExternalReportingEnabled(enabled = false, session = null)
         port?.setAudioOutputEnabled(false)
-        port?.setControllerPlayback((snapshot?.playback ?: DcLocalPlaybackState()).copy(positionMs = snapshot?.playback?.positionMs ?: 0L))
+        port?.setControllerPlayback(
+            (snapshot?.playback ?: DcLocalPlaybackState()).copy(positionMs = snapshot?.playback?.positionMs ?: 0L),
+            provisional = true,
+        )
         startPendingTimeout(deviceId)
     }
 
@@ -598,6 +601,7 @@ class DeviceConnectRemote(
     ) {
         val snapshot = message.snapshot ?: return
         if (isFollowing && peerId == state.value.targetId) {
+            if (message.sessionId != state.value.sessionId || snapshot.sessionId != message.sessionId) return
             receiveTransferBack(snapshot)
             return
         }
@@ -629,6 +633,7 @@ class DeviceConnectRemote(
         canonical = adopted
         controllers += peerId
         publishState()
+        if (adopted.playback.explicitRadioQueue && adopted.playback.queue.displayedItems.size == 1) port?.onExplicitRadioRequest()
         applyCanonical(adopted, seek = true)
         broadcastSnapshot()
     }
@@ -646,7 +651,10 @@ class DeviceConnectRemote(
         playback?.setControllerPlayback(null)
         playback?.setExternalReportingEnabled(enabled = true, session = snapshot.playback.scrobbleSession)
         playback?.setAudioOutputEnabled(true)
-        if (playback != null) playback.apply(snapshot, snapshot.playback.positionMs) { port === playback && !isActive }
+        if (playback != null) {
+            if (snapshot.playback.explicitRadioQueue && snapshot.playback.queue.displayedItems.size == 1) playback.onExplicitRadioRequest()
+            playback.apply(snapshot, snapshot.playback.positionMs) { port === playback && !isActive }
+        }
     }
 
     private suspend fun handlePull(
@@ -698,7 +706,11 @@ class DeviceConnectRemote(
     ) {
         val current = canonical ?: return
         if ((command.isQueueIndexed() && expectedQueue != current.queueRevision) ||
-            (command.action == DcPlaybackAction.REPLACE_CURRENT && command.expectedTrackRevision != current.trackRevision)
+            (command.action == DcPlaybackAction.REPLACE_CURRENT && command.expectedTrackRevision != current.trackRevision) ||
+            (
+                command.action == DcPlaybackAction.REMOVE && command.expectedTrackRevision != null &&
+                    command.expectedTrackRevision != current.trackRevision
+            )
         ) {
             commandError(sender, DcSyncError.STALE_QUEUE)
             if (sender != localDeviceId()) sendSnapshot(sender)
@@ -711,7 +723,10 @@ class DeviceConnectRemote(
                 return
             }
         val playback = if (change.playback.queue === current.playback.queue) change.playback else wireQueueCache.sanitize(change.playback)
-        val queueChanged = !sameDcQueue(current.playback.queue, playback.queue)
+        val queueChanged =
+            !sameDcQueue(current.playback.queue, playback.queue) ||
+                current.playback.explicitRadioQueue != playback.explicitRadioQueue ||
+                current.playback.recommendationsLocked != playback.recommendationsLocked
         if (!(if (queueChanged) validDcPlayback(playback) else validDcPlaybackScalars(playback))) {
             commandError(sender, DcSyncError.INVALID_MESSAGE)
             return
@@ -738,6 +753,7 @@ class DeviceConnectRemote(
             val target = port ?: return commandError(sender, DcSyncError.UNAVAILABLE)
             target.setVolume(playback.volume)
         }
+        if (command.action == DcPlaybackAction.REPLACE_QUEUE && command.explicitRadioQueue) port?.onExplicitRadioRequest()
         canonical = updated
         publishState()
         if (command.action != DcPlaybackAction.VOLUME) applyCanonical(updated, seek = seek)
@@ -772,6 +788,7 @@ class DeviceConnectRemote(
         val playingChanged = applyJob?.isActive != true && local.ready && local.playing != current.playback.playing
         val changed =
             queueChanged || trackChanged || local.repeatMode != current.playback.repeatMode ||
+                local.recommendationsLocked != current.playback.recommendationsLocked ||
                 local.title != current.playback.title || local.ready != current.playback.ready || local.volume != current.playback.volume ||
                 local.pitch != current.playback.pitch || playingChanged ||
                 (local.durationMs > 0L && local.durationMs != current.playback.durationMs)
@@ -826,7 +843,9 @@ class DeviceConnectRemote(
         canonical = updated
         publishState()
         port?.acknowledge(updated)
-        if (queueChanged || local.title != current.playback.title) {
+        if (queueChanged || local.title != current.playback.title ||
+            local.recommendationsLocked != current.playback.recommendationsLocked
+        ) {
             broadcastSnapshot()
         } else {
             broadcastUpdate(trackChanged = trackChanged)
@@ -1083,6 +1102,7 @@ class DeviceConnectRemote(
         tickJob = null
         extendJob?.cancel()
         extendJob = null
+        _state.value = DcSyncState(playbackAvailable = port != null, error = error)
         try {
             port?.setControllerPlayback(null)
             if (pause) port?.setPlaying(false)
@@ -1093,7 +1113,6 @@ class DeviceConnectRemote(
             wireQueueCache.clear()
             controllers.clear()
             lastEndedTrack = -1L
-            _state.value = DcSyncState(playbackAvailable = port != null, error = error)
         }
     }
 

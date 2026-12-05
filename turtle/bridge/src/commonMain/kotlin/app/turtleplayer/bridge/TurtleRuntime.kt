@@ -593,7 +593,8 @@ class TurtleRuntime(
     /** A like made anywhere in the app becomes a taste signal for the song playing now. */
     private suspend fun watchLikes() {
         var previous: Set<String>? = null
-        settledSnapshotFlow { SongLikeState.likedSongIds }.collect { liked ->
+        // A flow of upstream's since its merge of 5 Dec 2026; it was Compose state, read through settledSnapshotFlow.
+        SongLikeState.likedSongIds.collect { liked ->
             val before = previous
             previous = liked
             if (before == null) return@collect

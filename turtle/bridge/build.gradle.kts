@@ -43,6 +43,7 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.okhttp)
+            implementation(libs.ktor.client.mock)
             // The tests open real databases; see the exclusion on :shared below.
             implementation(libs.sqlite.jdbc)
         }

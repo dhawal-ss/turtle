@@ -12,6 +12,7 @@ import androidx.room3.Upsert
 import com.metrolist.shared.constants.AlbumSortType
 import com.metrolist.shared.constants.ArtistSortType
 import com.metrolist.shared.constants.SongSortType
+import com.metrolist.shared.db.REPAIR_SONG_PLAY_TIMES_SQL
 import com.metrolist.shared.db.entities.Album
 import com.metrolist.shared.db.entities.AlbumArtistMap
 import com.metrolist.shared.db.entities.AlbumEntity
@@ -20,6 +21,7 @@ import com.metrolist.shared.db.entities.ArtistEntity
 import com.metrolist.shared.db.entities.EpisodeListeningProgress
 import com.metrolist.shared.db.entities.PlaylistSongMap
 import com.metrolist.shared.db.entities.PodcastEntity
+import com.metrolist.shared.db.entities.RelatedSongMap
 import com.metrolist.shared.db.entities.Song
 import com.metrolist.shared.db.entities.SongAlbumMap
 import com.metrolist.shared.db.entities.SongArtistMap
@@ -39,19 +41,22 @@ data class SongCustomMetadata(
     val customArtist: String?,
 )
 
-data class SongLibraryMembership(
+data class SongMetadataValues(
     val id: String,
+    val title: String,
+    val customTitle: String?,
+    val customArtist: String?,
+    val duration: Long,
     val inLibrary: Boolean,
+    val artistId: String?,
+    val artistName: String?,
+    val artistThumbnail: String?,
+    val artistIsLocal: Boolean?,
 )
 
 data class SongPlayTime(
     val id: String,
     val totalPlayTime: Long,
-)
-
-data class SongDuration(
-    val id: String,
-    val duration: Long,
 )
 
 private const val SQLITE_MAX_BIND_PARAMETERS = 999
@@ -197,11 +202,8 @@ interface SongDao {
     @Query("DELETE FROM album_artist_map WHERE albumId = :albumId")
     suspend fun clearAlbumArtists(albumId: String)
 
-    @Transaction
-    @Query(
-        "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND inLibrary IS NOT NULL ORDER BY inLibrary",
-    )
-    fun artistSongsByCreateDateAsc(artistId: String): Flow<List<Song>>
+    @Query("DELETE FROM song_artist_map WHERE songId IN (:songIds)")
+    suspend fun clearSongArtists(songIds: List<String>)
 
     @Transaction
     @Query(
@@ -417,7 +419,24 @@ interface SongDao {
 
     @Transaction
     @Query(
-        "SELECT * FROM album WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND song.inLibrary IS NOT NULL) ORDER BY rowId",
+        """
+        SELECT album.*,
+               (SELECT MIN(song.inLibrary)
+                FROM song
+                WHERE song.id IN (
+                    SELECT direct.id FROM song AS direct WHERE direct.albumId = album.id
+                    UNION
+                    SELECT songId FROM song_album_map WHERE albumId = album.id
+                )) AS firstSongAddedAt,
+               (SELECT SUM(song.totalPlayTime)
+                FROM song
+                WHERE song.albumId = album.id) AS timeListened
+        FROM album
+        WHERE album.inLibrary IS NOT NULL OR EXISTS (
+            SELECT 1 FROM song WHERE song.albumId = album.id AND song.inLibrary IS NOT NULL
+        )
+        ORDER BY rowId
+        """,
     )
     fun albumsByCreateDateAsc(): Flow<List<Album>>
 
@@ -463,6 +482,13 @@ interface SongDao {
     @Query(
         """
         SELECT album.*,
+               (SELECT MIN(song.inLibrary)
+                FROM song
+                WHERE song.id IN (
+                    SELECT direct.id FROM song AS direct WHERE direct.albumId = album.id
+                    UNION
+                    SELECT songId FROM song_album_map WHERE albumId = album.id
+                )) AS firstSongAddedAt,
                (SELECT SUM(song.totalPlayTime)
                 FROM song
                 WHERE song.albumId = album.id) AS timeListened
@@ -512,13 +538,13 @@ interface SongDao {
         SELECT song.* FROM song
         WHERE song.inLibrary IS NOT NULL
           AND (
-              song.title LIKE '%' || :query || '%'
-              OR song.customTitle LIKE '%' || :query || '%'
-              OR song.customArtist LIKE '%' || :query || '%'
-              OR song.albumName LIKE '%' || :query || '%'
+              song.title LIKE '%' || :escapedQuery || '%' ESCAPE '!'
+              OR song.customTitle LIKE '%' || :escapedQuery || '%' ESCAPE '!'
+              OR song.customArtist LIKE '%' || :escapedQuery || '%' ESCAPE '!'
+              OR song.albumName LIKE '%' || :escapedQuery || '%' ESCAPE '!'
               OR EXISTS (
                   SELECT 1 FROM song_artist_map sam JOIN artist a ON a.id = sam.artistId
-                  WHERE sam.songId = song.id AND a.name LIKE '%' || :query || '%'
+                  WHERE sam.songId = song.id AND a.name LIKE '%' || :escapedQuery || '%' ESCAPE '!'
               )
           )
         ORDER BY
@@ -529,7 +555,7 @@ interface SongDao {
         """,
     )
     suspend fun contentMatchedSongs(
-        query: String,
+        escapedQuery: String,
         limit: Int,
         offset: Int,
         descending: Boolean,
@@ -656,6 +682,12 @@ interface SongDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(song: SongEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(map: RelatedSongMap): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM related_song_map WHERE songId = :songId)")
+    suspend fun hasRelatedSongs(songId: String): Boolean
+
     @Update
     suspend fun update(song: SongEntity)
 
@@ -674,18 +706,26 @@ interface SongDao {
     @Query("SELECT customTitle, customArtist FROM song WHERE id = :songId")
     suspend fun songCustomMetadata(songId: String): SongCustomMetadata?
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE customTitle IS NOT NULL OR customArtist IS NOT NULL")
-    fun allSongsWithCustomMetadata(): Flow<List<Song>>
-
-    @Query("SELECT id, duration FROM song WHERE duration > 0")
-    fun knownSongDurations(): Flow<List<SongDuration>>
-
-    @Query("SELECT id, inLibrary IS NOT NULL AS inLibrary FROM song")
-    fun songLibraryMemberships(): Flow<List<SongLibraryMembership>>
+    @Query(
+        """
+        SELECT song.id, song.title, song.customTitle, song.customArtist, song.duration,
+               song.inLibrary IS NOT NULL AS inLibrary,
+               artist.id AS artistId, artist.name AS artistName,
+               artist.thumbnailUrl AS artistThumbnail, artist.isLocal AS artistIsLocal
+        FROM song
+        LEFT JOIN song_artist_map ON song_artist_map.songId = song.id
+            AND (song.customTitle IS NOT NULL OR song.customArtist IS NOT NULL)
+        LEFT JOIN artist ON artist.id = song_artist_map.artistId
+        ORDER BY song.id, song_artist_map.position
+        """,
+    )
+    fun songMetadataValues(): Flow<List<SongMetadataValues>>
 
     @Query("SELECT id, totalPlayTime FROM song WHERE totalPlayTime > 0")
     fun songPlayTimes(): Flow<List<SongPlayTime>>
+
+    @Query(REPAIR_SONG_PLAY_TIMES_SQL)
+    suspend fun repairSongPlayTimes()
 
     @Transaction
     suspend fun upsert(song: SongEntity) {

@@ -36,6 +36,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 
+private val mediaLengthPattern = Regex("[?&]clen=([0-9]+)")
+private val contentRangePattern = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)")
+
 private const val STARTUP_PROBE_CHUNK_SIZE = 65_536
 private const val DEFAULT_CHUNK_SIZE = 4_194_304
 private const val DEFAULT_STARTUP_REQUEST_TIMEOUT_MS = 15_000L
@@ -93,7 +96,6 @@ class HttpRangeInputStream(
     private val activeCalls = mutableSetOf<Call>()
     private val createdAtMs = System.currentTimeMillis()
     private var chunkRequestCount = 0
-    private val streamTag = Integer.toHexString(System.identityHashCode(this))
 
     @Volatile
     private var streamExpired = false
@@ -122,7 +124,7 @@ class HttpRangeInputStream(
         }
         if (this.mediaSize <= 0L) {
             val clen =
-                Regex("[?&]clen=([0-9]+)")
+                mediaLengthPattern
                     .find(url)
                     ?.groupValues
                     ?.get(1)
@@ -567,7 +569,7 @@ class HttpRangeInputStream(
             message,
             details =
                 mapOf(
-                    "stream" to streamTag,
+                    "stream" to Integer.toHexString(System.identityHashCode(this)),
                     "range" to (if (bytes != null) "$start-${start + bytes - 1}" else "$start-"),
                     "bytes" to (bytes?.toString() ?: "failed"),
                     "ms" to ms.toString(),
@@ -691,7 +693,7 @@ class HttpRangeInputStream(
                                         val range =
                                             response
                                                 .header("Content-Range")
-                                                ?.let { Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)").matchEntire(it.trim()) }
+                                                ?.let { contentRangePattern.matchEntire(it.trim()) }
                                                 ?.groupValues
                                                 ?: throw HttpRangeProtocolException("Direct media response has no valid Content-Range")
                                         val first = range[1].toLongOrNull()
@@ -827,15 +829,15 @@ class HttpRangeInputStream(
                 if (continuation.isActive) continuation.resumeWithException(error)
             }
         }
+}
 
-    private fun checkBounds(
-        buffer: ByteArray,
-        offset: Int,
-        length: Int,
-    ) {
-        if (offset < 0 || length < 0 || length > buffer.size - offset) {
-            throw IndexOutOfBoundsException("offset=$offset length=$length size=${buffer.size}")
-        }
+internal fun checkBounds(
+    buffer: ByteArray,
+    offset: Int,
+    length: Int,
+) {
+    if (offset < 0 || length < 0 || length > buffer.size - offset) {
+        throw IndexOutOfBoundsException("offset=$offset length=$length size=${buffer.size}")
     }
 }
 

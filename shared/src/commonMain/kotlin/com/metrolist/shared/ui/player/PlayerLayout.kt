@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -60,16 +61,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,12 +81,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -154,13 +162,18 @@ import com.metrolist.shared.ui.components.VintageClassicControlsText
 import com.metrolist.shared.ui.components.VintagePlayerControls
 import com.metrolist.shared.ui.components.VintagePlayerControlsText
 import com.metrolist.shared.ui.components.formatSleepTimerRemaining
+import com.metrolist.shared.ui.components.hasPreviousTrack
+import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.components.lyrics.ActiveLyricsLineContent
 import com.metrolist.shared.ui.components.lyrics.LyricsOffsetEditor
 import com.metrolist.shared.ui.components.lyrics.LyricsView
+import com.metrolist.shared.ui.components.lyrics.contextLyricsText
 import com.metrolist.shared.ui.components.lyrics.rememberCaptionLyricsPositionState
 import com.metrolist.shared.ui.components.lyrics.resolveLyricsTextColor
+import com.metrolist.shared.ui.components.nextArtworkUrl
 import com.metrolist.shared.ui.components.playbackMarquee
 import com.metrolist.shared.ui.components.playerControlBlend
+import com.metrolist.shared.ui.components.previousArtworkUrl
 import com.metrolist.shared.ui.components.rememberTrackMarquee
 import com.metrolist.shared.ui.components.vintageOnButtonColor
 import com.metrolist.shared.ui.haptics.HapticEvent
@@ -189,6 +202,7 @@ internal fun TabletPlayerContent(
     onLyricsOffsetChange: (Int) -> Unit,
     onDoneLyricsOffset: () -> Unit,
     currentSong: PlayerViewModel.SongUiModel?,
+    replacementArtworkReady: Boolean,
     crossfadeNextArtworkUrl: String?,
     artworkCrossfadeProgress: () -> Float,
     isPlaying: Boolean,
@@ -207,7 +221,7 @@ internal fun TabletPlayerContent(
     onShowPlayerMenu: () -> Unit,
     onIsLyricsVisibleChange: (Boolean) -> Unit,
     onShareSong: () -> Unit,
-    onAltShareSong: (() -> Unit)? = null,
+    onAltShareSong: ((onCopied: () -> Unit) -> Unit)? = null,
     onToggleLike: () -> Unit,
     isListenTogetherGuest: Boolean,
     artworkSwipeEnabled: Boolean,
@@ -398,17 +412,27 @@ internal fun TabletPlayerContent(
                                     )
                                 }
                             } else if (currentSong?.displayThumbnail != null || showVideoSurface) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                ArtworkSwipeBox(
+                                    enabled = artworkSwipeEnabled,
+                                    sensitivity = artworkSwipeSensitivity,
+                                    canNavigatePrevious = uiState.hasPreviousTrack(),
+                                    canNavigateNext = uiState.canSkipNext,
+                                    previousArtworkUrl = uiState.previousArtworkUrl(),
+                                    nextArtworkUrl = uiState.nextArtworkUrl(),
+                                    trackKey =
+                                        uiState.queueItems.getOrNull(uiState.currentQueueIndex)?.id?.let { id ->
+                                            "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
+                                        },
+                                    trackArtworkUrl = uiState.queueItems.getOrNull(uiState.currentQueueIndex)?.thumbnail,
+                                    replacementArtworkReady = replacementArtworkReady,
+                                    currentPositionFlow = viewModel.currentPosition,
+                                    playbackTrackKey = viewModel::currentTrackKey,
+                                    onPrevious = viewModel::previous,
+                                    onNext = viewModel::next,
                                     modifier =
                                         Modifier
                                             .requiredSize(artworkSize)
-                                            .artworkSwipe(
-                                                enabled = artworkSwipeEnabled,
-                                                sensitivity = artworkSwipeSensitivity,
-                                                onPrevious = viewModel::previous,
-                                                onNext = viewModel::next,
-                                            ).artworkSeekGestures(
+                                            .artworkSeekGestures(
                                                 seekEnabled = !isListenTogetherGuest,
                                                 stepMs = artworkSeekStepMs,
                                                 onTap = null,
@@ -416,6 +440,20 @@ internal fun TabletPlayerContent(
                                                 progressive = Settings.shared.seekExtraSeconds,
                                                 onSeek = onArtworkSeek,
                                             ),
+                                    overlay = {
+                                        SeekFeedbackOverlay(
+                                            feedback = seekFeedback,
+                                            visible = seekFeedbackVisible,
+                                        )
+                                    },
+                                    adjacentArtwork = { url ->
+                                        AsyncImage(
+                                            url = url,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(PlayerArtworkCornerRadius)),
+                                        )
+                                    },
                                 ) {
                                     if (showVideoSurface) {
                                         platform.MusicVideoSurface(
@@ -444,10 +482,6 @@ internal fun TabletPlayerContent(
                                             Modifier.requiredSize(artworkSize).clip(RoundedCornerShape(PlayerArtworkCornerRadius)),
                                         )
                                     }
-                                    SeekFeedbackOverlay(
-                                        feedback = seekFeedback,
-                                        visible = seekFeedbackVisible,
-                                    )
                                 }
                             }
 
@@ -825,6 +859,9 @@ private fun LandscapePlayerCastButton(
 private val LandscapeRightPaneStartGap = 24.dp
 private val LandscapeRightPaneEndGap = 32.dp
 
+/** Hides neighboring landscape artwork; keep padding below the 32.dp pane gap. */
+private val LandscapeArtworkSwipeEdgePadding = 24.dp
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LandscapePlayerContent(
@@ -835,6 +872,7 @@ internal fun LandscapePlayerContent(
     onLyricsOffsetChange: (Int) -> Unit,
     onDoneLyricsOffset: () -> Unit,
     currentSong: PlayerViewModel.SongUiModel?,
+    replacementArtworkReady: Boolean,
     crossfadeNextArtworkUrl: String?,
     artworkCrossfadeProgress: () -> Float,
     isPlaying: Boolean,
@@ -853,7 +891,7 @@ internal fun LandscapePlayerContent(
     onShowPlayerMenu: () -> Unit,
     onIsLyricsVisibleChange: (Boolean) -> Unit,
     onShareSong: () -> Unit,
-    onAltShareSong: (() -> Unit)? = null,
+    onAltShareSong: ((onCopied: () -> Unit) -> Unit)? = null,
     onToggleLike: () -> Unit,
     isListenTogetherGuest: Boolean,
     artworkSwipeEnabled: Boolean,
@@ -887,7 +925,11 @@ internal fun LandscapePlayerContent(
             textBackgroundColor
         }
     val controlsSurface by animateColorAsState(
-        if (artworkBehindControls) Color.Black.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainer,
+        if (artworkBehindControls) {
+            (if (controlsColor.luminance() < 0.5f) Color.White else Color.Black).copy(alpha = 0.6f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
         MaterialTheme.motionScheme.defaultEffectsSpec(),
     )
     val hapticManager = rememberMetrolistHaptics()
@@ -905,7 +947,7 @@ internal fun LandscapePlayerContent(
                 .landscapePlayerInsets(),
     ) {
         val compactHeight = maxHeight < 520.dp
-        val centerControls = !isTv && maxHeight >= 600.dp
+        val centerControls = !isTv
         val primaryControlSize = if (compactHeight) 64.dp else 104.dp
         val horizontalPadding = if (compactHeight) 16.dp else LandscapePlayerHorizontalPadding
         val verticalPadding = if (compactHeight) 8.dp else LandscapePlayerVerticalPadding
@@ -1060,13 +1102,14 @@ internal fun LandscapePlayerContent(
                 Modifier.fillMaxSize().drawBehind {
                     val start = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width
                     val controlsStart = (size.width / 2 + LandscapeRightPaneStartGap.toPx()) / size.width
+                    val fadeStart = 0.25f
+                    val fadeLength = controlsStart - fadeStart
                     drawRect(
-                        // A wide eased ramp blends the artwork into the controls instead of a hard edge.
                         Brush.horizontalGradient(
                             0f to Color.Transparent,
-                            0.25f to Color.Transparent,
-                            0.36f to controlsSurface.copy(alpha = 0.3f),
-                            0.46f to controlsSurface.copy(alpha = 0.72f),
+                            fadeStart to Color.Transparent,
+                            (fadeStart + fadeLength * 0.45f) to controlsSurface.copy(alpha = 0.18f),
+                            (fadeStart + fadeLength * 0.8f) to controlsSurface.copy(alpha = 0.55f),
                             controlsStart to controlsSurface,
                             1f to controlsSurface,
                             startX = start,
@@ -1182,6 +1225,16 @@ internal fun LandscapePlayerContent(
                 Column(modifier = Modifier.fillMaxSize()) {
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                         val artworkSize = if (isTv) tvArtworkSize else minOf(maxHeight, maxWidth)
+                        // Limit swipes to the artwork lane in landscape.
+                        val artworkSwipeEdgePadding =
+                            if (usesFullscreenThumbnail || usesCanvasThumbnail) {
+                                0.dp
+                            } else {
+                                minOf(
+                                    LandscapeArtworkSwipeEdgePadding,
+                                    ((maxWidth - artworkSize) / 2).coerceAtLeast(0.dp),
+                                )
+                            }
                         AnimatedContent(
                             targetState = uiState.isLyricsVisible,
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -1204,42 +1257,63 @@ internal fun LandscapePlayerContent(
                                     isBuffering = castState.isBuffering,
                                 )
                             } else if (showVideoSurface || currentSong?.displayThumbnail != null) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier =
-                                        if (usesFullscreenThumbnail || usesCanvasThumbnail) {
-                                            Modifier
-                                                .fillMaxSize()
-                                                .artworkSwipe(
-                                                    enabled = artworkSwipeEnabled,
-                                                    sensitivity = artworkSwipeSensitivity,
-                                                    onPrevious = viewModel::previous,
-                                                    onNext = viewModel::next,
-                                                ).artworkSeekGestures(
-                                                    seekEnabled = !isListenTogetherGuest,
-                                                    stepMs = artworkSeekStepMs,
-                                                    onTap = null,
-                                                    tapLabel = null,
-                                                    progressive = Settings.shared.seekExtraSeconds,
-                                                    onSeek = onArtworkSeek,
-                                                )
-                                        } else {
-                                            Modifier
-                                                .requiredSize(artworkSize)
-                                                .artworkSwipe(
-                                                    enabled = artworkSwipeEnabled,
-                                                    sensitivity = artworkSwipeSensitivity,
-                                                    onPrevious = viewModel::previous,
-                                                    onNext = viewModel::next,
-                                                ).artworkSeekGestures(
-                                                    seekEnabled = !isListenTogetherGuest,
-                                                    stepMs = artworkSeekStepMs,
-                                                    onTap = null,
-                                                    tapLabel = null,
-                                                    progressive = Settings.shared.seekExtraSeconds,
-                                                    onSeek = onArtworkSeek,
-                                                )
+                                ArtworkSwipeBox(
+                                    enabled = artworkSwipeEnabled,
+                                    sensitivity = artworkSwipeSensitivity,
+                                    canNavigatePrevious = uiState.hasPreviousTrack(),
+                                    canNavigateNext = uiState.canSkipNext,
+                                    previousArtworkUrl = uiState.previousArtworkUrl(),
+                                    nextArtworkUrl = uiState.nextArtworkUrl(),
+                                    trackKey =
+                                        uiState.queueItems.getOrNull(uiState.currentQueueIndex)?.id?.let { id ->
+                                            "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
                                         },
+                                    trackArtworkUrl = uiState.queueItems.getOrNull(uiState.currentQueueIndex)?.thumbnail,
+                                    replacementArtworkReady = replacementArtworkReady,
+                                    currentPositionFlow = viewModel.currentPosition,
+                                    playbackTrackKey = viewModel::currentTrackKey,
+                                    onPrevious = viewModel::previous,
+                                    onNext = viewModel::next,
+                                    swipeEdgePadding = artworkSwipeEdgePadding,
+                                    modifier =
+                                        (
+                                            if (usesFullscreenThumbnail || usesCanvasThumbnail) {
+                                                Modifier.fillMaxSize()
+                                            } else {
+                                                Modifier.requiredSize(
+                                                    width = artworkSize + artworkSwipeEdgePadding * 2,
+                                                    height = artworkSize,
+                                                )
+                                            }
+                                        ).clipToBounds().artworkSeekGestures(
+                                            seekEnabled = !isListenTogetherGuest,
+                                            stepMs = artworkSeekStepMs,
+                                            onTap = null,
+                                            tapLabel = null,
+                                            progressive = Settings.shared.seekExtraSeconds,
+                                            onSeek = onArtworkSeek,
+                                        ),
+                                    overlay = {
+                                        SeekFeedbackOverlay(
+                                            feedback = seekFeedback,
+                                            visible = seekFeedbackVisible,
+                                        )
+                                    },
+                                    adjacentArtwork = { url ->
+                                        AsyncImage(
+                                            url = url,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier =
+                                                if (usesFullscreenThumbnail || usesCanvasThumbnail) {
+                                                    Modifier.fillMaxSize()
+                                                } else {
+                                                    Modifier
+                                                        .fillMaxSize()
+                                                        .clip(RoundedCornerShape(PlayerArtworkCornerRadius))
+                                                },
+                                        )
+                                    },
                                 ) {
                                     if (showVideoSurface) {
                                         platform.MusicVideoSurface(
@@ -1268,10 +1342,6 @@ internal fun LandscapePlayerContent(
                                             Modifier.requiredSize(artworkSize).clip(RoundedCornerShape(PlayerArtworkCornerRadius)),
                                         )
                                     }
-                                    SeekFeedbackOverlay(
-                                        feedback = seekFeedback,
-                                        visible = seekFeedbackVisible,
-                                    )
                                 }
                             }
                         }
@@ -1444,7 +1514,7 @@ internal fun LandscapePlayerContent(
                             )
 
                             if (centerControls) {
-                                Spacer(Modifier.height(24.dp))
+                                Spacer(Modifier.height(if (compactHeight) 12.dp else 24.dp))
                             } else if (!isTv) {
                                 Spacer(Modifier.weight(1f))
                             }
@@ -1596,7 +1666,7 @@ private fun PlayerActionButtons(
     onShareSong: () -> Unit,
     onToggleLike: () -> Unit,
     onShowLyricsMenu: () -> Unit,
-    onAltShareSong: (() -> Unit)? = null,
+    onAltShareSong: ((onCopied: () -> Unit) -> Unit)? = null,
 ) {
     val hapticManager = rememberMetrolistHaptics()
 
@@ -1626,10 +1696,13 @@ private fun PlayerActionButtons(
                     hapticManager.perform(HapticEvent.PRESS)
                     onShareSong()
                 },
-                onAltShareClick = {
-                    hapticManager.perform(HapticEvent.PRESS)
-                    (onAltShareSong ?: onShareSong).invoke()
-                },
+                onAltShareClick =
+                    onAltShareSong?.let { copySongLink ->
+                        { onCopied ->
+                            hapticManager.perform(HapticEvent.PRESS)
+                            copySongLink(onCopied)
+                        }
+                    },
                 groupHeight = 40.dp,
                 buttonWidth = 48.dp,
                 iconSize = 20.dp,
@@ -1674,7 +1747,7 @@ internal fun PlayerActionRow(
     onLikeClick: () -> Unit,
     onShareClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onAltShareClick: (() -> Unit)? = null,
+    onAltShareClick: ((onCopied: () -> Unit) -> Unit)? = null,
 ) {
     if (isLyricsVisible) {
         val colors =
@@ -1854,6 +1927,11 @@ internal fun ActiveLyricsLine(
     isCasting: Boolean,
     isBuffering: Boolean = false,
     hasBackground: Boolean = false,
+    aboveArtwork: Boolean = false,
+    // Fills the height it is given, adding context lines as they fit.
+    fillHeight: Boolean = false,
+    onVisibleChange: (Boolean) -> Unit = {},
+    onActiveHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (!showLyrics || !LyricsUtils.hasPlaybackTiming(lyrics)) return
@@ -1877,6 +1955,15 @@ internal fun ActiveLyricsLine(
     }
     val currentLine = lyrics.getOrNull(currentLineIndex)
     val nextLine = lyrics.getOrNull(currentLineIndex + 1)
+    // The context lines skip background vocals and blank instrumental markers.
+    val previousSungLine =
+        remember(lyrics, currentLineIndex) {
+            lyrics.take(currentLineIndex.coerceAtLeast(0)).lastOrNull { !it.isBackground && it.text.isNotBlank() }
+        }
+    val nextSungLine =
+        remember(lyrics, currentLineIndex) {
+            lyrics.asSequence().drop(currentLineIndex + 1).firstOrNull { !it.isBackground && it.text.isNotBlank() }
+        }
 
     val lineEndTime =
         currentLine?.let {
@@ -1884,7 +1971,8 @@ internal fun ActiveLyricsLine(
                 .getLineEndTime(it, nextLine, LyricsUtils.FINAL_DYNAMIC_LINE_DURATION_MS)
         } ?: 0L
 
-    val isVisible by remember(lyrics, currentLineIndex, currentLine, nextLine, lineEndTime, lyricsPositionState) {
+    val hasVisibleLine = currentLine != null && (!fillHeight || currentLine.text.isNotBlank())
+    val isVisible by remember(lyrics, currentLineIndex, currentLine, nextLine, lineEndTime, lyricsPositionState, hasVisibleLine) {
         derivedStateOf(structuralEqualityPolicy()) {
             val lyricsPosition = lyricsPositionState.value
             val inSignificantGap =
@@ -1897,26 +1985,35 @@ internal fun ActiveLyricsLine(
                 currentLineIndex == -1 &&
                     (lyrics.firstOrNull()?.time ?: 0L) > 5000L &&
                     lyricsPosition < (lyrics.firstOrNull()?.time ?: 0L)
-            currentLine != null && !inSignificantGap && !afterLastLine && !isBeforeFirstLine
+            hasVisibleLine && !inSignificantGap && !afterLastLine && !isBeforeFirstLine
         }
     }
+    val currentOnVisibleChange by rememberUpdatedState(onVisibleChange)
+    LaunchedEffect(isVisible) { currentOnVisibleChange(isVisible) }
 
     AnimatedVisibility(
         visible = isVisible,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        // A filled block keeps its size; its text fades in once the caller has moved the artwork back.
+        enter = if (fillHeight) fadeIn(tween(300, delayMillis = 300)) else expandVertically() + fadeIn(),
+        exit = if (fillHeight) fadeOut(tween(200)) else shrinkVertically() + fadeOut(),
         modifier = modifier,
     ) {
-        Box(
-            modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
+        BoxWithConstraints(
+            modifier =
+                Modifier
+                    .padding(top = if (aboveArtwork) 0.dp else 16.dp, bottom = if (aboveArtwork) 16.dp else 0.dp)
+                    .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             val style =
                 MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
                     textAlign = LyricsUtils.textAlignment(Settings.shared.activeLyricsTextPosition),
+                    // Keeps the boxless line readable over bright artwork.
+                    shadow = if (hasBackground) Shadow(Color.Black.copy(alpha = 0.85f), Offset(0f, 2f), blurRadius = 12f) else null,
                 )
-            val reservedLineHeight = with(LocalDensity.current) { style.lineHeight.toDp() * 2 }
+            val lineHeight = with(LocalDensity.current) { style.lineHeight.toDp() }
+            val reservedLineHeight = lineHeight * 2
             val lyricsContent = @Composable {
                 AnimatedContent(
                     targetState = currentLine to lineEndTime,
@@ -1926,50 +2023,125 @@ internal fun ActiveLyricsLine(
                     },
                     contentAlignment = Alignment.Center,
                     label = "activeLyricLineSwitch",
-                    modifier = Modifier.sizeIn(minHeight = reservedLineHeight).wrapContentHeight(Alignment.CenterVertically),
+                    modifier =
+                        Modifier
+                            .sizeIn(minHeight = reservedLineHeight)
+                            .then(if (fillHeight) Modifier.onSizeChanged { onActiveHeightChanged(it.height) } else Modifier)
+                            .wrapContentHeight(Alignment.CenterVertically),
                 ) { (line, displayedLineEndTime) ->
                     if (line != null) {
                         val isActive by remember(line, displayedLineEndTime, lyricsPositionState) {
                             derivedStateOf(structuralEqualityPolicy()) { lyricsPositionState.value in line.time..displayedLineEndTime }
                         }
-                        val baseTextColor = if (hasBackground) Color.White else textColor
                         ActiveLyricsLineContent(
                             entry = line,
                             isActive = isActive,
                             positionProvider = { lyricsPositionState.value },
                             lineEndTimeMs = displayedLineEndTime,
                             isPlaying = isPlaying,
-                            textColor = resolveLyricsTextColor(baseTextColor),
+                            textColor = if (hasBackground) Color.White else resolveLyricsTextColor(textColor),
                             useFixedTone = false,
                             lyricStyle = style,
                             textMeasurer = rememberTextMeasurer(),
                             maxLines = 2,
                             alignment = LyricsUtils.textAlignment(Settings.shared.activeLyricsTextPosition),
                             fillWidth = !hasBackground,
+                            mainLineOnly = hasBackground,
                         )
                     }
                 }
             }
-
-            if (hasBackground) {
-                Surface(
-                    color = lerp(MaterialTheme.colorScheme.secondaryContainer, Color.Black, 0.25f).copy(alpha = 0.88f),
-                    shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        lyricsContent()
+            val contextLineContent = @Composable { contextLine: LyricsEntry?, alpha: Float ->
+                AnimatedContent(
+                    targetState = contextLine,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(400)) togetherWith fadeOut(animationSpec = tween(400)))
+                            .using(null)
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "contextLyricLineSwitch",
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = lineHeight),
+                ) { line ->
+                    if (line != null) {
+                        Text(
+                            text = contextLyricsText(line),
+                            style = style.copy(fontWeight = FontWeight.Medium),
+                            color = (if (hasBackground) Color.White else resolveLyricsTextColor(textColor)).copy(alpha = alpha),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
-            } else {
-                lyricsContent()
+            }
+            when {
+                fillHeight -> {
+                    Layout(
+                        contents =
+                            listOf(
+                                lyricsContent,
+                                { if (nextSungLine != null) contextLineContent(nextSungLine, 0.5f) },
+                                { if (previousSungLine != null) contextLineContent(previousSungLine, 0.35f) },
+                            ),
+                    ) { (active, next, previous), constraints ->
+                        // The artwork reservation needs the full verse, including secondary text.
+                        val naturalConstraints = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+                        val activeLine = active.single().measure(naturalConstraints)
+                        val spacing = ActiveLyricsLineSpacing.roundToPx()
+                        var remainingHeight = constraints.maxHeight - activeLine.height
+                        val nextLine = next.singleOrNull()?.measure(naturalConstraints)?.takeIf { it.height + spacing <= remainingHeight }
+                        remainingHeight -= nextLine?.let { it.height + spacing } ?: 0
+                        val previousLine =
+                            previous.singleOrNull()?.measure(naturalConstraints)?.takeIf {
+                                (next.isEmpty() || nextLine != null) && it.height + spacing <= remainingHeight
+                            }
+                        val lines = listOfNotNull(previousLine, activeLine, nextLine)
+                        val contentHeight = lines.sumOf { it.height } + spacing * (lines.size - 1)
+                        val width = constraints.maxWidth
+                        val height = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+                        layout(width, height) {
+                            var y = 0
+                            lines.forEach { line ->
+                                line.placeRelative((width - line.width) / 2, y)
+                                y += line.height + spacing
+                            }
+                        }
+                    }
+                }
+
+                hasBackground -> {
+                    Box(modifier = Modifier.padding(horizontal = 24.dp)) { lyricsContent() }
+                }
+
+                else -> {
+                    lyricsContent()
+                }
             }
         }
     }
 }
+
+private val ActiveLyricsLineSpacing = 4.dp
+
+/** Height of [ActiveLyricsLine] with only its two-line active slot. */
+@Composable
+internal fun activeLyricsMinHeight(): Dp {
+    val lineHeight = MaterialTheme.typography.titleMedium.lineHeight
+    return 16.dp + with(LocalDensity.current) { lineHeight.toDp() } * 2
+}
+
+/** Measures the content with [space] less height than offered, leaving it for later siblings. */
+internal fun Modifier.leaveVerticalSpace(space: Dp): Modifier =
+    layout { measurable, constraints ->
+        val maxHeight =
+            if (constraints.hasBoundedHeight) {
+                (constraints.maxHeight - space.roundToPx()).coerceAtLeast(constraints.minHeight)
+            } else {
+                constraints.maxHeight
+            }
+        val placeable = measurable.measure(constraints.copy(maxHeight = maxHeight))
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
 
 @Composable
 internal fun vintagePlayerControlsText() =

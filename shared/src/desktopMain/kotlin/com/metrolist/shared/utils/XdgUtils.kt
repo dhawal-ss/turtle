@@ -8,39 +8,31 @@ package com.metrolist.shared.utils
 import java.io.File
 
 object XdgUtils {
-    fun getXdgDataHome(): File {
-        val env = System.getenv("XDG_DATA_HOME")
-        return if (env != null && File(env).isAbsolute) {
-            File(env)
-        } else {
-            com.metrolist.shared.turtle.TurtleDesktopPaths.dataHome // Turtle: HOOKS.md #67
-        }
-    }
+    fun getXdgDataHome(): File = portable("data") ?: getSystemXdgDataHome()
 
-    fun getXdgCacheHome(): File {
-        val env = System.getenv("XDG_CACHE_HOME")
-        return if (env != null && File(env).isAbsolute) {
-            File(env)
-        } else {
-            com.metrolist.shared.turtle.TurtleDesktopPaths.cacheHome // Turtle: HOOKS.md #67
-        }
-    }
+    /** The user's real data home, for desktop integration that must stay visible to the system in portable mode. */
+    fun getSystemXdgDataHome(): File = xdgHome("XDG_DATA_HOME", ".local/share")
 
-    fun getXdgStateHome(): File {
-        val env = System.getenv("XDG_STATE_HOME")
-        return if (env != null && File(env).isAbsolute) {
-            File(env)
-        } else {
-            com.metrolist.shared.turtle.TurtleDesktopPaths.stateHome // Turtle: HOOKS.md #67
-        }
-    }
+    fun getXdgCacheHome(): File = portable("cache") ?: xdgHome("XDG_CACHE_HOME", ".cache")
 
-    fun getXdgConfigHome(): File {
-        val env = System.getenv("XDG_CONFIG_HOME")
+    fun getXdgStateHome(): File = portable("state") ?: getSystemXdgStateHome()
+
+    /** The user's real state home, for data that must not live on portable media. */
+    fun getSystemXdgStateHome(): File = xdgHome("XDG_STATE_HOME", ".local/state")
+
+    fun getXdgConfigHome(): File = portable("config") ?: xdgHome("XDG_CONFIG_HOME", ".config")
+
+    private fun portable(name: String): File? = PortableMode.directory?.let { File(it, name) }
+
+    private fun xdgHome(
+        variable: String,
+        fallback: String,
+    ): File {
+        val env = System.getenv(variable)
         return if (env != null && File(env).isAbsolute) {
             File(env)
         } else {
-            com.metrolist.shared.turtle.TurtleDesktopPaths.configHome // Turtle: HOOKS.md #67
+            com.metrolist.shared.turtle.TurtleDesktopPaths.home(fallback) // Turtle: HOOKS.md #67
         }
     }
 }

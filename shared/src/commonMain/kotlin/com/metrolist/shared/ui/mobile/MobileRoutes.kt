@@ -32,6 +32,8 @@ internal sealed interface MobileRoute {
 
     data object Statistics : MobileRoute
 
+    data object Wrapped : MobileRoute
+
     data object Integrations : MobileRoute
 
     data class ListenTogether(
@@ -212,8 +214,7 @@ internal fun resolveMobileDeepLink(callback: String): MobileDeepLink? {
         }
 
         "party" -> {
-            val code = uri?.parameters?.get("r") ?: uri?.parameters?.get("code") ?: path.removePrefix("party/").substringBefore('/')
-            partyInvitation(code)
+            partyInvitation(uri?.parameters?.get("r") ?: uri?.parameters?.get("code"))
         }
 
         "home" -> {
@@ -350,6 +351,7 @@ internal val MobileRoute.motionScreen: Screen
             is MobileRoute.Settings -> Screen.Settings
             MobileRoute.History -> Screen.History
             MobileRoute.Statistics -> Screen.Statistics
+            MobileRoute.Wrapped -> Screen.Wrapped
             MobileRoute.Integrations -> Screen.Integrations
             is MobileRoute.ListenTogether -> Screen.ListenTogether
             is MobileRoute.Login -> if (isSwitchingChannel) Screen.SwitchChannel else Screen.Login
@@ -360,7 +362,7 @@ internal val MobileRoute.motionScreen: Screen
             is MobileRoute.AboutArtist -> Screen.AboutArtist(artist.id, artist.title, artist)
             is MobileRoute.Playlist -> Screen.Playlist(id)
             is MobileRoute.Podcast -> Screen.Podcast(id)
-            is MobileRoute.Browse -> Screen.Browse(destination.id, destination.params, destination.title)
+            is MobileRoute.Browse -> Screen.Browse(destination.id, destination.params, destination.title, artistId = destination.artistId)
             is MobileRoute.LocalShelf -> Screen.HomeSection(key, section.title, section)
             is MobileRoute.SongCollection -> Screen.AutoPlaylist(type)
         }

@@ -171,8 +171,17 @@ tasks.register("patchLinuxLauncher") {
 # Wayland support in Skiko
 export SKIKO_WAYLAND="${SKIKO_WAYLAND:-1}"
 
-# Embedded GTK login windows are X11 children of AWT windows
-export GDK_BACKEND="${GDK_BACKEND:-x11}"
+# Embedded GTK login windows are X11 children of AWT windows; use Wayland when X11 is absent or native Wayland is requested.
+if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -S "${XDG_RUNTIME_DIR:-}/wayland-0" ]; then has_wayland=1; else has_wayland=0; fi
+if [ -z "${GDK_BACKEND:-}" ]; then
+    if [ "$has_wayland" = "1" ] && { [ "${METROLIST_USE_WAYLAND:-0}" = "1" ] || [ "${METROLIST_USE_WAKEFIELD:-0}" = "1" ]; }; then
+        export GDK_BACKEND=wayland
+    elif [ -n "${DISPLAY:-}" ]; then
+        export GDK_BACKEND=x11
+    elif [ "$has_wayland" = "1" ]; then
+        export GDK_BACKEND=wayland
+    fi
+fi
 
 # Prevent AWT from reparenting (needed for some tiling WMs)
 export _JAVA_AWT_WM_NONREPARENTING="${_JAVA_AWT_WM_NONREPARENTING:-1}"
@@ -213,24 +222,32 @@ if [ -z "$XCURSOR_THEME" ]; then
 fi
 
 if [ -z "$XCURSOR_SIZE" ]; then
-    case "$XDG_CURRENT_DESKTOP:$KDE_FULL_SESSION" in
-        *KDE*|*:true)
-            CURSOR_SIZE="$(probe_cursor kreadconfig6 --file kcminputrc --group Mouse --key cursorSize ||
-                probe_cursor kreadconfig5 --file kcminputrc --group Mouse --key cursorSize)"
-            ;;
-        *)
-            CURSOR_SIZE="$(probe_cursor hyprctl getoption cursor:size | sed -n 's/.*int: *//p')"
-            if [ -z "$CURSOR_SIZE" ]; then
-                CURSOR_SIZE="$(probe_cursor gsettings get org.gnome.desktop.interface cursor-size)"
-            fi
-            ;;
-    esac
+    CURSOR_SIZE="$(probe_cursor xrdb -query | sed -n 's/^Xcursor\.size:[[:space:]]*//p')"
+    if ! [ "$CURSOR_SIZE" -gt 0 ] 2>/dev/null; then
+        CURSOR_SIZE=""
+    fi
+    if [ -z "$CURSOR_SIZE" ]; then
+        case "$XDG_CURRENT_DESKTOP:$KDE_FULL_SESSION" in
+            *KDE*|*:true)
+                CURSOR_SIZE="$(probe_cursor kreadconfig6 --file kcminputrc --group Mouse --key cursorSize ||
+                    probe_cursor kreadconfig5 --file kcminputrc --group Mouse --key cursorSize)"
+                ;;
+            *)
+                CURSOR_SIZE="$(probe_cursor hyprctl getoption cursor:size | sed -n 's/.*int: *//p')"
+                if [ -z "$CURSOR_SIZE" ] && [ -z "$WAYLAND_DISPLAY" ] && [ "$XDG_SESSION_TYPE" != "wayland" ]; then
+                    CURSOR_SIZE="$(probe_cursor gsettings get org.gnome.desktop.interface cursor-size)"
+                fi
+                ;;
+        esac
+    fi
     if [ -n "$CURSOR_SIZE" ] && [ "$CURSOR_SIZE" -gt 0 ] 2>/dev/null; then
         export XCURSOR_SIZE="$CURSOR_SIZE"
     fi
 fi
 
-export METROLIST_CURSOR_CONFIGURED=1
+if [ -n "$XCURSOR_SIZE" ]; then
+    export METROLIST_CURSOR_CONFIGURED=1
+fi
 
 # Keep archives outside read-only installations, including AppImage mounts and Flatpak's /app.
 case "$XDG_CACHE_HOME" in

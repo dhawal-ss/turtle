@@ -132,7 +132,7 @@ interface PlayerPlatformServices {
 
     fun shareText(text: String)
 
-    fun copyText(text: String) {}
+    fun copyText(text: String): Boolean = false
 
     /** Returns null on platforms without a Spotify client. */
     suspend fun spotifyCanvas(
@@ -192,6 +192,8 @@ class PlayerViewModel(
     private var failedTranslationRequestId: Long? = null
 
     fun currentPositionMs(): Long = playerConnection.currentPositionMs()
+
+    fun currentTrackKey(): String? = playerConnection.currentQueueEntry()?.let { "${it.song.id}#${it.key}" }
 
     val currentPosition: StateFlow<Long> = playerConnection.currentPosition
     val bufferedPosition: StateFlow<Long> = playerConnection.bufferedPosition
@@ -284,6 +286,7 @@ class PlayerViewModel(
                                 isExplicit = it.isExplicit,
                                 explicitness = it.artworkExplicitness,
                                 isUploaded = it.isUploaded,
+                                isLocal = it.isLocal,
                                 isVideoSong = it.isVideoSong,
                                 musicVideoType = it.musicVideoType,
                                 isLiked = isSongLiked,
@@ -413,6 +416,13 @@ class PlayerViewModel(
                 _uiState.value = _uiState.value.copy(duration = duration)
             }.launchIn(viewModelScope)
 
+        playerConnection.canSkipNext
+            .onEach { canSkipNext ->
+                if (_uiState.value.canSkipNext != canSkipNext) {
+                    _uiState.value = _uiState.value.copy(canSkipNext = canSkipNext)
+                }
+            }.launchIn(viewModelScope)
+
         playerConnection.currentPlaybackResource
             .onEach { resource ->
                 val isLive = resource?.isLive == true
@@ -448,7 +458,14 @@ class PlayerViewModel(
             val previous = if (items === previousQueueItems) _uiState.value.queueItems else items
             val flagged = withContext(Dispatchers.Default) { updateQueueFlags(previous, recommended, index, ids) }
             previousQueueItems = items
-            _uiState.value = _uiState.value.copy(queueEntryKeys = keys, queueItems = flagged, currentQueueIndex = index)
+            _uiState.value =
+                _uiState.value.copy(
+                    queueEntryKeys = keys,
+                    queueItems = flagged,
+                    currentQueueIndex = index,
+                    playbackQueueSize = state.playbackQueueSize,
+                    hasQueueContinuation = state.hasQueueContinuation,
+                )
         }.launchIn(viewModelScope)
 
         var preloadOptions: List<Any>? = null
@@ -1021,6 +1038,7 @@ class PlayerViewModel(
             artists = song.artists,
             thumbnail = song.thumbnail,
             duration = song.duration.toDurationMillis(),
+            isLocal = song.isLocal,
             spotifyAnimatedCoverUrl = spotify,
             appleMusicAnimatedCoverUrl = apple,
             appleMusicTallAnimatedCoverUrl = appleTall,
@@ -1246,6 +1264,7 @@ class PlayerViewModel(
             _uiState.value.copy(
                 isQueueVisible = visible,
                 isLyricsVisible = if (visible) false else _uiState.value.isLyricsVisible,
+                isLyricsExpanded = if (visible) false else _uiState.value.isLyricsExpanded,
             )
     }
 
@@ -1267,12 +1286,11 @@ class PlayerViewModel(
         return copySongLink(song.id)
     }
 
-    fun copySongLink(song: SongItem): String = copySongLink(song.id)
+    fun copySongLink(song: SongItem): String? = copySongLink(song.id)
 
-    private fun copySongLink(songId: String): String {
+    private fun copySongLink(songId: String): String? {
         val url = ShareUrls.song(songId)
-        platform.copyText(url)
-        return url
+        return url.takeIf { platform.copyText(it) }
     }
 
     fun toggleShuffle() {
@@ -1408,7 +1426,8 @@ class PlayerViewModel(
     ) {
         val requestKey =
             "$songId\u0000$title\u0000$artist\u0000$isCustomQuery\u0000$forceAiTranslation\u0000" +
-                "${Settings.shared.lyricsProviderOrder}\u0000${Settings.shared.lyricsEnabledProviders}\u0000${Settings.shared.preferWordSyncedLyrics}"
+                "${Settings.shared.lyricsProviderOrder}\u0000${Settings.shared.lyricsEnabledProviders}\u0000" +
+                "${Settings.shared.lyricsYoutubeCaptionsEnabled}\u0000${Settings.shared.preferWordSyncedLyrics}"
         if (!skipCache && lyricsRequestKey == requestKey && (cacheOnly || !lyricsRequestCacheOnly)) return
         lyricsRequestKey = requestKey
         lyricsRequestCacheOnly = cacheOnly
@@ -1432,7 +1451,12 @@ class PlayerViewModel(
                 var loaded = false
                 try {
                     val currentSong = _uiState.value.currentSong
-                    val isVideo = !isCustomQuery && (_uiState.value.isVideoModeActive || currentSong?.isVideoSong == true)
+                    val isVideo =
+                        !isCustomQuery &&
+                            (
+                                currentSong?.isVideoSong == true ||
+                                    (_uiState.value.isVideoModeActive && playerConnection.retimeLyricsOnVideoMode)
+                            )
                     val resolvedDuration =
                         if (isCustomQuery) {
                             null
@@ -1445,7 +1469,7 @@ class PlayerViewModel(
                         }
                     val resolvedAlbum = album.takeUnless { isCustomQuery }
                     val publicationContext = currentCoroutineContext()
-                    val activeOffsetVideoId = resolveActiveLyricsOffsetVideoId(songId, isVideo)
+                    val activeOffsetVideoId = resolveActiveLyricsOffsetVideoId(songId)
                     val lyricsOffsetMs = lyricsRepository.getLyricsOffset(activeOffsetVideoId)
 
                     var publishedResult: LyricsWithProvider? = null
@@ -1605,7 +1629,7 @@ class PlayerViewModel(
         if (lyricsRequestCacheOnly || !isCurrentLyricsRequest(songId, requestId)) return
         val currentSong = _uiState.value.currentSong ?: return
         val rawLyrics = _uiState.value.rawLyrics ?: return
-        val isVideoContext = _uiState.value.isVideoModeActive || currentSong.isVideoSong
+        val isVideoContext = (_uiState.value.isVideoModeActive && playerConnection.retimeLyricsOnVideoMode) || currentSong.isVideoSong
         val isUserSelected = _uiState.value.lyricsUserSelected
         retimeLyricsJob?.cancel()
         if (isUserSelected && currentSong.isVideoSong) return
@@ -1935,17 +1959,13 @@ class PlayerViewModel(
         }
     }
 
-    private fun resolveActiveLyricsOffsetVideoId(
-        songId: String,
-        isVideoActive: Boolean,
-    ): String {
+    private fun resolveActiveLyricsOffsetVideoId(songId: String): String {
         val currentSong = _uiState.value.currentSong
-        return if (currentSong?.isVideoSong == true) {
-            currentSong.id
-        } else if (isVideoActive) {
-            _uiState.value.mvVideoId ?: songId
-        } else {
-            songId
+        val useCounterpart = _uiState.value.isVideoModeActive && playerConnection.retimeLyricsOnVideoMode
+        return when {
+            currentSong?.isVideoSong == true -> currentSong.id
+            useCounterpart -> _uiState.value.mvVideoId ?: songId
+            else -> songId
         }
     }
 
@@ -1954,7 +1974,7 @@ class PlayerViewModel(
         isVideoActive: Boolean,
     ) {
         viewModelScope.launch {
-            val targetId = resolveActiveLyricsOffsetVideoId(songId, isVideoActive)
+            val targetId = resolveActiveLyricsOffsetVideoId(songId)
             val offset = lyricsRepository.getLyricsOffset(targetId)
             if (_uiState.value.currentSong?.id == songId && _uiState.value.isVideoModeActive == isVideoActive) {
                 _uiState.value = _uiState.value.copy(lyricsOffsetMs = offset)
@@ -1966,7 +1986,7 @@ class PlayerViewModel(
         songId: String,
         offsetMs: Int,
     ) {
-        val targetId = resolveActiveLyricsOffsetVideoId(songId, _uiState.value.isVideoModeActive)
+        val targetId = resolveActiveLyricsOffsetVideoId(songId)
         if (_uiState.value.currentSong?.id == songId) {
             _uiState.value = _uiState.value.copy(lyricsOffsetMs = offsetMs)
         }
@@ -2092,8 +2112,11 @@ class PlayerViewModel(
         val repeatMode: Int = 0,
         val isShuffleOn: Boolean = false,
         val queueItems: List<QueueItemUiModel> = emptyList(),
+        val playbackQueueSize: Int = queueItems.size,
+        val hasQueueContinuation: Boolean = false,
         val queueEntryKeys: List<Long> = emptyList(),
         val currentQueueIndex: Int = -1,
+        val canSkipNext: Boolean = false,
         val isQueueLoading: Boolean = false,
         val queueTitle: String? = null,
         val queueChips: List<RadioQueueChip> = emptyList(),
@@ -2122,6 +2145,7 @@ class PlayerViewModel(
         val isExplicit: Boolean = false,
         val explicitness: Boolean? = null,
         val isUploaded: Boolean = false,
+        val isLocal: Boolean = false,
         val isVideoSong: Boolean = false,
         val musicVideoType: String? = null,
         val isLiked: Boolean = false,
@@ -2149,6 +2173,7 @@ class PlayerViewModel(
                 duration = duration?.div(1000L),
                 isExplicit = isExplicit,
                 isUploaded = isUploaded,
+                isLocal = isLocal,
                 musicVideoType = musicVideoType,
                 explicitness = explicitness,
             )

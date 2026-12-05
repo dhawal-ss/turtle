@@ -362,7 +362,7 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
         val gridCandidates = remember(shelves, ui) { HomeLayout.gridCandidates(shelves, ui) }
         // From upstream's state: the grid is mostly Turtle's recents now, so it can't tell whether YouTube loaded.
         val noContent = !ui.hasHomeFeedContent()
-        val failed = noContent && !ui.error.isNullOrBlank()
+        val failed = noContent && ui.error != null
         val waiting = noContent && !failed &&
             (ui.isLoading || ui.isContentLoading || ui.isAllContentPending || ui.isRestoringCache || (ui.data == null && ui.sections.isEmpty()))
         // Not while YouTube is still loading: a pick for that empty input would mark a short grid ready,

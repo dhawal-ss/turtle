@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -53,6 +54,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.metrolist.shared.constants.ThumbnailCornerRadius
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.collectionPlayCounts
 import com.metrolist.shared.db.entities.CachedAudioEntity
@@ -99,6 +101,7 @@ import com.metrolist.shared.model.sortedForTopPlaylist
 import com.metrolist.shared.playlist.addSongToStoredPlaylist
 import com.metrolist.shared.playlist.moveSongInLocalPlaylist
 import com.metrolist.shared.playlist.removeSongFromLocalPlaylist
+import com.metrolist.shared.settings.ArtistNameAliases
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.HiddenLibraryItems
 import com.metrolist.shared.settings.LibraryFilterType
@@ -174,8 +177,10 @@ internal fun MobileLibrary(
     viewModel: LibraryViewModel,
     database: MusicDatabase,
     playbackController: PlaybackController,
+    guestPlaybackLocked: Boolean,
     onItemClick: (YTItem) -> Unit,
     onAutoPlaylistClick: (String, String) -> Unit,
+    onSwipeFeedback: (String) -> Unit,
     modifier: Modifier = Modifier,
     onItemLongClick: ((YTItem) -> Unit)? = null,
     onCreatePlaylist: (() -> Unit)? = null,
@@ -204,6 +209,7 @@ internal fun MobileLibrary(
                         "ARTISTS" -> LibraryFilter.ARTISTS
                         "ALBUMS" -> LibraryFilter.ALBUMS
                         "PLAYLISTS" -> LibraryFilter.PLAYLISTS
+                        "PODCASTS" -> if (Settings.shared.hidePodcasts) null else LibraryFilter.PODCASTS
                         else -> null
                     }
                 }
@@ -277,6 +283,7 @@ internal fun MobileLibrary(
                 presentation = viewModel.presentation,
                 text = libraryContentText(),
                 items = uiState.items,
+                albumItems = uiState.albums,
                 searchQuery = searchQuery,
                 isSearchOpen = isSearchOpen,
                 onSearchQueryChange = { searchQuery = it },
@@ -296,7 +303,6 @@ internal fun MobileLibrary(
                 manualOrder = manualOrder,
                 topPadding = MdSpacing.xs + MdSpacing.xxs,
                 bottomPadding = bottomContentPadding,
-                compactGrid = true,
                 onFilterChange = { filter ->
                     selectedFilter = filter
                     Settings.shared.libraryFilter =
@@ -331,31 +337,44 @@ internal fun MobileLibrary(
                         } else {
                             onItemLongClick?.let { callback -> { callback(ytItem) } }
                         }
-                    Box {
-                        LibraryItemContainer(
-                            isGridView = isGridView,
-                            onMenuClick = onMenuClick,
-                            modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onMenuClick),
-                            content = content,
-                        )
-                        DropdownMenuPopup(expanded = autoMenuExpanded, onDismissRequest = { autoMenuExpanded = false }) {
-                            val builtin = BuiltinPlaylist.fromId("auto:${hiddenItem.id}")
-                            val menuItemCount = if (builtin == null) 1 else 2
-                            DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
-                                builtin?.let { builtin ->
-                                    val playlist = builtin.playlist(stringResource(builtin.title))
-                                    SpeedDialPinMenuItem(playlist, database, count = menuItemCount) { autoMenuExpanded = false }
+                    val libraryItemContent: @Composable () -> Unit = {
+                        Box {
+                            LibraryItemContainer(
+                                isGridView = isGridView,
+                                onMenuClick = onMenuClick,
+                                modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onMenuClick),
+                                content = content,
+                            )
+                            DropdownMenuPopup(expanded = autoMenuExpanded, onDismissRequest = { autoMenuExpanded = false }) {
+                                val builtin = BuiltinPlaylist.fromId("auto:${hiddenItem.id}")
+                                val menuItemCount = if (builtin == null) 1 else 2
+                                DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
+                                    builtin?.let { builtin ->
+                                        val playlist = builtin.playlist(stringResource(builtin.title))
+                                        SpeedDialPinMenuItem(playlist, database, count = menuItemCount) { autoMenuExpanded = false }
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(Res.string.hide_from_library_local)) },
+                                        shape = groupedMenuItemShapes(menuItemCount - 1, menuItemCount).shape,
+                                        onClick = {
+                                            HiddenLibraryItems.hide(hiddenItem)
+                                            autoMenuExpanded = false
+                                        },
+                                    )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(Res.string.hide_from_library_local)) },
-                                    shape = groupedMenuItemShapes(menuItemCount - 1, menuItemCount).shape,
-                                    onClick = {
-                                        HiddenLibraryItems.hide(hiddenItem)
-                                        autoMenuExpanded = false
-                                    },
-                                )
                             }
                         }
+                    }
+                    if (ytItem is SongItem && !isGridView) {
+                        SongSwipeActions(
+                            ytItem,
+                            onSwipeFeedback,
+                            enabled = !guestPlaybackLocked && !ytItem.isUnavailable,
+                            shape = RoundedCornerShape(ThumbnailCornerRadius),
+                            content = libraryItemContent,
+                        )
+                    } else {
+                        libraryItemContent()
                     }
                 },
                 scrollState = libraryGridState,
@@ -400,6 +419,7 @@ internal fun MobileSongCollectionScreen(
         localPlaylistId?.let { database.dao().playlist(it) } ?: flowOf(null)
     }.collectAsState(null)
     val isStoredCollection = localPlaylistId == null && type in setOf("downloaded", "cached")
+    val isCachedCollection = localPlaylistId == null && type == "cached"
     val isLikedCollection = localPlaylistId == null && type == "liked"
     val isTopCollection = localPlaylistId == null && type == "top100"
     var topPeriod by remember(type) { mutableStateOf(TopPlaylistPeriod.ALL_TIME) }
@@ -425,8 +445,15 @@ internal fun MobileSongCollectionScreen(
             defaultCollectionSort,
             defaultCollectionDirection,
         )
-    val collectionSort = collectionSorting.sort
+    val collectionSort =
+        collectionSorting.sort.let { saved ->
+            if (isCachedCollection || saved != CollectionSort.MANUAL) saved else CollectionSort.NEWEST
+        }
     val collectionDirection = collectionSorting.direction
+    val cachedCustomOrder =
+        remember(isCachedCollection, Settings.shared.cachedSongsCustomOrder) {
+            if (isCachedCollection) Settings.shared.cachedSongsOrder() else emptyList()
+        }
     val countIds =
         remember(isStoredCollection, collectionSort, collectionEntries) {
             if (isStoredCollection && collectionSort == CollectionSort.MOST_PLAYED) collectionEntries.map { it.songId } else emptyList()
@@ -613,17 +640,20 @@ internal fun MobileSongCollectionScreen(
         isLoading = false
     }
 
-    val likedSongRecency = SongLikeState.likedSongRecency
-    val listeningTimes = if (playlistSort == PlaylistSongSort.LISTENING_TIME) SongMetadataState.listeningTimes else emptyMap()
+    val songMetadataRevision by SongMetadataState.revision.collectAsState()
+    val likedSongRecency by SongLikeState.likedSongRecency.collectAsState()
+    val listeningTimes = SongMetadataState.listeningTimes(playlistSort == PlaylistSongSort.LISTENING_TIME)
     val playlistEntries = remember(playlistReorder.entries, blocked) { playlistReorder.entries.filterNot { blocked.isBlocked(it.first) } }
     val baseSongs =
         remember(localPlaylistId, playlistEntries, loadedSongs, blocked) {
             if (localPlaylistId != null) playlistEntries.map { it.first } else loadedSongs.filterNot(blocked::isBlocked)
         }
+    val artistAliases = if (isStoredCollection && collectionSort == CollectionSort.ARTIST) ArtistNameAliases.aliases else emptyMap()
     val songs =
         remember(
             baseSongs,
             likedSongRecency,
+            songMetadataRevision,
             listeningTimes,
             isLikedCollection,
             isTopCollection,
@@ -632,18 +662,27 @@ internal fun MobileSongCollectionScreen(
             playlistSortDirection,
             playlistReorderMode,
             isStoredCollection,
+            isCachedCollection,
             metadata,
             downloadFilterState,
             collectionQuery,
             collectionSort,
             collectionDirection,
+            cachedCustomOrder,
+            artistAliases,
         ) {
             if (isStoredCollection) {
                 (
                     downloadFilterState?.apply(
                         baseSongs,
                     ) ?: baseSongs
-                ).presentCollection(collectionQuery, collectionSort, collectionDirection) {
+                ).presentCollection(
+                    collectionQuery,
+                    collectionSort,
+                    collectionDirection,
+                    customOrder = if (isCachedCollection) cachedCustomOrder else emptyList(),
+                    artistAliases = artistAliases,
+                ) {
                     metadata[it.id]
                 }
             } else if (isTopCollection) {
@@ -691,6 +730,8 @@ internal fun MobileSongCollectionScreen(
             PopupVisibility(visible = showAddSong && localPlaylistId != null) {
                 ModalBottomSheet(onDismissRequest = { showAddSong = false }) {
                     AddSongSheetContent(
+                        database = database,
+                        isLocalPlaylist = true,
                         existingSongIds = baseSongs.mapTo(mutableSetOf()) { it.id },
                         onDismiss = { showAddSong = false },
                         onAddSong = { song, allowDuplicate ->
@@ -807,7 +848,9 @@ internal fun MobileSongCollectionScreen(
                         if (target >= 0) playbackController.playQueue(songs, target)
                     }
                 },
-                onTrackLongClick = { song -> selection.begin(key(song)) },
+                onTrackLongClick = { song ->
+                    selection.selectRange(key(song), displayedRows.map { it.second })
+                },
                 selectionActive = selection.active,
                 selectionControls = {
                     SongSelectionControls(
@@ -910,7 +953,12 @@ internal fun MobileSongCollectionScreen(
                             Column {
                                 CollectionFilterBar(
                                     showSearch = false,
-                                    text = collectionFilterBarText(),
+                                    text =
+                                        collectionFilterBarText(
+                                            includeManual =
+                                                isCachedCollection &&
+                                                    (collectionSort == CollectionSort.MANUAL || cachedCustomOrder.isNotEmpty()),
+                                        ),
                                     query = collectionQuery,
                                     onQueryChange = { collectionQuery = it },
                                     sort = collectionSort,
@@ -975,6 +1023,8 @@ internal fun MobileSongCollectionScreen(
                 fallbackIcon = fallbackIcon,
                 cover = if (localPlaylistId == null && customCover == null) libraryCover(type) else null,
                 currentSongId = playbackState.currentSongId,
+                currentQueueItemId = playbackState.originalQueueItemId,
+                currentSongOccurrenceKey = playbackState.currentSongOccurrenceKey,
                 isPlaying = playbackState.isPlaying,
                 contentPadding = PaddingValues(bottom = bottomContentPadding),
                 modifier = modifier.fillMaxSize(),

@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.metrolist.desktop.state.app.AppState
@@ -74,6 +75,8 @@ import com.metrolist.shared.ui.components.lyrics.LyricsShareDialog
 import com.metrolist.shared.ui.components.lyrics.LyricsView
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -212,8 +215,17 @@ fun FullscreenContentLayout(
 private fun LyricsSection(textSizeMultiplier: Float = 1.2f) {
     val colorScheme = MaterialTheme.colorScheme
     val isSolid = Settings.shared.playerBackgroundStyle == PlayerBackgroundStyle.SOLID
+    val lightLiquid =
+        Settings.shared.playerBackgroundStyle == PlayerBackgroundStyle.LIQUID && colorScheme.surface.luminance() >= 0.5f
     val lyricsTextColor by animateColorAsState(
-        targetValue = if (isSolid) colorScheme.onSurface else Color.White,
+        targetValue =
+            if (isSolid) {
+                colorScheme.onSurface
+            } else if (lightLiquid) {
+                Color.Black
+            } else {
+                Color.White
+            },
         label = "LyricsSectionTextColor",
     )
     Column(modifier = Modifier.fillMaxSize()) {
@@ -252,7 +264,14 @@ internal fun DesktopLyricsContent(
     val currentSongId = PlayerState.currentTrack?.id
     val isMatchingTrack = currentSongId != null && currentSongId == LyricsState.currentLyricsSongId
     val lyricsRaw = if (isMatchingTrack) LyricsState.currentLyrics ?: "" else ""
-    val castState by PlayerState.castManager.state.collectAsState()
+    val castFlags =
+        remember {
+            PlayerState.castManager.state
+                .map { it.isConnected to it.isBuffering }
+                .distinctUntilChanged()
+        }
+    val castState = PlayerState.castManager.state.value
+    val castStatus by castFlags.collectAsState(castState.isConnected to castState.isBuffering)
     val lyricsDoc = remember(lyricsRaw) { LyricsUtils.parseMlxDocument(lyricsRaw) }
     val enrichedLyrics = if (isMatchingTrack) LyricsState.currentLyricsEntries else emptyList()
     val lyrics =
@@ -286,6 +305,7 @@ internal fun DesktopLyricsContent(
                 title = track.title,
                 artist = track.artists.joinToString { it.name },
                 artworkUrl = PlayerState.currentArtworkUrl,
+                isLocal = track.isLocal,
                 exportLabel = saveTitle,
                 onExport = { saveImage(it, saveTitle, filename) },
                 onShareText = AppState::copyToClipboard,
@@ -347,8 +367,8 @@ internal fun DesktopLyricsContent(
             onLyricsClosed = { SkiaCacheCleaner.schedulePurge() },
             textSizeMultiplier = textSizeMultiplier,
             songId = PlayerState.currentTrack?.id,
-            isCasting = castState.isConnected,
-            isBuffering = castState.isBuffering,
+            isCasting = castStatus.first,
+            isBuffering = castStatus.second,
             selectionState = selection,
             onShareSelection = { selectedText = it },
             textColor = textColor,

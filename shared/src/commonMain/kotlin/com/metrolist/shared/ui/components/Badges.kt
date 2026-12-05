@@ -1,12 +1,5 @@
 package com.metrolist.shared.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -22,9 +15,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -95,17 +88,7 @@ fun LiveBadge(
     compact: Boolean = false,
     color: Color = MaterialTheme.colorScheme.error,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "LiveBadgePulse")
-    val dotAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 800, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "LiveDotAlpha",
-    )
+    val pulse = rememberDecorativeAnimationPhase(cycleMillis = 800, reverse = true)
 
     val dotSize = if (compact) 4.5.dp else 6.dp
     val spacing = if (compact) 3.dp else 4.dp
@@ -120,7 +103,8 @@ fun LiveBadge(
             modifier =
                 Modifier
                     .size(dotSize)
-                    .background(color.copy(alpha = dotAlpha), CircleShape),
+                    // Reading the alpha while drawing repaints only the dot, without recomposing the badge.
+                    .drawBehind { drawCircle(color.copy(alpha = 1f - 0.65f * pulse.value)) },
         )
         Text(
             text = stringResource(Res.string.live),
@@ -167,8 +151,8 @@ fun SongStatusBadges(
     isDownloaded: Boolean = false,
     showExplicit: Boolean = true,
 ) {
-    val isLiked = SongLikeState.isLiked(song.id)
-    val isInLibrary = SongMetadataState.isInLibrary(song)
+    val isLiked = SongLikeState.isLikedAsState(song.id)
+    val isInLibrary = SongMetadataState.isInLibraryAsState(song)
     if (!isLiked && !isInLibrary && !isDownloaded && !(showExplicit && song.isExplicit) && !song.isNew &&
         !song.isLive
     ) {

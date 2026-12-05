@@ -64,6 +64,7 @@ Exporting and importing Turtle's own data are not available yet.
 | **Discord** (Rich Presence) | The song you are playing, shown on your Discord profile | Only after you connect Discord | Off | Settings, Integrations: turn it off |
 | **SponsorBlock** (`sponsor.ajay.app`) | The video id of what you play, to skip marked segments | Only if you turn it on | Off | Turn it off where you turned it on |
 | **Animated artwork and canvas sources** (YouTube, Spotify canvas, Apple Music), **Apple Music artist images** | The song or artist you are looking at | Only if you turn them on | Off | Turn them off where you turned them on |
+| **Return YouTube Dislike** (`returnyoutubedislikeapi.com`) | Nothing. The song Details sheet Turtle inherits from Metrolist would send this service the id of the song you are looking at, to show like and dislike counts. It has no setting, so Turtle stops the request before it leaves the device and the counts are not shown | Never | Refused | Nothing to do |
 | **Deezer and Spotify playlist import** | The playlist you import; for Spotify, your Spotify session while the import runs | Only while you use the importer | Not used unless you open it | Don't use it. Turtle forgets the stored Spotify session at every start |
 
 **Device Connect and casting** talk to devices on your own network only.
@@ -76,6 +77,14 @@ The TV then has YouTube confirm the sign-in, as it would for one typed on the TV
 on screen, ten minutes at most, the TV answers one port on your network; the page it serves there
 holds nothing about you. Android 17 asks before Turtle on the phone may reach devices on your
 network, and Turtle asks for that only at this step.
+
+**Car lights and silent updates** are two Android features Turtle inherits from Metrolist. Both are
+off until you turn them on, and both add entries to the list of permissions Android shows for the
+app. Car lights sends colours taken from the playing song's artwork to a Bluetooth light controller
+in your car, and looks for that controller with a Bluetooth scan; on Android 11 and older, Android
+only allows such a scan with the location permission, and Turtle does not read your location.
+Installing updates without a prompt uses Android's own permission for that, or root or Shizuku if
+you choose one of them; the update still comes from Turtle's GitHub releases.
 
 Turtle never sends its listening history, taste profile, co-listening graph or drive log to anyone.
 

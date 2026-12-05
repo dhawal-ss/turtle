@@ -391,7 +391,9 @@ class ListenTogetherManagerLifecycleTest {
                 assertEquals(listOf(first, second), host.pendingSuggestions.value.map { it.trackInfo })
                 assertEquals(listOf(first, second), server.suggestedTracks.value)
 
+                server.pendingSuggestionIds.value -= "first"
                 guest.handleBinary(MessageCodec().encode(MessageTypes.SUGGESTION_APPROVED, SuggestionApprovedPayload("first", first)))
+                assertEquals(setOf("second"), guest.submittedSuggestions.value.keys)
                 guest.suggestTrack(first)
                 withTimeout(5_000L.milliseconds) { server.suggestedTracks.first { it.size == 3 } }
                 assertEquals(listOf(first, second, first), server.suggestedTracks.value)
@@ -706,7 +708,7 @@ class ListenTogetherManagerLifecycleTest {
                         runCurrent()
                         assertEquals(
                             expected,
-                            page!!
+                            page
                                 .groups
                                 .flatMap { it.items }
                                 .single { it.id == id }
@@ -1019,7 +1021,6 @@ class ListenTogetherManagerLifecycleTest {
                     artists = emptyList(),
                     album = null,
                 )
-            playback.queue.value = listOf(localSong)
             val manager =
                 ListenTogetherManager(
                     codecDispatcher = Dispatchers.Unconfined,
@@ -1048,6 +1049,9 @@ class ListenTogetherManagerLifecycleTest {
                     isHost = false,
                 ),
             )
+            // Reconnecting to an idle room clears the guest queue; seed the local song afterwards so
+            // this case still checks that terminal cleanup and later queue actions leave it alone.
+            playback.queue.value = listOf(localSong)
             val codec = MessageCodec()
             manager.handleBinary(codec.encode(MessageTypes.ERROR, ErrorPayload("session_not_found", "Session expired")))
             manager.handleBinary(
@@ -1268,8 +1272,8 @@ class ListenTogetherManagerLifecycleTest {
                         messages.any { it.action == PlaybackActions.SEEK && it.position == 45_000L }
                     }
                 }
-                assertFalse(playback.playing.value)
-                assertTrue(actions.value.none { it.action == PlaybackActions.PLAY })
+                assertFalse(playback.playing.value, "Seeking a paused host must keep it paused")
+                assertTrue(actions.value.none { it.action == PlaybackActions.PLAY }, "Paused seek actions: ${actions.value}")
 
                 val enriched = song.copy(title = "Updated upcoming title")
                 playback.queue.value = listOf(song, enriched)
@@ -1294,11 +1298,11 @@ class ListenTogetherManagerLifecycleTest {
                 yield()
 
                 val changes = actions.value.filter { it.action == PlaybackActions.CHANGE_TRACK }
-                assertEquals(listOf("same", "same"), changes.map { it.trackId })
-                assertEquals(listOf(1, 0), changes.map { it.queue.orEmpty().size })
-                assertEquals(1, actions.value.count { it.action == PlaybackActions.SEEK })
-                assertEquals(2, actions.value.count { it.action == PlaybackActions.PAUSE })
-                assertTrue(actions.value.none { it.action == PlaybackActions.PLAY })
+                assertEquals(listOf("same", "same"), changes.map { it.trackId }, "Track occurrences: ${actions.value}")
+                assertEquals(listOf(1, 0), changes.map { it.queue.orEmpty().size }, "Each occurrence must consume its queue entry")
+                assertEquals(1, actions.value.count { it.action == PlaybackActions.SEEK }, "Before reconnect: ${actions.value}")
+                assertEquals(2, actions.value.count { it.action == PlaybackActions.PAUSE }, "Before reconnect: ${actions.value}")
+                assertTrue(actions.value.none { it.action == PlaybackActions.PLAY }, "Before reconnect: ${actions.value}")
 
                 val offlineNext = song.copy(id = "offline-next")
                 playback.queue.value = listOf(song, song, offlineNext)
@@ -1326,7 +1330,7 @@ class ListenTogetherManagerLifecycleTest {
                     }
                 }
                 yield()
-                assertEquals(2, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK })
+                assertEquals(2, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK }, "After reconnect: ${actions.value}")
                 assertEquals(
                     listOf("offline-next"),
                     actions.value
@@ -1334,6 +1338,7 @@ class ListenTogetherManagerLifecycleTest {
                         .queue
                         .orEmpty()
                         .map { it.id },
+                    "Reconnect must publish the offline queue edit",
                 )
                 val pausesBeforeStop = actions.value.count { it.action == PlaybackActions.PAUSE }
                 playback.currentSong.value = null
@@ -1350,10 +1355,10 @@ class ListenTogetherManagerLifecycleTest {
                                 .isEmpty()
                     }
                 }
-                assertEquals(song.id, actions.value.last { it.action == PlaybackActions.PAUSE }.trackId)
-                assertEquals(2, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK })
+                assertEquals(song.id, actions.value.last { it.action == PlaybackActions.PAUSE }.trackId, "Stop must pause the last track")
+                assertEquals(2, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK }, "After stop: ${actions.value}")
 
-                assertTrue(playback.currentSong.subscriptionCount.value > 0)
+                assertTrue(playback.currentSong.subscriptionCount.value > 0, "The host observer must remain subscribed after stop")
                 val next = song.copy(id = "next")
                 playback.readiness.value = PlaybackReadiness.BUFFERING
                 playback.queue.value = listOf(next)
@@ -1367,7 +1372,7 @@ class ListenTogetherManagerLifecycleTest {
                         messages.any { it.action == PlaybackActions.CHANGE_TRACK && it.trackId == next.id }
                     }
                 }
-                assertEquals(3, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK })
+                assertEquals(3, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK }, "Next track: ${actions.value}")
             } finally {
                 manager.close()
                 client.close()
@@ -1811,6 +1816,9 @@ class ListenTogetherManagerLifecycleTest {
         private val dropFirstSuggestionAck: Boolean = false,
     ) {
         val suggestedTracks = MutableStateFlow<List<TrackInfo>>(emptyList())
+
+        /** Track IDs awaiting a host decision; the real server deduplicates only these. */
+        val pendingSuggestionIds = MutableStateFlow<Set<String>>(emptySet())
         val kickedUsers = MutableStateFlow<List<String>>(emptyList())
         val suggestionAttempts = AtomicInteger(0)
         private val activeSession = AtomicBoolean(false)
@@ -1918,20 +1926,27 @@ class ListenTogetherManagerLifecycleTest {
                         MessageTypes.SUGGEST_TRACK -> {
                             val track = (codec.decodePayload(type, envelope.payload) as SuggestTrackPayload).trackInfo
                             suggestionAttempts.incrementAndGet()
-                            if (dropFirstSuggestionAck && suggestedTracks.value.any { it.id == track.id }) {
-                                session.send(
-                                    Frame.Binary(
-                                        true,
+                            if (track.id in pendingSuggestionIds.value) {
+                                // Servers with suggestion_ack return the pending suggestion's ID; older ones report a duplicate.
+                                val reply =
+                                    if (dropFirstSuggestionAck) {
                                         codec.encode(
                                             MessageTypes.ERROR,
                                             ErrorPayload("duplicate_suggestion", "Already pending"),
                                             envelope.requestId,
-                                        ),
-                                    ),
-                                )
+                                        )
+                                    } else {
+                                        codec.encode(
+                                            MessageTypes.SUGGESTION_SUBMITTED,
+                                            SuggestionSubmittedPayload(track.id, track),
+                                            envelope.requestId,
+                                        )
+                                    }
+                                session.send(Frame.Binary(true, reply))
                                 continue
                             }
                             suggestedTracks.value += track
+                            pendingSuggestionIds.value += track.id
                             receiveSuggestion?.invoke(SuggestionReceivedPayload(track.id, "room-user", "Guest", track))
                             if (dropFirstSuggestionAck && suggestedTracks.value.size == 1) {
                                 session.close()

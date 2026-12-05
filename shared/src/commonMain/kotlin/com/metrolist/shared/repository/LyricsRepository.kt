@@ -36,6 +36,8 @@ import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.utils.systemCountryCode
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +83,7 @@ private fun configuredLyricsProviders(): List<LyricsProvider> =
     LyricsProvider.preferredProvidersForFetch(
         LyricsProvider.parseUserOrderFromStoredCsv(Settings.shared.lyricsProviderOrder),
         LyricsProvider.parseEnabledFromStoredCsv(Settings.shared.lyricsEnabledProviders),
+        Settings.shared.lyricsYoutubeCaptionsEnabled,
     )
 
 private fun providerPriority(
@@ -265,6 +268,7 @@ class LyricsRepository(
     private val prepareDictionaries: suspend (String, Set<String>) -> Boolean = ::prepareRomanizationDictionaries,
     private val providerResultsDispatcher: CoroutineDispatcher? = Dispatchers.Default,
     private val aiModelCatalog: AiModelCatalog? = null,
+    private val isOnline: () -> Boolean = { PlaybackNetworkStateStore.current.connected },
 ) {
     private val translationLocksGuard = Mutex()
     private val translationLocks = linkedMapOf<String, Mutex>()
@@ -273,15 +277,17 @@ class LyricsRepository(
 
     private val previewLyricsMutex = Mutex()
     private var previewLyrics: LyricsProviderResult? = null
+    private var previewLyricsProviders: List<LyricsProvider>? = null
 
     internal suspend fun getPreviewLyrics(): LyricsProviderResult? =
         previewLyricsMutex.withLock {
-            previewLyrics?.let { return@withLock it }
             val providers =
                 LyricsProvider.preferredProvidersForFetch(
                     LyricsProvider.parseUserOrderFromStoredCsv(Settings.shared.lyricsProviderOrder),
                     LyricsProvider.parseEnabledFromStoredCsv(Settings.shared.lyricsEnabledProviders),
+                    Settings.shared.lyricsYoutubeCaptionsEnabled,
                 )
+            if (previewLyricsProviders == providers) previewLyrics?.let { return@withLock it }
             val synced =
                 providers.firstNotNullOfOrNull { provider ->
                     getProviderResultsFlow(
@@ -292,7 +298,11 @@ class LyricsRepository(
                         preferredProviders = listOf(provider),
                     ).firstOrNull { it.timingKind != LyricsTimingKind.UNSYNCED }
                 }
-            synced.also { previewLyrics = it }
+            currentCoroutineContext().ensureActive()
+            synced.also {
+                previewLyrics = it
+                previewLyricsProviders = providers
+            }
         }
 
     suspend fun getSongwriters(videoId: String): List<String> {
@@ -300,6 +310,7 @@ class LyricsRepository(
             songwritersCache[videoId]?.let { return it }
         }
         val api = youtubeLyricsApi ?: return emptyList()
+        if (!isOnline()) return emptyList()
         return try {
             val browseResponse = api.browse("MPTC$videoId")
             val songwriters = YouTubeLyricsProvider.extractSongwriters(browseResponse)
@@ -353,6 +364,7 @@ class LyricsRepository(
             LyricsProvider.preferredProvidersForFetch(
                 LyricsProvider.parseUserOrderFromStoredCsv(Settings.shared.lyricsProviderOrder),
                 LyricsProvider.parseEnabledFromStoredCsv(Settings.shared.lyricsEnabledProviders),
+                Settings.shared.lyricsYoutubeCaptionsEnabled,
             ),
         skipCache: Boolean = false,
         isVideoContext: Boolean = false,
@@ -364,10 +376,6 @@ class LyricsRepository(
         val lookupVideoId = videoId.takeUnless { ignoreVideoIdentity }
         val preferWordSynced = Settings.shared.preferWordSyncedLyrics
         val preferredTiming = if (preferWordSynced) LyricsTimingKind.WORD_SYNCED else LyricsTimingKind.LINE_SYNCED
-        val providers =
-            (preferredProviders + if (isVideoContext) listOf(LyricsProvider.SIMPMUSIC) else emptyList())
-                .filter { it != LyricsProvider.AUTO }
-                .distinct()
         val lookupKey =
             lyricsLookupKey(
                 lookupVideoId.orEmpty(),
@@ -379,7 +387,7 @@ class LyricsRepository(
                 isVideoContext,
                 preferVideoProviders,
             )
-        val fetchOrder = lookupKey.providers
+        val providers = lookupKey.providers
         val cachedLyrics =
             databaseDao?.cachedLyrics(videoId)?.let { cached ->
                 if (skipCache && cached.provider == LyricsEntity.LYRICS_NOT_FOUND) {
@@ -445,17 +453,15 @@ class LyricsRepository(
             }
         }
 
-        for ((fetchIndex, provider) in fetchOrder.withIndex()) {
-            val index = providers.indexOf(provider).takeIf { it >= 0 } ?: Int.MAX_VALUE
+        // Offline, provider requests only time out; keep what is saved and cache no miss.
+        if (!isOnline()) return finalResult
+
+        for ((index, provider) in providers.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (bestTimingKind >= preferredTiming && index >= bestProviderIndex) continue
             val fetch = fetchProviderLyrics(lookupVideoId, title, artist, duration, album, provider, isVideoContext = isVideoContext)
             acceptFetch(fetch, index)
-            if (bestTimingKind >= preferredTiming &&
-                fetchOrder.drop(fetchIndex + 1).none { providerPriority(it.name, providers) < bestProviderIndex }
-            ) {
-                break
-            }
+            if (bestTimingKind >= preferredTiming && index >= bestProviderIndex) break
         }
 
         val selectedResult = finalResult
@@ -589,7 +595,16 @@ class LyricsRepository(
                             lyricsClient.getLyricsResults(title, artist, duration, album, normalizedVideoId, provider, isVideoContext)
                         } else {
                             listOfNotNull(
-                                lyricsClient.getLyrics(title, artist, duration, album, normalizedVideoId, provider, isVideoContext),
+                                lyricsClient.getLyrics(
+                                    title,
+                                    artist,
+                                    duration,
+                                    album,
+                                    normalizedVideoId,
+                                    provider,
+                                    isVideoContext,
+                                    singleAttempt = provider in LyricsProvider.lyprioFallbacks,
+                                ),
                             )
                         },
                 )
@@ -670,9 +685,26 @@ class LyricsRepository(
                     it != LyricsProvider.AUTO
                 }.distinct()
                 .let {
-                    if (preferVideoProviders) (LyricsProvider.afterUserLyricsFallbacks + it).distinct() else it
-                }
-        return LyricsLookupKey(videoId, title, artist, duration, album, providers, isVideoContext, Settings.shared.preferWordSyncedLyrics)
+                    if (preferVideoProviders) {
+                        (
+                            LyricsProvider.afterUserLyricsFallbacks.filter { fallback ->
+                                fallback in it
+                            } + it
+                        ).distinct()
+                    } else {
+                        it
+                    }
+                }.let(LyricsProvider::automaticFetchOrder)
+        return LyricsLookupKey(
+            videoId,
+            title,
+            artist,
+            duration,
+            album,
+            providers,
+            isVideoContext,
+            Settings.shared.preferWordSyncedLyrics,
+        )
     }
 
     @Serializable
@@ -938,12 +970,15 @@ class LyricsRepository(
         val sourceWordsPerLine = nonEmpty.map { (_, entry) -> translationSourceWords(entry) } + backgroundSources.map { null }
         val sourceHash = translationLines.joinToString("\n").hashCode().toString()
         val skipLanguageDetection = forceAiTranslation || Settings.shared.lyricsAiActivationMode != "Automatic"
-        if (Settings.shared.lyricsAiTranslationEnabled && allowRemoteTranslation && targetLanguage.isNotBlank() &&
+        val remoteTranslationAllowed = allowRemoteTranslation && (isOnline() || isLoopbackAiEndpoint())
+        val aiTranslationEnabled = Settings.shared.lyricsAiTranslationEnabled
+        val aiTranslationAvailable = aiTranslationEnabled && (hasAiTranslationCredentials() || forceAiTranslation)
+        if (aiTranslationAvailable && remoteTranslationAllowed && targetLanguage.isNotBlank() &&
             (forceAiTranslation || Settings.shared.lyricsAiActivationMode != "Manual")
         ) {
             validateSavedAiModels()
         }
-        val configKey = buildTranslationConfigKey() + if (translationStyle != "Romanized") "|glyphmind-v1|$skipLanguageDetection" else ""
+        val configKey = buildTranslationConfigKey() + if (translationStyle != "Romanized") "|glyphmind-v2|$skipLanguageDetection" else ""
 
         if (Settings.shared.lyricsAiTranslationEnabled && targetLanguage.isNotBlank()) {
             val activationMode = Settings.shared.lyricsAiActivationMode
@@ -961,7 +996,7 @@ class LyricsRepository(
             val aiResult =
                 if (cachedTranslation != null) {
                     cachedTranslation.result
-                } else if (!allowRemoteTranslation || (activationMode == "Manual" && !forceAiTranslation)) {
+                } else if (!remoteTranslationAllowed || !aiTranslationAvailable || (activationMode == "Manual" && !forceAiTranslation)) {
                     null
                 } else {
                     val lockKey = "$videoId|$targetLanguage|$translationStyle|$sourceHash|$configKey"
@@ -1187,7 +1222,7 @@ class LyricsRepository(
         val preset = AiProviderPresets.find(provider) ?: return
         val (apiKey, baseUrl) = settings.lyricsAiCredentials(provider)
         val model = settings.lyricsAiModel
-        val validated = catalog.validatedModel(preset, apiKey, baseUrl, model)
+        val validated = catalog.validatedModel(preset, apiKey, baseUrl, model, freeOnly = preset.keyless && apiKey.isBlank())
         if (settings.lyricsAiProvider == provider && settings.lyricsAiCredentials(provider) == (apiKey to baseUrl)) {
             if (settings.lyricsAiModel == model) settings.lyricsAiModel = validated
         }
@@ -1229,10 +1264,14 @@ class LyricsRepository(
         val configMatches =
             entity.translationConfigKey == configKey ||
                 (
-                    !entity.translationNotNeeded && entity.translationConfigKey?.let { storedKey ->
+                    !entity.translationNotNeeded && entity.translationConfigKey.let { storedKey ->
                         completedTranslationConfigKeys(configKey).any { key ->
-                            storedKey.split('|').filterIndexed { index, _ -> index != 4 } ==
-                                key.split('|').filterIndexed { index, _ -> index != 4 }
+                            if (translationStyle == "Romanized") {
+                                storedKey == key
+                            } else {
+                                storedKey.split('|').filterIndexed { index, _ -> index != 4 } ==
+                                    key.split('|').filterIndexed { index, _ -> index != 4 }
+                            }
                         }
                     } == true
                 )
@@ -1246,6 +1285,25 @@ class LyricsRepository(
         val result = decodeCachedTranslation(entity.translatedLyrics) ?: return null
         if (sourceLines != null && !isAlignedCachedResult(result, translationStyle, sourceLines, sourceWordsPerLine)) return null
         return CachedLyricsTranslation(result)
+    }
+
+    // The toggle can stay on after the key is cleared, or arrive enabled from migrated settings. Attempting anyway
+    // sends a request for every song and reports the same failure each time, so require a usable provider first. A
+    // manual request bypasses this check so the setup error stays visible.
+    private fun hasAiTranslationCredentials(): Boolean {
+        val settings = Settings.shared
+        val provider = settings.lyricsAiProvider
+        if (provider == "DeepL") return settings.lyricsDeepLApiKey.isNotBlank()
+        if (provider == "DeepL (keyless)" || provider == "Google Translate") return true
+        val (apiKey, _) = settings.lyricsAiCredentials(provider)
+        return apiKey.isNotBlank() || AiProviderPresets.find(provider)?.keyless == true
+    }
+
+    // A model served on this machine stays reachable without a network.
+    private fun isLoopbackAiEndpoint(): Boolean {
+        val baseUrl = Settings.shared.lyricsAiCredentials(Settings.shared.lyricsAiProvider).second
+        val host = runCatching { Url(baseUrl).host }.getOrNull() ?: return false
+        return host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith("127.")
     }
 
     private suspend fun translateAndCache(
@@ -1430,14 +1488,18 @@ class LyricsRepository(
         val baseKey =
             configKey
                 .removeSuffix(
-                    "|glyphmind-v1|false",
-                ).removeSuffix("|glyphmind-v1|true")
+                    "|glyphmind-v2|false",
+                ).removeSuffix("|glyphmind-v2|true")
+                .removeSuffix("|glyphmind-v1|false")
+                .removeSuffix("|glyphmind-v1|true")
                 .removeSuffix("|passages-v1|false")
                 .removeSuffix("|passages-v1|true")
         val keys =
             if (baseKey != configKey) {
                 listOf(
                     baseKey,
+                    "$baseKey|glyphmind-v2|false",
+                    "$baseKey|glyphmind-v2|true",
                     "$baseKey|glyphmind-v1|false",
                     "$baseKey|glyphmind-v1|true",
                     "$baseKey|passages-v1|false",
@@ -1462,7 +1524,7 @@ class LyricsRepository(
             Settings.shared.lyricsAiProvider,
             Settings.shared.lyricsAiCredentials(Settings.shared.lyricsAiProvider).second,
             Settings.shared.lyricsAiModel,
-            "glyphmind-0.1.0",
+            "glyphmind-0.2.0",
             Settings.shared.lyricsAiSystemPrompt
                 .hashCode()
                 .toString(),
@@ -1527,6 +1589,8 @@ class LyricsRepository(
             }
         }
 
+    suspend fun clearFetchedLyrics(): Int = databaseDao?.clearFetchedLyrics() ?: 0
+
     suspend fun getUserLyrics(videoId: String): String? = databaseDao?.cachedLyrics(videoId)?.userLyrics
 
     suspend fun getUserLyricsDraft(videoId: String): String? = databaseDao?.cachedLyrics(videoId)?.userLyricsDraft
@@ -1544,8 +1608,8 @@ class LyricsRepository(
     }
 
     private companion object {
-        const val AI_TRANSLATION_CACHE_VERSION = "v5"
-        val LEGACY_AI_TRANSLATION_CACHE_VERSIONS = listOf("v2", "v3", "v4")
+        const val AI_TRANSLATION_CACHE_VERSION = "v6"
+        val LEGACY_AI_TRANSLATION_CACHE_VERSIONS = listOf("v2", "v3", "v4", "v5")
         const val SYNCED_TRANSLATION_PREFIX = "METROLIST_TRANSLATION_V2:"
         const val PROVIDER_TIMEOUT_MS = 10_000L
         const val PROVIDER_RESULTS_CONCURRENCY = 12

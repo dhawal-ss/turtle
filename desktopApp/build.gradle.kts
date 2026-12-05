@@ -86,9 +86,6 @@ compose {
 
 configurations.matching { it.name.startsWith("jvm") }.configureEach {
     exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
-    // Ktor's JSON converter links its OpenAPI schema model, whose YAML adapter is never used here.
-    exclude(group = "com.charleskorn.kaml")
-    exclude(group = "it.krzeminski")
 }
 
 group = "com.metrolist"
@@ -329,7 +326,17 @@ kotlin {
                 implementation(libs.composenativetray)
                 implementation(libs.sharesheet)
                 implementation(libs.windowstaskbar)
+                implementation(libs.taskbarprogress)
                 implementation(libs.mediacontrols)
+                // KMP's dependency handler takes exclusions only with string notation.
+                implementation(
+                    libs.decorated.window.tao
+                        .get()
+                        .toString(),
+                ) {
+                    exclude(group = "dev.nucleusframework", module = "nucleus.angle-natives")
+                    exclude(group = "org.jetbrains.compose.desktop")
+                }
             }
         }
 
@@ -419,7 +426,7 @@ val syncExternalResources =
 val desktopJavaLauncher =
     extensions.getByType<JavaToolchainService>().launcherFor {
         languageVersion.set(JavaLanguageVersion.of(25))
-        vendor.set(jdkVendor)
+        jdkVendor?.let(vendor::set)
     }
 
 tasks.withType<JavaExec>().configureEach {
@@ -465,10 +472,23 @@ tasks.withType<JavaExec>().configureEach {
         }
 
         environment("LC_NUMERIC", "C")
-        environment(
-            "GDK_BACKEND",
-            providers.environmentVariable("GDK_BACKEND").orNull ?: "x11",
-        )
+        val hasDisplay = !providers.environmentVariable("DISPLAY").orNull.isNullOrBlank()
+        val runtimeDir = providers.environmentVariable("XDG_RUNTIME_DIR").orNull
+        val hasWaylandDisplay =
+            !providers.environmentVariable("WAYLAND_DISPLAY").orNull.isNullOrBlank() ||
+                (!runtimeDir.isNullOrBlank() && File(runtimeDir, "wayland-0").exists())
+        val wantsWayland =
+            providers.environmentVariable("METROLIST_USE_WAYLAND").orNull == "1" ||
+                providers.environmentVariable("METROLIST_USE_WAKEFIELD").orNull == "1"
+        val gdkBackend =
+            providers.environmentVariable("GDK_BACKEND").orNull
+                ?: when {
+                    wantsWayland && hasWaylandDisplay -> "wayland"
+                    hasDisplay -> "x11"
+                    hasWaylandDisplay -> "wayland"
+                    else -> "x11"
+                }
+        environment("GDK_BACKEND", gdkBackend)
         environment("_JAVA_AWT_WM_NONREPARENTING", "1")
         environment(
             "SKIKO_WAYLAND",
@@ -487,7 +507,10 @@ tasks.withType<JavaExec>().configureEach {
         }
 
         // Skiko caches cursor settings during JNI_OnLoad, before Kotlin can set them.
-        fun probeCursor(vararg command: String): String? {
+        fun probeCursor(
+            vararg command: String,
+            maxChars: Int = 4_096,
+        ): String? {
             val process = runCatching { ProcessBuilder(*command).redirectErrorStream(true).start() }.getOrNull() ?: return null
             val output = StringBuilder()
             val reader =
@@ -498,7 +521,7 @@ tasks.withType<JavaExec>().configureEach {
                             while (true) {
                                 val count = stream.read(buffer)
                                 if (count < 0) break
-                                val remaining = 4_096 - output.length
+                                val remaining = maxChars - output.length
                                 if (remaining > 0) output.appendRange(buffer, 0, minOf(count, remaining))
                             }
                         }
@@ -530,21 +553,36 @@ tasks.withType<JavaExec>().configureEach {
                         ?.takeIf(String::isNotBlank)
                 }
 
-        fun detectCursorSize(): String? =
-            System.getenv("XCURSOR_SIZE")?.takeIf(String::isNotBlank)
-                ?: probeCursor("gsettings", "get", "org.gnome.desktop.interface", "cursor-size")
+        fun detectCursorSize(): String? {
+            System.getenv("XCURSOR_SIZE")?.takeIf(String::isNotBlank)?.let { return it }
+            probeCursor("xrdb", "-query", maxChars = 65_536)?.let { text ->
+                Regex("""(?m)^Xcursor\.size:\s*(\d+)\s*$""")
+                    .find(text)
+                    ?.groupValues
+                    ?.get(1)
                     ?.toIntOrNull()
                     ?.takeIf { it > 0 }
                     ?.toString()
-                ?: probeCursor("hyprctl", "getoption", "cursor:size")?.let { text ->
-                    Regex("""int:\s*(\d+)""")
-                        .find(text)
-                        ?.groupValues
-                        ?.get(1)
-                        ?.toIntOrNull()
-                        ?.takeIf { it > 0 }
-                        ?.toString()
-                }
+                    ?.let { return it }
+            }
+            val isWayland = System.getenv("XDG_SESSION_TYPE") == "wayland" || !System.getenv("WAYLAND_DISPLAY").isNullOrBlank()
+            if (!isWayland) {
+                probeCursor("gsettings", "get", "org.gnome.desktop.interface", "cursor-size")
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+                    ?.toString()
+                    ?.let { return it }
+            }
+            return probeCursor("hyprctl", "getoption", "cursor:size")?.let { text ->
+                Regex("""int:\s*(\d+)""")
+                    .find(text)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+                    ?.toString()
+            }
+        }
 
         doFirst {
             systemProperty("java.awt.headless", "false")
@@ -563,8 +601,8 @@ tasks.withType<JavaExec>().configureEach {
             }
             detectCursorSize()?.let { size ->
                 environment("XCURSOR_SIZE", size)
+                environment("METROLIST_CURSOR_CONFIGURED", "1")
             }
-            environment("METROLIST_CURSOR_CONFIGURED", "1")
         }
     }
 
@@ -612,7 +650,7 @@ tasks.named<ProcessResources>("jvmProcessResources") {
     dependsOn(generateSentryDebugMetaProperties)
     from(sentryDebugMetaProperties)
     from(layout.projectDirectory.dir("src/desktopMain/resources")) {
-        include("logo.svg", "logo.png", "logo_dark.png", "logo.icns", "nucleus/nucleus-app.properties")
+        include("logo.svg", "logo.png", "logo_dark.png", "logo.icns", "logo.ico", "nucleus/nucleus-app.properties")
     }
 }
 
@@ -659,7 +697,7 @@ compose.desktop {
             optimize.set(false)
             configurationFiles.from(project.file("proguard-rules.pro"))
 
-            // Temurin can link from lib/modules; Compose 1.11 only discovers JMOD libraries.
+            // Temurin can link from lib/modules; the Compose packaging plugin only discovers JMOD libraries.
             val jdkHome =
                 desktopJavaLauncher
                     .get()
@@ -705,17 +743,25 @@ compose.desktop {
 
         mainClass = "com.metrolist.desktop.MainKt"
         javaHome =
-            providers.gradleProperty("metrolist.desktop.javaHome").orNull?.let { home ->
+            (
+                providers.gradleProperty("metrolist.desktop.javaHome").orNull?.let { home ->
+                    val release = Properties().apply { file("$home/release").inputStream().use(::load) }
+                    val architecture = release.getProperty("OS_ARCH").trim('"')
+                    val expectedArchitectures = if (isArm64) setOf("aarch64", "arm64") else setOf("x86_64", "amd64")
+                    require(architecture in expectedArchitectures) {
+                        "Packaging JDK architecture $architecture does not match $targetArchitecture"
+                    }
+                    home
+                } ?: desktopJavaLauncher
+                    .get()
+                    .metadata.installationPath.asFile.absolutePath
+            ).also { home ->
                 val release = Properties().apply { file("$home/release").inputStream().use(::load) }
-                val architecture = release.getProperty("OS_ARCH").trim('"')
-                val expectedArchitectures = if (isArm64) setOf("aarch64", "arm64") else setOf("x86_64", "amd64")
-                require(architecture in expectedArchitectures) {
-                    "Packaging JDK architecture $architecture does not match $targetArchitecture"
+                val javaVersion = Runtime.Version.parse(release.getProperty("JAVA_VERSION").trim('"'))
+                require(javaVersion.feature() == 25 && javaVersion >= Runtime.Version.parse("25.0.5.1")) {
+                    "Packaging requires Java 25.0.5.1 or a newer Java 25 update to fix CVE-2026-114938; found $javaVersion."
                 }
-                home
-            } ?: desktopJavaLauncher
-                .get()
-                .metadata.installationPath.asFile.absolutePath
+            }
         jvmArgs +=
             listOf(
                 "--enable-native-access=ALL-UNNAMED",

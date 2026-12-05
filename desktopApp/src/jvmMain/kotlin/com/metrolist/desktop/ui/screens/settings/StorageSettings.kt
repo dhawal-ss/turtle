@@ -26,6 +26,7 @@ import coil3.compose.LocalPlatformContext
 import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.SongCacheManager
 import com.metrolist.desktop.utils.DesktopImageLoader
+import com.metrolist.desktop.utils.pickDesktopDirectory
 import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.animated_artwork_cache
@@ -75,6 +76,7 @@ import com.metrolist.shared.storage.SongCacheLimitsMb
 import com.metrolist.shared.storage.cacheAllocationBytes
 import com.metrolist.shared.storage.songCacheLimitIndex
 import com.metrolist.shared.storage.storageUsageFraction
+import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.settings.StorageConfirmationDialog
@@ -89,41 +91,15 @@ import com.metrolist.shared.ui.utils.verticalScrollWithDrag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
-import java.awt.EventQueue
 import java.io.File
-import java.util.concurrent.atomic.AtomicReference
-import javax.swing.JFileChooser
 import kotlin.math.roundToInt
-
-private fun selectDownloadDirectory(
-    title: String,
-    initialDirectory: File?,
-): File? {
-    val selected = AtomicReference<File?>()
-    val showChooser = {
-        val chooser =
-            JFileChooser().apply {
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                dialogTitle = title
-                initialDirectory?.takeIf(File::isDirectory)?.let { currentDirectory = it }
-            }
-        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            selected.set(chooser.selectedFile)
-        }
-    }
-    if (EventQueue.isDispatchThread()) {
-        showChooser()
-    } else {
-        EventQueue.invokeAndWait(showChooser)
-    }
-    return selected.get()
-}
 
 private data class StorageUsage(
     val downloads: Long,
@@ -152,6 +128,7 @@ fun StorageSettingsScreen(
     val formatFileSize = rememberFileSizeFormatter()
     val scope = rememberCoroutineScope()
     val context = LocalPlatformContext.current
+    val visibility = LocalVisualWorkActive.current
     val imageCache = remember { DesktopImageLoader.create(context).diskCache as ResizableImageDiskCache }
     val resolver: MusicVideoResolver = koinInject()
     var usage by remember { mutableStateOf<StorageUsage?>(null) }
@@ -231,15 +208,18 @@ fun StorageSettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(2_000)
-            try {
-                refreshUsage(scanDownloads = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failureMessage = Res.string.error_unknown
+    LaunchedEffect(visibility) {
+        visibility.collectLatest { shown ->
+            if (!shown) return@collectLatest
+            while (true) {
+                delay(2_000)
+                try {
+                    refreshUsage(scanDownloads = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failureMessage = Res.string.error_unknown
+                }
             }
         }
     }
@@ -440,17 +420,21 @@ fun StorageSettingsScreen(
                     isLast = Settings.shared.customDownloadPath.isBlank(),
                     enabled = !busy && usage != null,
                     onClick = {
-                        val directory =
-                            try {
-                                selectDownloadDirectory(selectTitle, usage?.directory?.let(::File))
-                            } catch (_: Exception) {
-                                failureMessage = Res.string.error_unknown
-                                null
+                        scope.launch {
+                            val directory =
+                                try {
+                                    pickDesktopDirectory(selectTitle, usage?.directory?.let(::File))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    failureMessage = Res.string.error_unknown
+                                    null
+                                }
+                            directory?.let {
+                                perform(
+                                    Res.string.download_folder_unavailable,
+                                ) { withContext(Dispatchers.IO) { DownloadManager.changeDownloadDirectory(it) } }
                             }
-                        directory?.let {
-                            perform(
-                                Res.string.download_folder_unavailable,
-                            ) { withContext(Dispatchers.IO) { DownloadManager.changeDownloadDirectory(it) } }
                         }
                     },
                     subtitle = stringResource(Res.string.settings_download_folder_summary),

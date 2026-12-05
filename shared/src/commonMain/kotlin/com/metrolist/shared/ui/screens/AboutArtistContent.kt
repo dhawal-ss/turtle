@@ -115,6 +115,7 @@ import com.metrolist.shared.ui.components.ExpandableText
 import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.components.loadingShimmer
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.navigation.ContentMaxWidth
 import com.metrolist.shared.ui.utils.carouselScroll
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.utils.parseAudienceCount
@@ -151,7 +152,7 @@ fun AboutArtistContent(
     val imageLoader = SingletonImageLoader.get(context)
     val scope = rememberCoroutineScope()
     var viewerOpen by rememberSaveable { mutableStateOf(false) }
-    var viewerPreview by remember { mutableStateOf<ArtistPhotoPreview?>(null) }
+    var viewerPreview by remember { mutableStateOf<Pair<String, ArtistPhotoPreview>?>(null) }
 
     val viewerVisibility = remember { MutableTransitionState(false) }
     viewerVisibility.targetState = viewerOpen && galleryPhotos.isNotEmpty()
@@ -169,14 +170,20 @@ fun AboutArtistContent(
     }
     var photoJob by remember { mutableStateOf<Job?>(null) }
 
-    fun openPhoto(index: Int) {
+    fun openPhoto(url: String) {
         if (photoActions == null || !galleryInteractive || photoJob?.isActive == true) return
         photoJob =
             scope.launch {
-                if (galleryPhotos.size > 1 && galleryState.currentItem != index) galleryState.animateScrollToItem(index)
-                viewerPreview = artistPhotoPreview(imageLoader, context, galleryPhotos[index].url)
-                viewerLastPage = index
-                viewerPhotoUrl = galleryPhotos[index].url
+                val startIndex = galleryPhotos.indexOfFirst { it.url == url }
+                if (startIndex < 0) return@launch
+                if (galleryPhotos.size > 1 && galleryState.currentItem != startIndex) galleryState.animateScrollToItem(startIndex)
+                if (galleryPhotos.none { it.url == url }) return@launch
+                val preview = artistPhotoPreview(imageLoader, context, url)
+                val currentIndex = galleryPhotos.indexOfFirst { it.url == url }
+                if (currentIndex < 0) return@launch
+                viewerPreview = preview?.let { url to it }
+                viewerLastPage = currentIndex
+                viewerPhotoUrl = url
                 viewerOpen = true
             }
     }
@@ -244,7 +251,7 @@ fun AboutArtistContent(
                                 .fillMaxSize()
                                 .then(sharedModifier)
                                 .clip(MaterialTheme.shapes.large)
-                                .clickable(enabled = galleryInteractive && photoActions != null) { openPhoto(index) },
+                                .clickable(enabled = galleryInteractive && photoActions != null) { openPhoto(photo.url) },
                     )
                 }
             }
@@ -535,7 +542,7 @@ fun AboutArtistContent(
                     val showGallery = loading || galleryPhotos.isNotEmpty()
                     if (maxWidth >= WIDE_LAYOUT_WIDTH && showGallery) {
                         val galleryHeight = maxHeight - 32.dp - bottomContentPadding
-                        Row(Modifier.widthIn(max = 1400.dp).fillMaxSize()) {
+                        Row(Modifier.widthIn(max = ContentMaxWidth).fillMaxSize()) {
                             Column(Modifier.width(GALLERY_MAX_WIDTH).padding(vertical = 16.dp)) { Gallery(galleryHeight) }
                             LazyColumn(
                                 Modifier.weight(1f).fillMaxHeight(),
@@ -562,7 +569,10 @@ fun AboutArtistContent(
                     ArtistPhotoViewer(
                         photos = galleryPhotos,
                         initialIndex = viewerPage ?: 0,
-                        initialPreview = viewerPreview,
+                        initialPreview =
+                            viewerPreview
+                                ?.takeIf { (url, _) -> url == galleryPhotos.getOrNull(viewerPage ?: 0)?.url }
+                                ?.second,
                         artistName = artistName,
                         actions = actions,
                         visibilityScope = this,

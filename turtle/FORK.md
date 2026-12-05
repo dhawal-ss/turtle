@@ -55,11 +55,21 @@ no `turtle/` tree) and upstream's own commits, so the merge needs no `HOOKS.md` 
 resolutions inside it are not checked by the guard, so review them against `HOOKS.md`.
 
 1. Conflicts can only happen at the lines in `HOOKS.md`. Re-apply the hook on top of upstream's
-   new code; the owner listed in `HOOKS.md` reviews.
+   new code; the owner listed in `HOOKS.md` reviews. Before committing the merge, list what Turtle
+   still changes in upstream's files and read it against the ledger, file by file:
+   `git diff --cached --numstat upstream/main -- . ':!turtle' ':!.github/workflows/turtle-*'`.
+   When upstream reshapes the code around a hook, look for a smaller hook: on 5 Dec 2026 upstream
+   folded four fallbacks into one function and #67 went from four lines to one.
 2. If upstream refactored an API we use, fix it in `:turtle-bridge` only. Engines never import
    upstream code.
-3. Run `./gradlew -p turtle/engines check` plus the app builds and playback canaries.
-4. Stable releases are cut only from commits whose upstream merge is at most seven days old.
+3. Run `./gradlew -p turtle/engines check` plus the app builds and playback canaries. The app
+   builds need the Java version upstream's root `build.gradle.kts` asks for (25.0.5.1 or newer
+   since 5 Dec 2026; it refuses older ones); the engines build on their own and do not.
+4. When upstream adds an alternate app icon, add its colourway to `turtle/scripts/TurtleIcons.java`
+   and run it (HOOKS.md #47), so no picture of upstream's ships under Turtle's name. Then dry-run
+   `turtle/scripts/build-ios.sh`: its text replacements stop with a message when upstream moved
+   the lines they patch.
+5. Stable releases are cut only from commits whose upstream merge is at most seven days old.
 
 ## Contributing back
 

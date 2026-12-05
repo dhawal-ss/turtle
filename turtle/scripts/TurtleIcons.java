@@ -64,9 +64,29 @@ public class TurtleIcons {
     static final Look ZENITH_BLACK = new Look("zenith_black", 0x000000, 0xFFFFFF, 0xFFFFFF, false);
     static final Look ZENITH_WHITE = new Look("zenith_white", 0xFFFFFF, 0x000000, 0x000000, false);
     static final Look GRADIENT = new Look("gradient", 0x0B0B0C, 0xD4F55A, 0x3FD8A4, false);
+    // Upstream added these eight sets on 5 Dec 2026 (its "dark", "light", "spectrum" and "train" icons).
+    static final Look AURUM_DARK = new Look("aurum_dark", 0xE9C46A, 0x1A1508, 0x0B0B0C, false);
+    static final Look AURUM_LIGHT = new Look("aurum_light", 0x3B2A06, 0xFBEFC8, 0xE6C15E, false);
+    static final Look HAZE_DARK = new Look("haze_dark", 0xB7D6EC, 0x143247, 0x0A1A27, false);
+    static final Look LEAP_DARK = new Look("leap_dark", 0xDCD0FF, 0x2B1859, 0x150B30, false);
+    static final Look PRIDE_SPECTRUM = new Look("pride_spectrum", 0x0B0B0C, 0xFFFFFF, 0xFFFFFF, true);
+    static final Look GRADIENT_LIGHT = new Look("gradient_light", 0x0B0B0C, 0xF4FCD6, 0xC8F3E2, false);
+    static final Look TRAIN_BLACK = new Look("train_black", 0xD4F55A, 0x000000, 0x000000, false);
+    static final Look TRAIN_WHITE = new Look("train_white", 0x4E6B00, 0xFFFFFF, 0xFFFFFF, false);
     static final Look MONOCHROME = new Look("monochrome", 0xFFFFFF, 0, 0, false);
     static final List<Look> ALTERNATES =
-        List.of(ARCTIC_HAZE, LAVENDER_LEAP, METROMALLOW, PRIDE_SPECIAL, STATIC, ZENITH_BLACK, ZENITH_WHITE, GRADIENT);
+        List.of(
+            AURUM_DARK, AURUM_LIGHT, HAZE_DARK, ARCTIC_HAZE, LEAP_DARK, LAVENDER_LEAP, METROMALLOW, PRIDE_SPECIAL, PRIDE_SPECTRUM,
+            STATIC, ZENITH_WHITE, ZENITH_BLACK, GRADIENT, GRADIENT_LIGHT, TRAIN_BLACK, TRAIN_WHITE);
+    /** Alternates Settings previews as one picture (`_full`) instead of a mark over a ground. */
+    static final List<Look> WHOLE = List.of(GRADIENT, GRADIENT_LIGHT, TRAIN_BLACK, TRAIN_WHITE);
+
+    /** How far upstream's `app_icon_*_adaptive_foreground.xml` wrapper insets an alternate's mark on each side. */
+    static double inset(Look look) {
+        if (look == GRADIENT || look == GRADIENT_LIGHT) return 0.12;
+        if (look == TRAIN_BLACK || look == TRAIN_WHITE) return 0.14;
+        return 0.18;
+    }
 
     /** The mark's box as a share of a tile: the ink is then 60% of the tile's width. */
     static final double ON_TILE = 0.72;
@@ -103,18 +123,24 @@ public class TurtleIcons {
         text(d.resolve("ic_notification.xml"), vector(24, "The status-bar mark.", markXml(MONOCHROME, 24, 0.265)));
         for (Look look : ALTERNATES) {
             String name = "app_icon_" + look.id();
-            if (look == GRADIENT) {
-                // Upstream uses this one as the whole adaptive layer, so it carries its own ground.
-                text(d.resolve(name + "_foreground.xml"), vector(108, "Alternate icon, whole layer.", groundXml(look) + markXml(look, 108, ADAPTIVE)));
-                text(d.resolve(name + "_monochrome.xml"), vector(108, "The themed (single-colour) launcher icon.", markXml(MONOCHROME, 108, ADAPTIVE)));
-            } else {
-                text(d.resolve(name + "_foreground.xml"), vector(108, "Alternate icon's mark; upstream insets it by 18%.", markXml(look, 108, PREVIEW)));
-            }
-            if (look == GRADIENT || look == ZENITH_BLACK || look == ZENITH_WHITE) {
+            // Upstream insets every alternate's mark before masking, so the mark is drawn larger to land at ADAPTIVE.
+            double inset = inset(look);
+            String what = "Alternate icon's mark; upstream insets it by " + Math.round(inset * 100) + "%.";
+            text(d.resolve(name + "_foreground.xml"), vector(108, what, markXml(look, 108, ADAPTIVE / (1 - 2 * inset))));
+            text(d.resolve(name + "_background.xml"), vector(108, "Alternate icon's ground.", groundXml(look)));
+            if (WHOLE.contains(look)) {
                 text(d.resolve(name + "_full.xml"), vector(108, "Alternate icon as Settings previews it.", groundXml(look) + markXml(look, 108, PREVIEW)));
-            } else {
-                text(d.resolve(name + "_background.xml"), vector(108, "Alternate icon's ground.", groundXml(look)));
             }
+        }
+        for (String themed : List.of("app_icon_gradient_monochrome.xml", "app_icon_train_monochrome.xml")) {
+            text(d.resolve(themed), vector(108, "The themed (single-colour) launcher icon.", markXml(MONOCHROME, 108, ADAPTIVE)));
+        }
+        // Upstream's own pictures of these icons, which the files above replace under the same resource names.
+        try (var old = Files.newDirectoryStream(RES.resolve("drawable-nodpi"), "app_icon_*.webp")) {
+            for (Path p : old) Files.delete(p);
+        }
+        for (Look look : List.of(ZENITH_BLACK, ZENITH_WHITE)) {
+            Files.deleteIfExists(d.resolve("app_icon_" + look.id() + "_full.xml"));
         }
         png(RES.resolve("mipmap-xhdpi/tv_banner.png"), tvBanner());
     }

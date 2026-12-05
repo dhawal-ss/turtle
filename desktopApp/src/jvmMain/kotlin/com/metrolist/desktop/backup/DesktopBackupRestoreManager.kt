@@ -1,6 +1,7 @@
 package com.metrolist.desktop.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room3.Room
 import com.metrolist.desktop.history.HistoryRepository
 import com.metrolist.desktop.utils.desktopRestartCommand
 import com.metrolist.desktop.utils.prepareDesktopRelaunch
@@ -14,13 +15,17 @@ import com.metrolist.shared.backup.BackupPlatform
 import com.metrolist.shared.backup.LEGACY_SETTINGS_ENTRY
 import com.metrolist.shared.backup.checkpointBackupDatabase
 import com.metrolist.shared.backup.copyLegacyBackupTables
+import com.metrolist.shared.backup.invalidateRestoredDataRepairs
 import com.metrolist.shared.backup.requireBackupSize
 import com.metrolist.shared.backup.requireSupportedBackupDatabaseVersion
 import com.metrolist.shared.backup.requireSupportedFormat
 import com.metrolist.shared.backup.shouldConvertRestoredDatabase
+import com.metrolist.shared.backup.validateAndMigrateBackupDatabase
+import com.metrolist.shared.backup.validateBackupDatabaseTriggers
 import com.metrolist.shared.backup.withLegacyArtistNameAliases
 import com.metrolist.shared.db.DATABASE_VERSION
 import com.metrolist.shared.db.JdbcSQLiteDriver
+import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.getDatabaseBuilder
 import com.metrolist.shared.generated.resources.Res
@@ -54,67 +59,72 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import java.sql.Connection
 import java.sql.DriverManager
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.concurrent.withLock
 import kotlin.system.exitProcess
 
 object DesktopBackupRestoreManager {
     private val json = Json { ignoreUnknownKeys = true }
     internal var databaseFileOverride: File? = null
     internal var restoreDirOverride: File? = null
+    internal val backupLock = ReentrantLock()
     private val databaseFile get() = databaseFileOverride ?: File(XdgUtils.getXdgDataHome(), "metrolist/metrolist.db")
     private val restoreDir get() = restoreDirOverride ?: File(XdgUtils.getXdgStateHome(), "metrolist/pending-restore")
 
     fun backup(destination: File): Result<Unit> =
-        runCatching {
-            val protectedPaths =
-                listOf(
-                    databaseFile,
-                    File(databaseFile.path + "-wal"),
-                    File(databaseFile.path + "-shm"),
-                    File(databaseFile.path + "-journal"),
-                ).map { it.canonicalFile }
-            check(destination.canonicalFile !in protectedPaths) { runBlocking { getString(Res.string.backup_create_failed) } }
-            ensureCurrentDatabaseExists()
-            if (databaseFileOverride == null) HistoryRepository.initialize()
-            check(
-                destination.absoluteFile.parentFile?.let { it.mkdirs() || it.isDirectory } != false,
-            ) { "Could not create backup directory" }
-            restoreDir.parentFile.mkdirs()
-            val snapshot = File(restoreDir.parentFile, "backup-database.tmp")
-            val archive = createPrivateBackupFile(destination.absoluteFile.parentFile.toPath(), ".${destination.name}.").toFile()
-            snapshot.delete()
-            try {
-                snapshotDatabase(databaseFile, snapshot)
-                ZipOutputStream(archive.outputStream().buffered()).use { zip ->
-                    zip.putNextEntry(ZipEntry(BACKUP_MANIFEST_ENTRY))
-                    zip.write(
-                        json
-                            .encodeToString(
-                                BackupManifest.serializer(),
-                                BackupManifest(BackupManifest.CURRENT_FORMAT_VERSION, BackupPlatform.DESKTOP, DATABASE_VERSION),
-                            ).toByteArray(),
-                    )
-                    zip.closeEntry()
-                    zip.putNextEntry(ZipEntry(BACKUP_SETTINGS_ENTRY))
-                    zip.write(
-                        json.encodeToString(PortableSettings.serializer(), Settings.shared.exportBackupSettings()).toByteArray().also {
-                            check(
-                                it.size <= BackupArchiveLimits.SETTINGS_BYTES,
-                            ) { runBlocking { getString(Res.string.backup_create_failed) } }
-                        },
-                    )
-                    zip.closeEntry()
-                    zip.putNextEntry(ZipEntry(BACKUP_DATABASE_ENTRY))
-                    snapshot.inputStream().buffered().use { it.copyTo(zip, BackupArchiveLimits.DATABASE_BYTES) }
-                    zip.closeEntry()
-                }
-                atomicMove(archive, destination)
-            } finally {
+        backupLock.withLock {
+            runCatching {
+                val protectedPaths =
+                    listOf(
+                        databaseFile,
+                        File(databaseFile.path + "-wal"),
+                        File(databaseFile.path + "-shm"),
+                        File(databaseFile.path + "-journal"),
+                    ).map { it.canonicalFile }
+                check(destination.canonicalFile !in protectedPaths) { runBlocking { getString(Res.string.backup_create_failed) } }
+                ensureCurrentDatabaseExists()
+                if (databaseFileOverride == null) HistoryRepository.initialize()
+                check(
+                    destination.absoluteFile.parentFile?.let { it.mkdirs() || it.isDirectory } != false,
+                ) { "Could not create backup directory" }
+                restoreDir.parentFile.mkdirs()
+                val snapshot = File(restoreDir.parentFile, "backup-database.tmp")
+                val archive = createPrivateBackupFile(destination.absoluteFile.parentFile.toPath(), ".${destination.name}.").toFile()
                 snapshot.delete()
-                archive.delete()
+                try {
+                    snapshotDatabase(databaseFile, snapshot)
+                    ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+                        zip.putNextEntry(ZipEntry(BACKUP_MANIFEST_ENTRY))
+                        zip.write(
+                            json
+                                .encodeToString(
+                                    BackupManifest.serializer(),
+                                    BackupManifest(BackupManifest.CURRENT_FORMAT_VERSION, BackupPlatform.DESKTOP, DATABASE_VERSION),
+                                ).toByteArray(),
+                        )
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry(BACKUP_SETTINGS_ENTRY))
+                        zip.write(
+                            json.encodeToString(PortableSettings.serializer(), Settings.shared.exportBackupSettings()).toByteArray().also {
+                                check(
+                                    it.size <= BackupArchiveLimits.SETTINGS_BYTES,
+                                ) { runBlocking { getString(Res.string.backup_create_failed) } }
+                            },
+                        )
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry(BACKUP_DATABASE_ENTRY))
+                        snapshot.inputStream().buffered().use { it.copyTo(zip, BackupArchiveLimits.DATABASE_BYTES) }
+                        zip.closeEntry()
+                    }
+                    atomicMove(archive, destination)
+                } finally {
+                    snapshot.delete()
+                    archive.delete()
+                }
             }
         }
 
@@ -199,6 +209,7 @@ object DesktopBackupRestoreManager {
                     requireBackupSize(staged.length(), BackupArchiveLimits.DATABASE_BYTES)
                 }
                 val version = validateDatabase(staged)
+                JdbcSQLiteDriver().open(staged.absolutePath).use(::validateBackupDatabaseTriggers)
                 manifest?.databaseVersion?.let { declared ->
                     check(declared == version) { "Backup database version does not match its manifest" }
                 }
@@ -211,11 +222,13 @@ object DesktopBackupRestoreManager {
                         currentIdentityHash = databaseIdentityHash(databaseFile),
                     )
                 if (requiresConversion) convertLegacyDatabase(staged)
+                validateRestoredDatabase(staged)
                 DriverManager.getConnection("jdbc:sqlite:${staged.absolutePath}").use { connection ->
                     connection.createStatement().use {
                         it.execute("INSERT OR REPLACE INTO history_import_policy (id, enabled) VALUES (1, 0)")
                     }
                 }
+                JdbcSQLiteDriver().open(staged.absolutePath).use(::invalidateRestoredDataRepairs)
             }
             if (arm) markRestoreReady()
         }.onFailure { restoreDir.deleteRecursively() }
@@ -434,6 +447,21 @@ object DesktopBackupRestoreManager {
             connection.createStatement().use { it.execute("VACUUM main INTO '${destinationPath.path.sqliteLiteral()}'") }
         }
         validateDatabase(destinationPath)
+    }
+
+    private fun validateRestoredDatabase(file: File) {
+        val reference = File.createTempFile("restore-schema-", ".db", restoreDir)
+        try {
+            runBlocking {
+                validateAndMigrateBackupDatabase(file.absolutePath, reference.absolutePath, JdbcSQLiteDriver()) { path ->
+                    Room.databaseBuilder<MusicDatabase>(name = path)
+                }
+            }
+        } finally {
+            reference.delete()
+            File("${reference.path}-wal").delete()
+            File("${reference.path}-shm").delete()
+        }
     }
 
     private fun validateDatabase(file: File): Int {

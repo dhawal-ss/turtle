@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,9 +111,11 @@ import com.metrolist.shared.settings.LibraryFilterType
 import com.metrolist.shared.settings.LibraryViewType
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.initialLibraryFilter
+import com.metrolist.shared.state.AlbumLikeState
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.FabMenuPopup
 import com.metrolist.shared.ui.components.LibraryItemContainer
+import com.metrolist.shared.ui.components.PlaylistDeleteConfirmation
 import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.ScrollingAddButton
@@ -122,6 +125,7 @@ import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.menu.cursorContextMenu
 import com.metrolist.shared.ui.menu.groupedMenuItemShapes
 import com.metrolist.shared.ui.menu.rememberCursorContextMenuState
+import com.metrolist.shared.ui.menu.toggleAlbumInLibrary
 import com.metrolist.shared.ui.navigation.navigationPopupSource
 import com.metrolist.shared.ui.screens.LibraryAutoPlaylist
 import com.metrolist.shared.ui.screens.LibraryContent
@@ -182,8 +186,8 @@ fun LibraryScreen(
     var createName by remember { mutableStateOf("") }
     var createDraftRevision by remember { mutableLongStateOf(0L) }
     val renameDialog = remember { PlaylistRenameDialogState() }
-    var playlistToDelete by remember { mutableStateOf<PlaylistItem?>(null) }
-    var playlistDeleteFailed by remember { mutableStateOf(false) }
+    val deleteConfirmationScope = rememberCoroutineScope()
+    val deleteConfirmation = remember { PlaylistDeleteConfirmation(deleteConfirmationScope) }
     var showHiddenItems by remember { mutableStateOf(false) }
     val hiddenItemKeys = remember(hiddenItemVersion) { HiddenLibraryItems.keys() }
     val hiddenItems = remember(hiddenItemVersion) { HiddenLibraryItems.all() }
@@ -196,6 +200,7 @@ fun LibraryScreen(
                 presentation = LibraryContentState.presentation,
                 text = libraryContentText(),
                 items = items,
+                albumItems = LibraryContentState.libraryAlbums,
                 autoPlaylists = autoPlaylists,
                 hiddenItemKeys = hiddenItemKeys,
                 isLoading = LibraryContentState.isLibraryLoading,
@@ -205,7 +210,6 @@ fun LibraryScreen(
                 selectedFilter = selectedFilter,
                 manualOrder = manualOrder,
                 topPadding = MdSpacing.sm,
-                compactGrid = false,
                 useGridItemSize = false,
                 onFilterChange = {
                     selectedFilter = it
@@ -307,10 +311,21 @@ fun LibraryScreen(
                         }
 
                         is AlbumItem -> {
+                            val isFavorite by remember(item.id) { AlbumLikeState.albumLiked(item.id) }.collectAsState(false)
                             AlbumContextMenu(
                                 album = item,
                                 expanded = contextMenu.expanded,
                                 offset = contextMenu.offset,
+                                isFavorite = isFavorite,
+                                onFavorite = {
+                                    AppState.scope.launch {
+                                        toggleAlbumInLibrary(item, isFavorite) {
+                                            AppState.scope.launch {
+                                                AppState.snackbarHostState.showSnackbar(getString(Res.string.error_occurred))
+                                            }
+                                        }
+                                    }
+                                },
                                 onHideFromLibrary = hideFromLibrary,
                                 pinnedId = pinnedId,
                                 onDismiss = contextMenu::dismiss,
@@ -344,8 +359,7 @@ fun LibraryScreen(
                                     },
                                 onDelete =
                                     {
-                                        playlistDeleteFailed = false
-                                        playlistToDelete = item
+                                        deleteConfirmation.open(item)
                                     }.takeUnless { isHistoryPlaylist },
                                 onDismiss = contextMenu::dismiss,
                             )
@@ -498,15 +512,13 @@ fun LibraryScreen(
             renameDialog.submit(LibraryContentState::renamePlaylist)
         }
     }
-    playlistToDelete?.let { playlist ->
+    deleteConfirmation.request?.let { request ->
+        val playlist = request.playlist
         val deletesPlaylist = playlist.isLocal || playlist.isEditable
         val cancelFocusRequester = remember { FocusRequester() }
         LaunchedEffect(playlist.id) { cancelFocusRequester.requestFocus() }
         AlertDialog(
-            onDismissRequest = {
-                playlistToDelete = null
-                playlistDeleteFailed = false
-            },
+            onDismissRequest = { deleteConfirmation.dismiss(request) },
             title = {
                 Text(
                     if (deletesPlaylist) stringResource(Res.string.delete_playlist_confirm) else playlist.title,
@@ -519,22 +531,15 @@ fun LibraryScreen(
                             if (deletesPlaylist) Res.string.action_cannot_be_undone else Res.string.remove_from_library,
                         ),
                     )
-                    if (playlistDeleteFailed) {
+                    if (deleteConfirmation.failed) {
                         Text(stringResource(Res.string.error_occurred), color = colorScheme.error)
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        LibraryContentState.deletePlaylist(playlist) { result ->
-                            result.onSuccess {
-                                playlistToDelete = null
-                                playlistDeleteFailed = false
-                            }
-                            result.onFailure { playlistDeleteFailed = true }
-                        }
-                    },
+                    enabled = !deleteConfirmation.isSubmitting(request),
+                    onClick = { deleteConfirmation.confirm(request, LibraryContentState::deletePlaylist) },
                     colors = ButtonDefaults.buttonColors(containerColor = colorScheme.error),
                     shapes = ButtonDefaults.shapes(),
                 ) {
@@ -543,10 +548,7 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = {
-                        playlistToDelete = null
-                        playlistDeleteFailed = false
-                    },
+                    onClick = { deleteConfirmation.dismiss(request) },
                     modifier = Modifier.focusRequester(cancelFocusRequester),
                     shapes = ButtonDefaults.shapes(),
                 ) { Text(stringResource(Res.string.cancel)) }

@@ -15,35 +15,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.window.WindowScope
 import com.metrolist.desktop.utils.WaylandScale
+import com.metrolist.desktop.window.DesktopWindowScope
 import com.metrolist.shared.settings.DensityScale
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.OsUtil
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Frame
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.beans.PropertyChangeListener
-import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
-fun WindowScope.DesktopDensityProvider(content: @Composable () -> Unit) {
+fun DesktopWindowScope.DesktopDensityProvider(content: @Composable () -> Unit) {
     val userScale = DensityScale.fromValue(Settings.shared.densityScaleFactor).value
     val systemDensity = LocalDensity.current
-    if (!OsUtil.isLinux || !WaylandScale.isWayland() || Settings.shared.disableWaylandScaleFix) {
+    val window = awtWindow
+    if (window == null || !OsUtil.isLinux || !WaylandScale.isWayland() || Settings.shared.disableWaylandScaleFix ||
+        WaylandScale.isNativeWaylandActive()
+    ) {
         CompositionLocalProvider(LocalDensity provides Density(systemDensity.density * userScale, systemDensity.fontScale)) {
             content()
         }
         return
     }
 
-    val window = window
     var scale by remember { mutableStateOf(WaylandScale.getWindowScale(window.x, window.y, window.width, window.height)) }
 
     var visible by remember { mutableStateOf(window.isVisible && (window !is Frame || window.extendedState and Frame.ICONIFIED == 0)) }
+    val boundsChanges = remember(window) { Channel<Unit>(Channel.CONFLATED) }
 
     DisposableEffect(window) {
         fun refreshVisibility() {
@@ -59,11 +62,10 @@ fun WindowScope.DesktopDensityProvider(content: @Composable () -> Unit) {
 
                 override fun componentMoved(e: ComponentEvent) {
                     WaylandScale.requestMonitorRefresh()
-                    val newScale = WaylandScale.getWindowScale(window.x, window.y, window.width, window.height)
-                    if (newScale != scale) {
-                        scale = newScale
-                    }
+                    boundsChanges.trySend(Unit)
                 }
+
+                override fun componentResized(e: ComponentEvent) = componentMoved(e)
             }
 
         val focusListener =
@@ -89,15 +91,27 @@ fun WindowScope.DesktopDensityProvider(content: @Composable () -> Unit) {
         }
     }
 
-    // Compositors sometimes swallow move events during active drag, so poll the in-memory monitor cache.
     LaunchedEffect(window, visible) {
         if (!visible) return@LaunchedEffect
+        var previousBounds = window.bounds
+        var pollUntilNanos = 0L
         while (true) {
+            val bounds = window.bounds
+            if (bounds != previousBounds) {
+                pollUntilNanos = System.nanoTime() + 1_000_000_000L
+                previousBounds = bounds
+            }
             val newScale = WaylandScale.getWindowScale(window.x, window.y, window.width, window.height)
             if (newScale != scale) {
                 scale = newScale
             }
-            delay(200.milliseconds)
+            // Keep a slow fallback for compositor moves and scale changes without AWT events.
+            val changed =
+                withTimeoutOrNull(if (System.nanoTime() < pollUntilNanos) 200L else 3000L) {
+                    boundsChanges.receive()
+                    true
+                } ?: false
+            if (changed) pollUntilNanos = System.nanoTime() + 1_000_000_000L
         }
     }
 

@@ -12,7 +12,6 @@ package com.metrolist.shared.ui.components.lyrics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -129,14 +128,15 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.zoomedLyricsTextSize
 import com.metrolist.shared.ui.components.ContainedLoadingIndicator
 import com.metrolist.shared.ui.components.expressiveEntrance
-import com.metrolist.shared.ui.components.lyrics.words.FixedMotionDurationScale
 import com.metrolist.shared.ui.components.lyrics.words.LocalLyricsAnimationVisible
 import com.metrolist.shared.ui.components.lyrics.words.LyricsAnimationStyle
+import com.metrolist.shared.ui.components.lyrics.words.withLyricsMotion
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
 import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.artworkVerticalProgressiveBlur
 import com.metrolist.shared.ui.utils.fadingEdge
+import com.metrolist.shared.ui.utils.supportsNativeBlur
 import com.metrolist.shared.utils.isDesktop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -146,7 +146,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -162,6 +161,14 @@ private val LYRICS_FADE_TOP_DP = 130.dp
 private val LYRICS_FADE_BOTTOM_DP = 160.dp
 private val LYRICS_KEEP_ALIVE_ZONE_BASE_DP = 350.dp
 private const val LYRICS_PROGRESSIVE_BLUR_MAX_DP = 8f
+
+private fun visibleLyricsLinePosition(
+    sourceIndex: Int,
+    visiblePositions: Map<Int, Int>,
+): Int =
+    visiblePositions[sourceIndex]
+        ?: visiblePositions.entries.minByOrNull { (index, _) -> abs(index - sourceIndex) }?.value
+        ?: sourceIndex
 
 private fun LyricsListItem.listKey(): String =
     when (this) {
@@ -202,7 +209,7 @@ internal suspend fun animateLyricsItemAppearance(
     manualScrolling: Flow<Boolean>,
 ) {
     manualScrolling.collectLatest { manual ->
-        withContext(FixedMotionDurationScale) {
+        withLyricsMotion {
             if (manual) {
                 alpha.animateTo(1f, tween(250))
             } else if (alpha.value < 1f) {
@@ -261,8 +268,9 @@ fun LyricsView(
     val shimmerColor = MaterialTheme.colorScheme.primary
     val globalOffsetMs = Settings.shared.globalLyricsOffsetMs
     val effectiveOffsetMs = LyricsUtils.combinedLyricsOffsetMs(timingOffsetMs, globalOffsetMs)
-    val isPlusLighter = isLiquidBackground && Settings.shared.lyricsPlusLighter
+    val isPlusLighter = isLiquidBackground && Settings.shared.lyricsPlusLighter && textColor.luminance() > 0.5f
     val lyricsActiveByRealTiming = Settings.shared.lyricsActiveByRealTiming
+    val alwaysShowBackgroundLines = Settings.shared.lyricsAlwaysShowBackgroundLines
     val selection = selectionState ?: remember(songId, lyrics) { LyricsSelectionState() }
     val selectedIndices = selection.selectedIndices
     val isSelectionMode = selection.isActive
@@ -330,9 +338,16 @@ fun LyricsView(
                 }
             }
 
+    val displayLyrics = remember(lyrics) { mergeBackgroundLyricsEntries(lyrics) }
+    val unsyncedDisplayLyrics =
+        remember(displayLyrics) {
+            displayLyrics.mapIndexedNotNull { index, entry ->
+                if (entry.isBackground && entry.text.isBlank() && entry.words.isNullOrEmpty()) null else index to entry
+            }
+        }
     val processedItems =
-        remember(lyrics, provider, validSongwriters, lyricsActiveByRealTiming) {
-            buildLyricsListItems(lyrics, provider, validSongwriters, activeByRealTiming = lyricsActiveByRealTiming)
+        remember(displayLyrics, provider, validSongwriters, lyricsActiveByRealTiming) {
+            buildLyricsListItems(displayLyrics, provider, validSongwriters, activeByRealTiming = lyricsActiveByRealTiming)
         }
 
     val lyricsItemIndex =
@@ -341,8 +356,8 @@ fun LyricsView(
         }
 
     val timelineItems =
-        remember(processedItems, lyrics) {
-            buildLyricsTimelineItems(processedItems, lyrics)
+        remember(processedItems, displayLyrics) {
+            buildLyricsTimelineItems(processedItems, displayLyrics)
         }
 
     val lineEndTimesByIndex =
@@ -501,6 +516,19 @@ fun LyricsView(
             if (pending != null && !lyricsActiveByRealTiming) listOf(pending) else syncSnapshot.activeLineIndices
         }
     val highlightedLineIndices = remember(highlightedIndicesList) { highlightedIndicesList.toSet() }
+    val visibleLinePositions =
+        remember(processedItems) {
+            buildMap {
+                var position = 0
+                processedItems.forEach { item ->
+                    if (item is LyricsListItem.Line) put(item.index, position++)
+                }
+            }
+        }
+    val visibleHighlightedIndices =
+        remember(highlightedIndicesList, visibleLinePositions) {
+            highlightedIndicesList.map { visibleLyricsLinePosition(it, visibleLinePositions) }
+        }
 
     var lastActiveLineIndex by remember(songId, lyrics, effectiveOffsetMs) {
         val currentLyricsPos =
@@ -697,16 +725,26 @@ fun LyricsView(
             (topBlurEndPx / viewportHeightPx.coerceAtLeast(1f)).coerceIn(0f, 0.5f)
         val targetBlurBottomStartFraction =
             (bottomBlurStartPx / viewportHeightPx.coerceAtLeast(1f)).coerceIn(0.5f, 1f)
-        val blurTopEndFraction by animateFloatAsState(
-            targetValue = targetBlurTopEndFraction,
-            animationSpec = tween(durationMillis = 350),
-            label = "lyricsBlurTopEnd",
-        )
-        val blurBottomStartFraction by animateFloatAsState(
-            targetValue = targetBlurBottomStartFraction,
-            animationSpec = tween(durationMillis = 350),
-            label = "lyricsBlurBottomStart",
-        )
+        val progressiveBlurEnabled =
+            supportsNativeBlur() &&
+                isVisible &&
+                lyrics.isNotEmpty() &&
+                Settings.shared.lyricsProgressiveBlur &&
+                isAutoScrollEnabled &&
+                !isManualScrolling.value &&
+                !isSelectionMode
+        val blurTopEndFraction =
+            if (progressiveBlurEnabled) {
+                rememberLyricsBlurBoundary(targetBlurTopEndFraction)
+            } else {
+                { targetBlurTopEndFraction }
+            }
+        val blurBottomStartFraction =
+            if (progressiveBlurEnabled) {
+                rememberLyricsBlurBoundary(targetBlurBottomStartFraction)
+            } else {
+                { targetBlurBottomStartFraction }
+            }
         val keepAliveZoneDp =
             (
                 LYRICS_KEEP_ALIVE_ZONE_BASE_DP *
@@ -730,6 +768,7 @@ fun LyricsView(
             effectiveOffsetMs,
             isAutoScrollEnabled,
             isSelectionMode,
+            alwaysShowBackgroundLines,
             isVisible,
             isWordByWord,
             lyricsPositionState,
@@ -775,7 +814,7 @@ fun LyricsView(
                 var cumulativeBgDelta = 0
                 for (i in items.indices) {
                     val item = items[i]
-                    val shouldExpandBg = isSelectionMode || item.index in highlightSet
+                    val shouldExpandBg = alwaysShowBackgroundLines || isSelectionMode || item.index in highlightSet
                     val bgDelta = scrollShifter.pendingBgDelta(item.index, shouldExpandBg)
                     val effTop = item.offset + cumulativeBgDelta
                     val effSize = (item.size + bgDelta).coerceAtLeast(0)
@@ -989,7 +1028,7 @@ fun LyricsView(
                                         (latestViewportHeightPx * 0.35f)
                                 lazyListState.scrollBy(centerOffset.toFloat() - leadPx)
                                 scrollShifter.suppress(LYRICS_FORCED_SCROLL_MS.toLong())
-                                withContext(FixedMotionDurationScale) {
+                                withLyricsMotion {
                                     lazyListState.animateScrollBy(
                                         leadPx,
                                         tween(LYRICS_FORCED_SCROLL_MS, easing = LyPlusScrollEasing),
@@ -1171,16 +1210,12 @@ fun LyricsView(
                                     bottom = fadeBottom,
                                     blendMode = if (isPlusLighter) BlendMode.Plus else BlendMode.SrcOver,
                                 ).artworkVerticalProgressiveBlur(
-                                    topStartFraction = 0f,
+                                    topStartFraction = { 0f },
                                     topEndFraction = blurTopEndFraction,
                                     bottomStartFraction = blurBottomStartFraction,
-                                    bottomEndFraction = 1f,
+                                    bottomEndFraction = { 1f },
                                     maxRadius = LYRICS_PROGRESSIVE_BLUR_MAX_DP.dp,
-                                    enabled =
-                                        Settings.shared.lyricsProgressiveBlur &&
-                                            isAutoScrollEnabled &&
-                                            !isManualScrolling.value &&
-                                            !isSelectionMode,
+                                    enabled = progressiveBlurEnabled,
                                 ),
                     ) {
                         if (!isLrcSynced) {
@@ -1197,15 +1232,27 @@ fun LyricsView(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(top = fadeTop, bottom = fadeBottom),
                             ) {
-                                itemsIndexed(lyrics, key = { index, _ -> index }) { index, entry ->
+                                itemsIndexed(
+                                    items = unsyncedDisplayLyrics,
+                                    key = { _, indexedEntry -> indexedEntry.first },
+                                    contentType = { _, _ -> "lyric-line" },
+                                ) { _, indexedEntry ->
+                                    val (index, entry) = indexedEntry
+                                    val displayText =
+                                        combineBackgroundText(
+                                            listOf(
+                                                entry.text.takeIf(String::isNotBlank),
+                                                entry.backgroundText?.takeIf(String::isNotBlank)?.let { "($it)" },
+                                            ),
+                                        )
                                     Text(
-                                        text = entry.text,
+                                        text = displayText,
                                         color = textColor,
                                         modifier =
                                             Modifier
                                                 .fillMaxWidth()
                                                 .then(
-                                                    if (onShareSelection != null && entry.text.isNotBlank()) {
+                                                    if (onShareSelection != null && displayText.isNotBlank()) {
                                                         Modifier
                                                             .combinedClickable(
                                                                 onClick = { if (isSelectionMode) selection.toggle(index) },
@@ -1228,7 +1275,7 @@ fun LyricsView(
                                     )
                                 }
                                 if (!provider.isNullOrEmpty() || validSongwriters.isNotEmpty()) {
-                                    item(key = "provider") {
+                                    item(key = "provider", contentType = "provider") {
                                         Column(
                                             modifier =
                                                 Modifier
@@ -1298,6 +1345,13 @@ fun LyricsView(
                                 itemsIndexed(
                                     items = processedItems,
                                     key = { index, _ -> itemKeys[index] },
+                                    contentType = { _, item ->
+                                        when (item) {
+                                            is LyricsListItem.Line -> "lyric-line"
+                                            is LyricsListItem.Indicator -> "gap"
+                                            is LyricsListItem.Provider -> "provider"
+                                        }
+                                    },
                                 ) { index, listItem ->
                                     val itemKey = itemKeys[index]
                                     val itemAlpha =
@@ -1416,18 +1470,29 @@ fun LyricsView(
                                             is LyricsListItem.Line -> {
                                                 val entry = listItem.entry
                                                 val idx = listItem.index
+                                                val visibleIndex = visibleLinePositions[idx] ?: idx
                                                 val isActive = highlightedLineIndices.contains(idx)
                                                 val signedDistance =
-                                                    if (highlightedIndicesList.isNotEmpty()) {
+                                                    if (visibleHighlightedIndices.isNotEmpty()) {
                                                         when {
-                                                            idx < highlightedIndicesList.first() -> idx - highlightedIndicesList.first()
-                                                            idx > highlightedIndicesList.last() -> idx - highlightedIndicesList.last()
-                                                            else -> 0
+                                                            visibleIndex < visibleHighlightedIndices.first() -> {
+                                                                visibleIndex -
+                                                                    visibleHighlightedIndices.first()
+                                                            }
+
+                                                            visibleIndex > visibleHighlightedIndices.last() -> {
+                                                                visibleIndex -
+                                                                    visibleHighlightedIndices.last()
+                                                            }
+
+                                                            else -> {
+                                                                0
+                                                            }
                                                         }
                                                     } else if (predictiveLineIndex >= 0) {
-                                                        idx - predictiveLineIndex
+                                                        visibleIndex - visibleLyricsLinePosition(predictiveLineIndex, visibleLinePositions)
                                                     } else {
-                                                        idx - lastActiveLineIndex
+                                                        visibleIndex - visibleLyricsLinePosition(lastActiveLineIndex, visibleLinePositions)
                                                     }
                                                 val lineDistance = abs(signedDistance)
                                                 val staggerDelayMs =
@@ -1640,7 +1705,7 @@ fun LyricsView(
                             onClick = {
                                 onShareSelection?.invoke(
                                     selectedLyricsText(
-                                        lyrics,
+                                        displayLyrics,
                                         selectedIndices,
                                     ),
                                 )
@@ -1752,3 +1817,16 @@ private fun Modifier.lyricsTextSizePinch(enabled: Boolean): Modifier =
             } while (event.changes.any { it.pressed })
         }
     }
+
+@Composable
+private fun rememberLyricsBlurBoundary(targetValue: Float): () -> Float {
+    val boundary = remember { Animatable(targetValue) }
+    LaunchedEffect(targetValue) {
+        if (boundary.value != targetValue) {
+            withLyricsMotion {
+                boundary.animateTo(targetValue, tween(durationMillis = 350))
+            }
+        }
+    }
+    return { boundary.value }
+}
