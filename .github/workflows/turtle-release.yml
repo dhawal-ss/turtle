@@ -353,7 +353,8 @@ jobs:
           LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
         run: |
           set -euo pipefail
-          rm -rf dist
+          # Only the old zip: dist/ffmpeg holds the jar "Prepare desktop FFmpeg" just handed to Gradle.
+          rm -f dist/Metrolist-Desktop-Windows.zip
           ./gradlew :desktopApp:assembleWindowsRelease "-PappVersion=$VERSION" \
             -Pmetrolist.debug=false \
             -Pmetrolist.desktop.arch=x86_64 \

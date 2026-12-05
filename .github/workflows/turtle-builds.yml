@@ -104,7 +104,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf dist
+          # Only the old zip: dist/ffmpeg holds the jar "Prepare desktop FFmpeg" just handed to Gradle.
+          rm -f dist/Metrolist-Desktop-Windows.zip
           ./gradlew :desktopApp:assembleWindowsRelease \
             -Pmetrolist.debug=false \
             -Pmetrolist.desktop.arch=x86_64 \
