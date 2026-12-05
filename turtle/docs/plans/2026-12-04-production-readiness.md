@@ -486,24 +486,47 @@ What is true today:
   pages, dialogs, colours and type are consulted. The mini player, the Home top-bar action and the
   hidden floating buttons are consulted only in `androidApp`.
 
-What is left, in order:
+Pushed on 5 December (the owner's go-ahead), and what each step's state is:
 
-1. iOS counterparts for the 16 declarations (`turtle/bridge/src/iosMain`). 0 hooks.
-2. A framework that carries Turtle. Xcode links the framework `:shared` builds, and `:shared`
-   cannot depend on Turtle. A module of ours (`turtle/ios`) can depend on both, re-export
-   `:shared`, load Turtle's Koin module and fill the slots before the first frame. 0 hooks.
-3. Point the app at it, and give it Turtle's name, bundle id, icon and update address. Those
-   live in upstream's `iosApp/` and `scripts/build_ios.sh`: either hook lines (about 4 to 8, and
-   the budget has 2) or our own copy of the small Xcode project under `turtle/` (0 hooks, but it
-   must follow upstream's changes to `iosApp/`). The owner chooses.
-4. The mini player on iOS: one hook line in the shared `MiniPlayer`, or Shell draws its own in the
-   navigation slot it already owns.
-5. A build job (`.github/workflows/turtle-ios.yml`, 0 hooks) on a Mac runner: compile, run the
-   engine and bridge tests on a simulator, package the unsigned IPA.
-6. iPad. Shell has a phone layout, a desktop layout and a TV layout; an iPad would get the phone
-   layout stretched. It needs its own decision (the desktop's sidebar layout is the nearest fit)
-   and a simulator screenshot pass.
-7. A device check: the owner sideloads the IPA on an iPhone and an iPad.
+1. **iOS counterparts for the 16 declarations** (`turtle/bridge/src/iosMain`): written, 0 hooks.
+   The database, reduce-motion and the backup pickers are real; crash resume and the drive log do
+   nothing, as on desktop, because both answer Android's process rules. For the TV sign-in an
+   iPhone is only ever the sender, so it has the cipher, digest, random source and client, and no
+   listener. CommonCrypto gives Kotlin AES but not GCM, so `AesGcm.kt` implements the mode over
+   the system's block cipher; on the JVM it is held to NIST's vectors and to the JVM's own
+   `AES/GCM`, both directions (6 tests). None of the iOS files had been compiled when written.
+2. **A Mac job** (`.github/workflows/turtle-ios.yml`, 0 hooks): compiles the bridge and Shell for
+   the simulator and runs the engine tests there, on every push that touches `turtle/`.
+3. **The framework that carries Turtle**: `:turtle-ui` builds it (no new module, so no
+   `settings.gradle.kts` line). It keeps upstream's name, `Shared`, and exports `:shared`, so the
+   app's Swift compiles unchanged. `TurtleIos.kt` loads Turtle's Koin module after upstream's
+   start and attaches the listening log to the iOS player. 0 hooks.
+4. **The app itself** (`turtle/scripts/build-ios.sh`, 0 hooks): copies `iosApp/` into `build/`,
+   and in the copy points Xcode at Turtle's framework and entry and sets the name (Turtle), the
+   id (`app.turtleplayer`, as on Android) and the version from `branding.properties`. Each edit
+   names the exact text it expects and stops the build when upstream has moved it. Its edits were
+   dry-run on Windows against a stand-in for `xcodebuild`; it has not run on a Mac.
+
+Still to do:
+
+5. Get the Mac job green, then add the IPA build to it and keep the IPA as an artifact.
+6. Two places only a hook line reaches, which is exactly what the budget has left: Shell's mini
+   player (upstream's shared `MiniPlayer`, as Android's hook #25 does in `androidApp`) and the
+   taste ranking of radio pages (`IosPlaybackController`, as on Android and desktop). Until then
+   an iPhone shows upstream's mini player and its radio is not re-ranked. The owner decides.
+7. The phone's half of the TV sign-in on iOS: a `turtle-tv` URL scheme and the confirm screen
+   (`PhoneTvSignIn` is shared code already), plus the local-network usage text iOS asks for.
+8. iPad. Upstream's project already builds for both families. Shell has a phone layout, a
+   desktop layout and a TV layout; an iPad would get the phone layout stretched. It needs its own
+   decision (the desktop's sidebar layout is the nearest fit) and a simulator screenshot pass.
+9. In-app update address and the release job for the IPA.
+10. A device check: the owner sideloads the IPA on an iPhone and an iPad.
+
+A finding along the way: the Kotlin/Native compiler builds iOS code on any host when no C interop
+is involved, so `./gradlew -p turtle/engines check` on Windows or Linux now compiles the engines and
+their tests for iOS too. That is how a JVM-only call in a test (`HashMap.merge`) was caught by
+Turtle verify. The bridge and Shell depend on `:shared`, whose interop needs Xcode, so they still
+need the Mac.
 
 Not possible on iOS as sideloaded: CarPlay, in-app updates. The TV sign-in's phone side would work
 on an iPhone once step 1 is done, through a `turtle-tv://` URL scheme in the app's Info.plist.
