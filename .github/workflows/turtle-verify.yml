@@ -100,6 +100,15 @@ jobs:
           set -euo pipefail
           ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest :desktopApp:compileKotlinJvm \
             --no-daemon --console=plain -Pmetrolist.sourceRevision=
+      # Turtle's own log lines from the test classes that failed, so the reason is in the job's log.
+      - name: What the failed tests logged
+        if: failure()
+        run: |
+          for f in turtle/*/build/test-results/desktopTest/TEST-*.xml; do
+            grep -q '<failure' "$f" || continue
+            echo "== $f"
+            grep -E -A8 '\[Turtle\] (ERROR|history|library|search)' "$f" | cut -c1-300 | tail -n 400 || true
+          done
       - name: Test reports and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
