@@ -27,7 +27,8 @@ for kind in iPhone iPad; do
   [[ -n "$udid" && "$udid" != "null" ]] || { echo "ios-smoke: no $kind simulator is installed" >&2; failed=1; continue; }
   echo "::group::$kind: $name"
   xcrun simctl boot "$udid" || true
-  xcrun simctl bootstatus "$udid" -b
+  # -b boots it if needed and waits; it prints a line a second while the simulator sets itself up.
+  xcrun simctl bootstatus "$udid" -b > /dev/null
   xcrun simctl install "$udid" "$app"
   log="$out/$kind.log"
   launched="$(xcrun simctl launch --stdout="$log" --stderr="$log" "$udid" "$bundle")"
