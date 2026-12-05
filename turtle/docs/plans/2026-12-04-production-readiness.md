@@ -521,13 +521,21 @@ Still to do:
    but the Gradle plugin (2.4.21, read from its bytecode) hands the compiler its cache folders
    for a release link only when its own property, `kotlin.internal.native.enableReleaseBinaryCache`,
    is set, and nothing sets that. Upstream's own job takes 18 minutes on a larger paid Mac.
-   The job now tries two ways side by side, both with compact object headers (JDK 25):
-   `library-caches` sets the plugin's property in the runner's own Gradle properties, so each
-   library is compiled on its own and the last pass covers only the project's modules;
-   `whole-program` keeps upstream's way with an 85% heap. The one that works stays. `~/.konan`
-   is saved whatever the outcome, the link is allowed 300 minutes, and a newer push waits for a
-   running app build instead of stopping it. (An earlier note here said the first link was
-   slow because it was building library caches; the heartbeat showed that was wrong.)
+   Two ways were then tried side by side, both with compact object headers (JDK 25). Setting
+   the plugin's property in the runner's own Gradle properties, so each library is compiled on
+   its own and the last pass covers only the project's modules, **built the app**: run
+   47542627322 linked in 21 minutes from nothing, peaked under 8 GB, and `build-ios.sh` ran to
+   the end on a Mac for the first time (its checks of the id, version, name, URL scheme,
+   local-network text and arm64 all passed), leaving a 34 MB `Turtle.ipa`. Upstream's
+   whole-program way with an 85% heap was stopped unfinished after 55 minutes. The job keeps
+   the first way. Its cost: nothing is optimised across libraries, which the whole-program link
+   does; how that feels on a device is unmeasured. That run linked twice (the link step passed
+   an empty source revision and Xcode's Gradle step took the commit's), which is fixed.
+   A third job builds a debug app for the simulator and starts it on an iPhone and an iPad
+   (`turtle/scripts/ios-smoke.sh`): it fails unless the app is still running after 30 seconds
+   and keeps a picture of each screen. Not yet seen to run.
+   (An earlier note here said the first link was slow because it was building library caches;
+   the heartbeat showed that was wrong.)
 6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
    (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
    radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
