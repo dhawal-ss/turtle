@@ -83,4 +83,11 @@ kotlin {
 
 // A deadlocked screenshot test must fail the run, not hold it (one held a run for 100 minutes on
 // 4 Dec 2026). The whole suite takes a few minutes.
-tasks.withType<Test>().configureEach { timeout.set(Duration.ofMinutes(20)) }
+tasks.withType<Test>().configureEach {
+    timeout.set(Duration.ofMinutes(20))
+    // A failed test says why in the log itself, which is all CI leaves to read without its report.
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

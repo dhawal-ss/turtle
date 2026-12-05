@@ -104,3 +104,12 @@ tasks.named<Test>("desktopTest") {
         outputs.upToDateWhen { false }
     }
 }
+
+// A failed test says why in the log itself. CI's log is all there is to read without downloading the
+// report, and three tests that pass on Windows failed on its Linux machine with no message (5 Dec 2026).
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
