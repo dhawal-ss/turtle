@@ -509,7 +509,10 @@ Pushed on 5 December (the owner's go-ahead), and what each step's state is:
 
 Still to do:
 
-5. Get the Mac job green, then add the IPA build to it and keep the IPA as an artifact.
+5. The Mac job compiles the bridge and Shell for the simulator and passes the engine tests there
+   (5 Dec). Its app build is a second job: the release link for devices ran out of memory on the
+   7 GB Apple Silicon runner after 49 minutes, so it runs on GitHub's 14 GB Intel Mac. Not yet
+   seen to finish.
 6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
    (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
    radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
@@ -536,6 +539,11 @@ Turtle verify. The bridge and Shell depend on `:shared`, whose interop needs Xco
 need the Mac.
 
 Not possible on iOS as sideloaded: CarPlay, in-app updates.
+
+The first run of `turtle-builds.yml` (5 Dec) built the Android APK, both macOS DMGs and the Linux
+AppImage. The Windows zip failed upstream's release check: Turtle's modules passed upstream's whole
+SQLite jar on to the desktop app, beside the one-platform copy the app packs itself. Both modules
+now leave that jar out, as `desktopApp` does. None of these builds has been installed and tried.
 
 What the Mac has said so far (5 Dec): the engines pass their tests on the iOS simulator. The
 bridge's first compile found a JVM-only Koin call in shared code (`GlobalContext`, now

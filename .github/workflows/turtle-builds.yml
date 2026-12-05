@@ -7,8 +7,8 @@
 # read. Signed releases are turtle-release.yml; the procedure is turtle/docs/release.md.
 #
 # Android TV is the Android APK: one app, with a TV launcher entry and banner.
-# iOS is not here. turtle-bridge and turtle-ui declare iOS targets but have no iOS code yet, so an IPA built today would
-# be upstream's screens under Turtle's icon (turtle/docs/release.md, "iOS: sideloaded IPA only").
+# iOS is not here: the unsigned IPA is built by turtle-ios.yml, on every push that touches turtle/
+# (turtle/docs/release.md, "iOS: sideloaded IPA only").
 name: Turtle builds
 
 on:

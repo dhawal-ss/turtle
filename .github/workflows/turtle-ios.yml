@@ -67,7 +67,44 @@ jobs:
           path: turtle/engines/*/build/reports/tests/
           if-no-files-found: ignore
           retention-days: 7
-      # The app for a real iPhone or iPad. Linking first keeps the compiler's errors out of Xcode's log.
+
+  # The app for a real iPhone or iPad. Linking the release framework is the heavy step: on the
+  # 7 GB Apple Silicon runner above the Kotlin/Native compiler ran out of memory after 49 minutes.
+  # GitHub's Intel Mac has 14 GB, and builds for arm64 devices all the same. (Upstream uses a
+  # larger paid runner for this step.)
+  ipa:
+    name: Build the unsigned iOS app
+    needs: compile
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      GRADLE_OPTS: >-
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=75.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=40.0"
+      ORG_GRADLE_PROJECT_org.gradle.workers.max: "2"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-ios-ipa
+          persist-configuration-cache: 'false'
+      - name: Xcode, SDK and memory
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          sysctl -n hw.memsize hw.ncpu
+      - name: Cache Kotlin Native
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
+        with:
+          path: ~/.konan
+          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-
+      # Linking first keeps the compiler's errors out of Xcode's log.
       - name: Link Turtle's framework for devices
         env:
           CONFIGURATION: Release
