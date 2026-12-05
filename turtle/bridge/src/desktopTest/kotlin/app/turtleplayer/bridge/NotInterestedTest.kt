@@ -50,6 +50,16 @@ class NotInterestedTest {
     }
 
     @Test
+    fun aTasteCornerRecordRoundTripsAndAnOlderReaderSkipsUnknownKinds() {
+        val corner = HiddenEntry(HiddenKind.CLUSTER, "0.6,0.8,0.0", "Radiohead, Portishead")
+        val text = HiddenRecords.encode(listOf(HiddenEntry(HiddenKind.ARTIST, "coldplay", "Coldplay"), corner))
+        assertEquals(corner, HiddenRecords.decode(text)[1])
+        // A kind this build does not know (a newer build's) costs that line only.
+        val newer = text + "\nSOMETHING_NEW\tkey\tTitle\t\t"
+        assertEquals(listOf(HiddenKind.ARTIST, HiddenKind.CLUSTER), HiddenRecords.decode(newer).map { it.kind })
+    }
+
+    @Test
     fun homeHidesSongsArtistsAndMixes() {
         val set = HiddenSet(songIds = setOf("a"), artists = setOf(ArtistKey.of("Artist b")), homeShelfKeys = setOf("turtle:daily_mix:0"))
         assertTrue(set.hides(song("a")))

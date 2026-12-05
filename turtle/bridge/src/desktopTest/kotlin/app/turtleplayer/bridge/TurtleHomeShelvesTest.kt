@@ -2,14 +2,18 @@ package app.turtleplayer.bridge
 
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.Clock
+import app.turtleplayer.core.DAY_MS
 import app.turtleplayer.core.HOUR_MS
+import app.turtleplayer.core.MINUTE_MS
 import app.turtleplayer.core.TrackMeta
 import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.InMemoryPlayEventStore
+import app.turtleplayer.events.PlayContext
 import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
 import app.turtleplayer.taste.CandidateSource
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.InMemoryEmbeddingStore
 import app.turtleplayer.taste.InMemoryTrackCatalog
 import app.turtleplayer.core.TrackKey
@@ -389,5 +393,94 @@ class TurtleHomeShelvesTest {
                 }
             assertEquals(listOf(MixSeedTie.REPLAYED, MixSeedTie.LIKED, MixSeedTie.LISTENED), ties)
             assertNull(mixAbout(Shelf("on_repeat", ShelfKind.ON_REPEAT, Reason.OnRepeat, items), { null }, { null }).seedTie)
+        }
+
+    @Test
+    fun mixAboutCarriesWhatWeeklyDiscoveryLeftOut() =
+        runTest {
+            val items = radioSongs.take(5).map { item(it, SlotKind.DISCOVERY) }
+            val weekly = Shelf("weekly_discovery:weekly", ShelfKind.WEEKLY_DISCOVERY, Reason.NewForYou, items)
+            assertEquals(7, mixAbout(weekly, { null }, { null }, heldBack = 7).heldBack)
+            // Callers that pass nothing make no claim.
+            assertEquals(0, mixAbout(weekly, { null }, { null }).heldBack)
+            assertEquals(0, mixAbout(Shelf("daily_mix:0", ShelfKind.DAILY_MIX, Reason.DailyMix(0, emptyList()), items), { null }, { null }).heldBack)
+        }
+
+    @Test
+    fun mixAboutForRightNowNamesItsArtistsAndItsDayPart() =
+        runTest {
+            val names = mapOf(ArtistKey.of("Dawn") to "Dawn", ArtistKey.of("Sunrise") to "Sunrise", ArtistKey.of("Coffee") to "Coffee")
+            val part = DayPart(hourBucket = 1, weekend = false)
+            // The songs' own artists are more frequent, but the mix names the artists it was built on first.
+            val items = radioSongs.take(8).map { item(it, SlotKind.FAMILIAR) }
+            val shelf = Shelf("right_now:weekday_1", ShelfKind.RIGHT_NOW, Reason.RightNow(part, names.keys.toList()), items)
+            val about = mixAbout(shelf, { null }, { names[it] })
+            assertEquals(ShelfKind.RIGHT_NOW, about.kind)
+            assertEquals(part, about.dayPart)
+            assertNull(about.cadence, "Right now follows the day part, not a calendar cadence")
+            assertNull(about.seed)
+            assertEquals(listOf("Dawn", "Sunrise", "Coffee"), about.topArtists)
+            // Every other kind has no day part.
+            assertNull(mixAbout(Shelf("on_repeat", ShelfKind.ON_REPEAT, Reason.OnRepeat, items), { null }, { null }).dayPart)
+        }
+
+    @Test
+    fun aRightNowShelfLeadsHomeTitledForItsDayPart() =
+        runTest {
+            val file =
+                File.createTempFile("turtle", ".db").apply {
+                    delete()
+                    deleteOnExit()
+                }
+            val db = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            // Three artists played every weekday morning, three every evening, for twenty days.
+            val mornings = (0 until 15).map { song("m$it", "Dawn ${it / 5}") }
+            val evenings = (0 until 15).map { song("e$it", "Dusk ${it / 5}") }
+
+            fun timed(
+                songs: List<SongItem>,
+                hour: Int,
+            ) = (0 until 20).flatMap { d ->
+                songs.chunked(5).mapIndexed { i, artist ->
+                    PlayEvent(
+                        track = artist[d % 5].toTrackMeta(),
+                        sessionId = "s",
+                        position = 0,
+                        surface = Surface.AUTOPLAY,
+                        startReason = StartReason.AUTOPLAY,
+                        endReason = EndReason.COMPLETED,
+                        startedAtMs = now - (d + 1) * DAY_MS + hour * HOUR_MS + i * 5 * MINUTE_MS,
+                        msPlayed = 200_000,
+                        durationMs = 200_000,
+                        context = PlayContext(hour = hour, weekday = 1 + d % 5),
+                    )
+                }
+            }
+            val cache = SongCache().also { it.replaceLibrary(mornings + evenings) }
+            val engine =
+                TasteEngine(
+                    events = InMemoryPlayEventStore().also { it.appendAll(timed(mornings, 8) + timed(evenings, 21)) },
+                    store = InMemoryEmbeddingStore(),
+                    catalog = InMemoryTrackCatalog((mornings + evenings).map { it.toTrackMeta() }),
+                    clock = Clock { now },
+                    random = Random(7),
+                    // A Wednesday at 08:00.
+                    contextAt = { PlayContext(hour = 8, weekday = 3) },
+                )
+            val home = TurtleHomeShelves(engine, InMemoryPlayEventStore(), cache, db)
+            try {
+                home.restore()
+                home.refresh()
+                val first = home.shelves.first()
+                assertEquals("Weekday morning", first.title)
+                val morningIds = mornings.map { it.id }.toSet()
+                assertTrue(first.items.all { it.id in morningIds }, "only the morning artists' songs")
+                val about = assertNotNull(home.about(first.key))
+                assertEquals(ShelfKind.RIGHT_NOW, about.kind)
+                assertEquals(DayPart(hourBucket = 1, weekend = false), about.dayPart)
+                assertEquals(setOf("Dawn 0", "Dawn 1", "Dawn 2"), about.topArtists.toSet())
+            } finally {
+                db.close()
+            }
         }
 }

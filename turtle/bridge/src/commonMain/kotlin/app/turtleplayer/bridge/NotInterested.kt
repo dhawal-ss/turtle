@@ -35,9 +35,10 @@ sealed interface NotInterested {
     ) : NotInterested
 }
 
-enum class HiddenKind { SONG, ARTIST, MIX }
+/** [CLUSTER]: a taste cluster marked Less of this; its key is the anchor's [hiddenKey], its title the top artists. */
+enum class HiddenKind { SONG, ARTIST, MIX, CLUSTER }
 
-/** One row of the Hidden page. [key]: TrackKey value, ArtistKey value or Reason.key. [artist]: a song's primary artist. */
+/** One row of the Hidden page. [key]: TrackKey value, ArtistKey value, Reason.key or cluster anchor. [artist]: a song's primary artist. */
 data class HiddenEntry(
     val kind: HiddenKind,
     val key: String,

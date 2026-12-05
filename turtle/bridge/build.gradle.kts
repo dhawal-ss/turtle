@@ -28,7 +28,15 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_21)
     }
 
+    // iPhone and iPad. They compile only on a Mac; elsewhere Gradle skips them, but with them present
+    // commonMain is compiled as truly common code, which catches a JVM-only call on any machine.
+    iosArm64()
+    iosSimulatorArm64()
+
     jvmToolchain(25)
+
+    // Named explicitly because jvmSharedMain below is wired by hand, which turns the default off.
+    applyDefaultHierarchyTemplate()
 
     sourceSets {
         getByName("desktopTest").dependencies {
@@ -36,6 +44,14 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.okhttp)
         }
+        // Code for Android and desktop alike that needs the JVM itself (sockets, the platform cipher):
+        // TV pairing. Upstream's :shared has the same source set for the same reason.
+        val jvmSharedMain =
+            create("jvmSharedMain") {
+                dependsOn(commonMain.get())
+            }
+        androidMain.get().dependsOn(jvmSharedMain)
+        getByName("desktopMain").dependsOn(jvmSharedMain)
         getByName("desktopMain").dependencies {
             // The first-launch window seed reads the Windows work area without starting AWT.
             implementation(libs.jna)
@@ -44,6 +60,12 @@ kotlin {
         androidMain.dependencies {
             // Auto-resume after a crash or system kill presses play on our own media session.
             implementation(libs.media3.session)
+            // turtle.db on bundled SQLite: the framework driver deletes a damaged file, and API 24-29 lack
+            // VACUUM INTO. 2.7.1 matches the androidx.sqlite room3 resolves; the catalog's sqlite-bundled
+            // is an alpha that would move every Android sqlite artifact to it.
+            implementation("androidx.sqlite:sqlite-bundled:2.7.1")
+            // The Storage Access Framework pickers for Turtle data backups (rememberLauncherForActivityResult).
+            implementation(libs.activity)
         }
         commonMain.dependencies {
             implementation(libs.components.resources)
@@ -56,6 +78,8 @@ kotlin {
             implementation(libs.kotlinx.datetime)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)
+            // Project Gutenberg's book text (GutenbergText), through upstream's plain HTTP client.
+            implementation(libs.ktor.client.core)
             // androidx.sqlite connection API for our own database (no Room code generation needed).
             implementation(libs.room.runtime)
         }

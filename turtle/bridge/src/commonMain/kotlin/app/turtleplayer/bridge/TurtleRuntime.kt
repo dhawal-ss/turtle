@@ -20,14 +20,20 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
+import app.turtleplayer.taste.ClusterAnchor
+import app.turtleplayer.taste.ClusterSteer
 import app.turtleplayer.taste.DiscoveryDial
 import app.turtleplayer.taste.Hidden
 import app.turtleplayer.taste.LessLikeThis
 import app.turtleplayer.taste.PlayOrigin
 import app.turtleplayer.taste.PlayPlace
+import app.turtleplayer.taste.Reason
+import app.turtleplayer.taste.SavedKind
 import app.turtleplayer.taste.Served
 import app.turtleplayer.taste.SurfaceTag
+import app.turtleplayer.taste.TasteCluster
 import app.turtleplayer.taste.TasteEngine
+import app.turtleplayer.taste.TasteProfile
 import app.turtleplayer.taste.eligibleExternal
 import app.turtleplayer.taste.hidden
 import app.turtleplayer.taste.undo
@@ -48,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -90,6 +97,8 @@ class TurtleRuntime(
     private val offlineSongIds: suspend () -> Set<String>? = { null },
     /** How long the first fresh shelves wait for startup's history import. Tests shorten it. */
     private val historyImportWaitMs: Long = HISTORY_IMPORT_WAIT_MS,
+    /** Why Turtle added each song of the current queue, for Shell's reason lines (SongWhys.kt). */
+    private val songWhys: SongWhys? = null,
 ) {
     private val started = AtomicBoolean(false)
 
@@ -118,8 +127,8 @@ class TurtleRuntime(
     /** One history write at a time: imports (startup's Metrolist one too), removals and clearing. */
     private val importWrites = Mutex()
 
-    /** Repairing older skips and resetting taste: how taste reads stored history, never the history itself. */
-    private val historyLens = TasteHistoryLens(store, taste, tasteRepairState)
+    /** Repairing older skips, resetting taste and "Don't learn from this": how taste reads stored history, never the history itself. */
+    private val historyLens = TasteHistoryLens(store, taste, tasteRepairState, notLearnedState)
 
     /** Skippable artist picks for a young profile (ArtistPicks.kt): saved with the taste state, Home rebuilt after. */
     val artistPicks =
@@ -170,6 +179,9 @@ class TurtleRuntime(
                 // which rows are dismissed is worked out again for each new set.
                 scope.launch { snapshotFlow { home.shelves.map { it.key } }.collect { publishHidden() } }
                 restoreDiscoveryDial()
+                // So playlist pages and Now Playing know what taste leaves out before Settings opens.
+                runCatching { historyLens.loadNotLearned() }
+                    .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not read what taste leaves out", it) }
                 infinity.restore()
                 // Before the first profile build, so a listener coming from Metrolist is not cold. Under
                 // the history write lock, so a clear or removal never lands between staging and commit.
@@ -210,6 +222,8 @@ class TurtleRuntime(
                 }
             }
         }
+        // A song's reason never outlives its queue.
+        songWhys?.let { w -> scope.launch { observer.occurrences.collect { w.onOccurrence(it) } } }
         taste.observe(scope)
         coListening.start(scope, taste)
         artistPicks.start(scope, store.newEvents)
@@ -239,8 +253,17 @@ class TurtleRuntime(
         }
         // Liked and library songs (YouTube Music likes included) count toward taste from the first launch.
         scope.launch {
+            var likedBefore: Set<TrackKey>? = null
             librarySync.saved.collect { saved ->
-                if (saved != null) runCatching { taste.setSavedTracks(saved) }.onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not apply saved songs", it) }
+                if (saved == null) return@collect
+                runCatching { taste.setSavedTracks(saved.tracks, saved.likesComplete) }
+                    .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not apply saved songs", it) }
+                val liked = saved.tracks.filter { it.kind == SavedKind.LIKED }.mapTo(HashSet()) { it.meta.key }
+                val before = likedBefore
+                likedBefore = liked
+                if (before == null || before == liked) return@collect
+                val added = liked.count { it !in before }
+                turtleScope.scope.launch { likesChanged(burst = added >= LIKE_BURST) }
             }
         }
         if (warmStreamResolverOnStart) scope.launch { warmStreamResolver() }
@@ -294,6 +317,8 @@ class TurtleRuntime(
         // The queue occurrence this page is for, read before anything slow: tags and the engine's station follow it.
         val gen = observer.occurrence()
         var seedFrom = "not looked up"
+        // The station's song, seen by the catch below too: every way out says which radio a song is from.
+        var seedSong: SongItem? = null
         var current = page
         var paged = 0
         var eligible: List<SongItem>? = null
@@ -307,7 +332,7 @@ class TurtleRuntime(
             // A station's own song when one was asked for, never the playing song instead of it and never
             // a candidate: callers took the station's song off the page, and the exclusions drop a candidate
             // seed. With no station asked for (a queue running on), the radio is the playing song's.
-            val seedSong =
+            seedSong =
                 withTimeoutOrNull(SEED_WAIT_MS) {
                     val playing = observer.currentSong()
                     when {
@@ -333,7 +358,7 @@ class TurtleRuntime(
             }
             val label = seedLabel(seedId, seedFrom) + if (paged > 0) "; paged $paged" else ""
             if (songs.size < 2) {
-                val kept = served(current, songs, Served.PROVIDER, gen)
+                val kept = served(current, songs, Served.PROVIDER, gen, seedSong)
                 TurtleLog.info("radio: $label; kept a ${current.songs.size}-song page (${kept.songs.size} left)")
                 return kept
             }
@@ -341,15 +366,18 @@ class TurtleRuntime(
                 // The listener started something else while the page loaded: a page of the earlier queue
                 // must not move the engine's session back to it, and its songs carry no tag.
                 TurtleLog.info("radio: $label; the queue moved on while the page loaded, kept upstream order")
-                return served(current, songs, Served.PROVIDER, gen)
+                return served(current, songs, Served.PROVIDER, gen, seedSong)
             }
+            // The profile ranking read, kept to say which songs are new to the listener.
+            var rankedWith: TasteProfile? = null
             val ranked =
                 try {
                     withTimeoutOrNull(rankTimeoutMs) {
                         // Learned only from a known seed: an unknown one would link the wrong artist.
                         if (seed != null) coListening.observeRadio(seed, current.songs)
                         // With the profile now: it knows the recording of a hidden song the cache has forgotten.
-                        val hidden = hiddenRecordings(taste.controls, taste.profile(), hiddenSongRecords(), cache)
+                        val profile = taste.profile().also { rankedWith = it }
+                        val hidden = hiddenRecordings(taste.controls, profile, hiddenSongRecords(), cache)
                         val byId = songs.associateBy { it.id }
                         val metas = songs.map { it.toTrackMeta() }
                         taste.rankExternal(seed, metas, hiddenRecordings = hidden, station = stationKey(gen)).mapNotNull { item ->
@@ -362,17 +390,24 @@ class TurtleRuntime(
                     throw e
                 } catch (e: Exception) {
                     TurtleLog.error("radio: $label; ranking failed, kept upstream order", e)
-                    return served(current, songs, Served.FAILED, gen)
+                    return served(current, songs, Served.FAILED, gen, seedSong)
                 }
             if (ranked == null) {
                 TurtleLog.info(
                     "radio: $label; ranking exceeded ${rankTimeoutMs}ms, kept upstream order of ${songs.size} of ${current.songs.size}",
                 )
-                return served(current, songs, Served.TIMEOUT, gen)
+                return served(current, songs, Served.TIMEOUT, gen, seedSong)
             }
             // Tagged only once ranking is done, so a timeout never leaves songs marked as ranked; and only
             // for the occurrence the page was ranked for: a result that comes back after it ended is not.
             observer.tagAll(ranked.map { (song, tag) -> song.id to tag }, gen)
+            val profile = rankedWith
+            songWhys?.put(
+                gen,
+                ranked.associate { (song, _) ->
+                    song.id to radioWhy(seed, Served.RANKED, newToYou = profile?.let { p -> (p.track(song.toTrackMeta().key)?.plays ?: 0) == 0 })
+                },
+            )
             val stale = if (observer.occurrence() != gen) " for an earlier queue, untagged" else ""
             TurtleLog.info("radio: $label; ranked ${ranked.size} of ${current.songs.size} candidates$stale")
             current.copy(songs = ranked.map { it.first })
@@ -381,7 +416,7 @@ class TurtleRuntime(
         } catch (e: Exception) {
             // Only the steps before ranking get here (the seed lookup, paging); the page keeps the basic exclusions.
             TurtleLog.error("radio: ${seedLabel(seedId, seedFrom)}; could not prepare the page, kept upstream order", e)
-            served(current, eligible ?: basicExclusions(current, seedId, songsOnly), Served.FAILED, gen)
+            served(current, eligible ?: basicExclusions(current, seedId, songsOnly), Served.FAILED, gen, seedSong)
         }
     }
 
@@ -450,22 +485,45 @@ class TurtleRuntime(
         songs: List<SongItem>,
         served: Served,
         gen: Long,
+        seed: SongItem?,
     ): RadioQueuePage {
         val kept = if (songs == page.songs) page else page.copy(songs = songs)
-        tagServed(kept, served, gen)
+        tagServed(kept, served, gen, seed)
         return kept
     }
+
+    /** Why a radio song is queued: the station's song ([seed]) and who ordered it. No "Not for this reason" on radio. */
+    private fun radioWhy(
+        seed: TrackMeta?,
+        served: Served,
+        newToYou: Boolean?,
+    ) = SongWhy(
+        PlayPlace.RADIO,
+        seed?.let { Reason.UpstreamRadio(it.key) },
+        seed?.title?.takeIf { it.isNotBlank() },
+        newToYou = newToYou,
+        served = served,
+        canDismiss = false,
+    )
 
     /**
      * Tags a radio page we return unranked with why ([served]); no source or slot, so per-source
      * learning ignores it. Only while occurrence [gen] lasts. Bounded and never throws: the
-     * observer's lock can be busy saving a play.
+     * observer's lock can be busy saving a play. Each song also says which radio it is from ([seed]);
+     * whether it is new to the listener stays unknown here, as reading the profile waits on the engine.
      */
     private suspend fun tagServed(
         page: RadioQueuePage,
         served: Served,
         gen: Long,
+        seed: SongItem?,
     ) {
+        try {
+            val why = radioWhy(seed?.toTrackMeta(), served, newToYou = null)
+            songWhys?.put(gen, page.songs.associate { it.id to why })
+        } catch (e: Exception) {
+            TurtleLog.error("radio: could not say why ${page.songs.size} songs were queued", e)
+        }
         val detail = SurfaceTag.format(PlayOrigin(PlayPlace.RADIO, served = served))
         try {
             withTimeoutOrNull(TAG_TIMEOUT_MS) { observer.tagAll(page.songs.map { it.id to detail }, gen) }
@@ -501,6 +559,9 @@ class TurtleRuntime(
             null
         }
     }
+
+    /** [query] when the search engine reads it as a mood phrase (an Infinity Mix can start from it); null otherwise. */
+    suspend fun moodPhrase(query: String): String? = search.moodPhrase(query)
 
     /**
      * Desktop's offline ids (file checks and a database pass), read one caller at a time so keystrokes
@@ -621,13 +682,84 @@ class TurtleRuntime(
             HiddenKind.MIX -> {
                 taste.updateControls { it.undo(Hidden.Shelf(entry.key)) }
             }
+
+            HiddenKind.CLUSTER -> {
+                clusterAnchorOf(entry.key)?.let { a -> taste.updateControls { it.undo(Hidden.Cluster(a)) } }
+            }
         }
         hiddenLock.withLock { hiddenRecords = hiddenRecords.filterNot { it.kind == entry.kind && it.key == entry.key } }
         saveTasteState()
         saveHiddenRecords()
         publishHidden()
         refreshHome()
+        // Daily Mixes are kept for the day: the cluster's mix comes back only with a rebuild.
+        if (entry.kind == HiddenKind.CLUSTER) {
+            turtleScope.scope.launch {
+                home.rebuild()
+                loadTasteClusters()
+            }
+        }
     }
+
+    // The clusters the Your taste page last showed, by key, so a steer acts on what the listener saw.
+    private val steerLock = Mutex()
+
+    @Volatile
+    private var shownClusters: Map<String, TasteCluster> = emptyMap()
+
+    /** Reads the learned taste clusters for the Your taste page into [tasteClustersState]. */
+    suspend fun loadTasteClusters() {
+        try {
+            tasteRestored.await()
+            val profile = taste.profile()
+            val (state, byKey) =
+                tasteClustersOf(
+                    profile,
+                    taste.listenerControls,
+                    taste.coldStartPlays,
+                    artistName = { taste.displayName(it) ?: it.value },
+                    sample = { key ->
+                        profile.track(key)?.meta?.let { meta ->
+                            val id = meta.youtubeId ?: key.id.takeIf { key.scheme == TrackKey.YOUTUBE }
+                            TasteSample(id, meta.title, meta.primaryArtist.ifBlank { null }, id?.let { cache.get(it)?.thumbnail })
+                        }
+                    },
+                )
+            shownClusters = byKey
+            tasteClustersState.value = state
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("could not read the taste clusters", e)
+            tasteClustersState.value = TasteClustersState(TasteClustersStatus.UNAVAILABLE)
+        }
+    }
+
+    /**
+     * More of this, Less of this, or neither on a shown cluster ([TasteClusterUi.key]). Saved at once;
+     * a Less is listed on the Hidden page; Made for you is rebuilt before this returns, so the change
+     * shows when the listener looks. False when the cluster is no longer shown.
+     */
+    suspend fun steerCluster(
+        key: String,
+        to: ClusterSteer,
+    ): Boolean =
+        steerLock.withLock {
+            tasteRestored.await()
+            val cluster = shownClusters[key] ?: return@withLock false
+            taste.steerCluster(cluster, to)
+            if (to == ClusterSteer.LESS) {
+                val label = cluster.topArtists.take(3).map { taste.displayName(it) ?: it.value }.joinToString(", ")
+                rememberHidden(HiddenEntry(HiddenKind.CLUSTER, ClusterAnchor.of(cluster.centroid).hiddenKey(), label))
+            }
+            // Drops the record of an anchor the steer removed.
+            publishHidden()
+            withContext(NonCancellable) { home.rebuild() }
+            saveTasteState()
+            loadTasteClusters()
+            turtleScope.scope.launch { homeRows.onControlsChanged() }
+            true
+        }
 
     /**
      * Takes back [lessLikeThis] on [song]: the Infinity Mix's pass, and with [mark] (false when the song
@@ -636,6 +768,58 @@ class TurtleRuntime(
     suspend fun undoLessLikeThis(song: SongItem, mark: Boolean = true) {
         infinity.undoPass(song)
         if (mark) undoHidden(songEntry(song))
+    }
+
+    /**
+     * Why each of [songIds], played from Turtle's Home row [row] in occurrence [gen], is in that mix: the
+     * engine's own item reason, with the name it needs. A song whose reason describes only the whole mix,
+     * or whose name is unknown, gets none. In the background; never throws.
+     */
+    fun explainHome(
+        gen: Long,
+        row: String,
+        songIds: List<String>,
+    ) {
+        val whys = songWhys ?: return
+        turtleScope.scope.launch {
+            try {
+                val shelf = home.engineShelf(row) ?: return@launch
+                whys.put(gen, homeWhys(shelf, songIds, taste, nowMs()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                TurtleLog.error("home: could not say why a mix's songs were queued", e)
+            }
+        }
+    }
+
+    /**
+     * "Not for this reason" on a song Turtle added: [reason] stops producing songs (Smart Shuffle seeds,
+     * the engine's generators, the day's mixes) and the Hidden page lists it as [title], where "Show
+     * again" takes it back. False when it was already dismissed, so an Undo leaves that one alone.
+     */
+    suspend fun notForReason(
+        reason: Reason,
+        title: String,
+    ): Boolean {
+        tasteRestored.await()
+        // The saved Hidden records too, so restoring them never drops this one's title.
+        hiddenRestored.await()
+        if (reason.key in taste.listenerControls.suppressedReasons) return false
+        taste.lessLikeThis(LessLikeThis.ForReason(reason))
+        saveTasteState()
+        rememberHidden(HiddenEntry(HiddenKind.MIX, reason.key, title))
+        publishHidden()
+        refreshHome()
+        // Home's mixes drop the reason's songs when they are published again: publish them now.
+        turtleScope.scope.launch { home.refresh() }
+        return true
+    }
+
+    /** Undo for [notForReason]: "Show again" on its Hidden entry. */
+    suspend fun undoNotForReason(reason: Reason) {
+        undoHidden(HiddenEntry(HiddenKind.MIX, reason.key, ""))
+        turtleScope.scope.launch { home.refresh() }
     }
 
     /** Home follows the listener's new controls in the background: callers (the player's skip) must not wait on it. */
@@ -705,6 +889,12 @@ class TurtleRuntime(
                     is Hidden.Shelf -> {
                         records.find(HiddenKind.MIX, h.reasonKey) ?: HiddenEntry(HiddenKind.MIX, h.reasonKey, h.reasonKey)
                     }
+
+                    is Hidden.Cluster -> {
+                        // No title without a record: Shell shows its own then.
+                        val key = h.anchor.hiddenKey()
+                        records.find(HiddenKind.CLUSTER, key) ?: HiddenEntry(HiddenKind.CLUSTER, key, "")
+                    }
                 }
             }
         val listed = entries.mapTo(HashSet()) { it.kind to it.key }
@@ -762,6 +952,25 @@ class TurtleRuntime(
     suspend fun undoTasteReset() {
         tasteRestored.await()
         if (historyLens.undoReset()) historyReadingChanged()
+    }
+
+    /**
+     * "Don't learn from this": taste, Home and search read history again without [entry]'s plays (they
+     * stay stored and on the listening page). Returns how many stored plays it leaves out; null when it
+     * already was left out.
+     */
+    suspend fun stopLearning(entry: NotLearnedEntry): Int? {
+        tasteRestored.await()
+        return historyLens.stopLearning(entry)?.also { historyReadingChanged() }
+    }
+
+    /** Takes a "Don't learn from this" back. False when [kind] [key] was not left out. */
+    suspend fun learnAgain(
+        kind: NotLearnedKind,
+        key: String,
+    ): Boolean {
+        tasteRestored.await()
+        return historyLens.learnAgain(kind, key).also { if (it) historyReadingChanged() }
     }
 
     /**
@@ -838,6 +1047,34 @@ class TurtleRuntime(
         }
     }
 
+    /**
+     * Replaces Turtle's data with a checked backup at [candidate] (see [SqlitePlayEventStore.restoreFrom]),
+     * then reads everything kept in it again (taste state, the Hidden list, the dial, Infinity, the
+     * co-listening graph, the taste repair options, audiobook positions) and rebuilds taste, Home, search
+     * and the listening page from the restored plays. Finishes even if the caller is canceled.
+     */
+    suspend fun restoreTurtleData(candidate: String): TurtleBackupInfo {
+        tasteRestored.await()
+        return withContext(NonCancellable) {
+            // No import, removal, co-listening save or taste save lands between the file swap and the reload.
+            val info =
+                importWrites.withLock {
+                    coListening.holdingSaves {
+                        swapTasteState(store, taste) { store.restoreFrom(candidate) }.also { coListening.reload() }
+                    }
+                }
+            TurtleLog.info("turtle data: restored ${info.plays} plays (schema ${info.schemaVersion})")
+            restoreHidden()
+            restoreDiscoveryDial(resetWhenUnset = true)
+            runCatching { infinity.reload() }
+                .onFailure { TurtleLog.error("infinity: could not reload after a restore", it) }
+            runCatching { historyLens.load() }
+            runCatching { TurtleSpoken.restore(store.pref("ui_spoken_books")) }
+            historyReadingChanged()
+            info
+        }
+    }
+
     /** How taste reads history changed: rebuild the profile now, then Home, Jump back in and search. */
     private suspend fun historyReadingChanged() {
         // The listening page's kept summaries were read from the old history.
@@ -855,6 +1092,16 @@ class TurtleRuntime(
         }
     }
 
+    /** The listener's likes changed and taste was rebuilt: Home follows, its rows re-scored at once. */
+    private suspend fun likesChanged(burst: Boolean) {
+        // A single like waits for the day's next build, so the day's kept mixes do not reshuffle on every
+        // tap; refresh still builds a Made for you that was empty. A burst (sign-in, bulk like) rebuilds it.
+        runCatching { if (burst) home.rebuild() else home.refresh() }
+            .onFailure { if (it is CancellationException) throw it else TurtleLog.error("home: could not refresh after likes changed", it) }
+        runCatching { homeRows.invalidate() }
+            .onFailure { if (it is CancellationException) throw it else TurtleLog.error("home rows: could not re-score after likes changed", it) }
+    }
+
     /** "Less like this", mutes and the exploration state; without this they were lost at every restart. */
     private suspend fun saveTasteState() {
         // A play recorded at startup must not save defaults over the state (and the day's shelves) not yet read.
@@ -863,8 +1110,9 @@ class TurtleRuntime(
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not save taste state", it) }
     }
 
-    private suspend fun restoreDiscoveryDial() {
-        val saved = runCatching { store.pref(PREF_DIAL)?.toDoubleOrNull() }.getOrNull() ?: return
+    /** [resetWhenUnset]: a restored backup without a saved dial goes back to balanced. */
+    private suspend fun restoreDiscoveryDial(resetWhenUnset: Boolean = false) {
+        val saved = runCatching { store.pref(PREF_DIAL)?.toDoubleOrNull() }.getOrNull() ?: (if (resetWhenUnset) BALANCED_DIAL else return)
         discoveryDialState.value = saved
         taste.setDiscoveryDial(DiscoveryDial.fromPosition(saved))
     }
@@ -872,11 +1120,11 @@ class TurtleRuntime(
     /**
      * The Infinity Mix's opening songs: up to two, local favourites first, to play at once while the
      * caller asks the mix for the rest of its first batch. Empty when the mix has nothing yet;
-     * callers then fall back to quick picks.
+     * callers then fall back to quick picks. With a [seed], the mix starts from it.
      */
-    suspend fun infinityMix(): List<SongItem> =
+    suspend fun infinityMix(seed: InfinitySeed? = null): List<SongItem> =
         try {
-            infinity.start()
+            infinity.start(seed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -931,6 +1179,10 @@ class TurtleRuntime(
         const val OFFLINE_IDS_TTL_MS = 5_000L
         const val PREF_DIAL = "discovery_dial"
         const val PREF_HIDDEN = "hidden_items"
+        const val BALANCED_DIAL = 0.5
+
+        /** Likes added in one change (sign-in, account sync, bulk like) that rebuild Made for you at once. */
+        const val LIKE_BURST = 10
     }
 }
 
@@ -978,6 +1230,32 @@ internal suspend fun readTasteState(
         }
     }
 }
+
+/**
+ * Runs [swap] (a restore replacing turtle.db), then reads the taste state it brought back into [taste],
+ * all under the taste-state lock, so no save of the old state lands between the two. A backup without
+ * saved taste state keeps the current one, which the next save writes into the restored file.
+ */
+internal suspend fun <T> swapTasteState(
+    store: SqlitePlayEventStore,
+    taste: TasteEngine,
+    swap: suspend () -> T,
+): T =
+    tasteStateWrites.withLock {
+        val result = swap()
+        heldTasteStates -= store
+        val saved =
+            try {
+                store.pref(PREF_TASTE_STATE)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                TurtleLog.error("could not read the restored taste state", e)
+                null
+            }
+        if (saved != null && !taste.importState(saved)) TurtleLog.error("restored taste state unreadable; kept the current one")
+        result
+    }
 
 /** Saves [taste]'s state under [PREF_TASTE_STATE]. The runtime saves after every play, Home after every build. */
 internal suspend fun writeTasteState(

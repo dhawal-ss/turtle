@@ -24,12 +24,17 @@ import java.io.File
 
 private fun appContext(): Context? = GlobalContext.getOrNull()?.getOrNull<Context>()
 
-/** `files/turtle-drive.log`, rotated to `turtle-drive.1.log` past [MAX_BYTES]: at most about 6 MB, some 6 hours of playback. */
+/**
+ * `no_backup/turtle-drive.log`, rotated to `turtle-drive.1.log` past [MAX_BYTES]: at most about 6 MB,
+ * some 6 hours of playback. Auto Backup and device transfer skip `no_backup/`.
+ */
 internal actual fun driveLogSink(): DriveLogSink? {
-    val dir = appContext()?.filesDir ?: return null
+    val context = appContext() ?: return null
+    val dir = context.noBackupFilesDir
+    moveOutOfBackup(from = context.filesDir, to = dir)
     return object : DriveLogSink {
-        private val current = File(dir, "turtle-drive.log")
-        private val previous = File(dir, "turtle-drive.1.log")
+        private val current = File(dir, CURRENT)
+        private val previous = File(dir, PREVIOUS)
 
         override fun append(lines: List<String>) {
             if (current.length() > MAX_BYTES) {
@@ -38,9 +43,34 @@ internal actual fun driveLogSink(): DriveLogSink? {
             }
             current.appendText(lines.joinToString("\n", postfix = "\n"))
         }
+
+        override fun size(): Long = current.length() + previous.length()
+
+        override fun clear() {
+            current.delete()
+            previous.delete()
+            check(!current.exists() && !previous.exists()) { "drive log files not deleted" }
+        }
     }
 }
 
+/**
+ * Earlier builds wrote the log to `files/`, which backups copy: move it once to `no_backup/`, or
+ * delete it when it cannot be moved. Cheap when there is nothing left to move, so it runs each start.
+ */
+private fun moveOutOfBackup(from: File, to: File) {
+    runCatching {
+        for (name in listOf(CURRENT, PREVIOUS)) {
+            val old = File(from, name)
+            if (!old.exists()) continue
+            val target = File(to, name)
+            if (target.exists() || !old.renameTo(target)) old.delete()
+        }
+    }
+}
+
+private const val CURRENT = "turtle-drive.log"
+private const val PREVIOUS = "turtle-drive.1.log"
 private const val MAX_BYTES = 3_000_000L
 
 internal actual fun startPlatformSignals(scope: CoroutineScope) {

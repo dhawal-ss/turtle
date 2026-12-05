@@ -236,4 +236,18 @@ class TurtleSearchTest {
         assertTrue(videos in result.summaries, "the videos shelf was dropped")
         assertTrue(playlists in result.summaries, "the playlists shelf was dropped")
     }
+
+    @Test
+    fun moodPhraseOffersAMixOnlyForMoodQueries() = runBlocking {
+        val turtle = search()
+        assertEquals("rainy sunday jazz", turtle.moodPhrase("  rainy sunday jazz "))
+        assertNotNull(turtle.moodPhrase("gym hype"))
+        assertNull(turtle.moodPhrase("coldplay"))
+        assertNull(turtle.moodPhrase("   "))
+        // A library artist named like a mood stays an artist.
+        val library = LocalLibrary()
+        library.upsert(song("ch1", "Low Tide", "Chill").toTrackMeta(), setOf(LocalSource.LIBRARY))
+        assertNotNull(search().moodPhrase("chill"))
+        assertNull(search(library).moodPhrase("chill"))
+    }
 }

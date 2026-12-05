@@ -20,6 +20,7 @@ import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
 import app.turtleplayer.events.TrackFeedback
 import app.turtleplayer.events.TrackFeedbackKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,7 +29,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
 import kotlin.concurrent.Volatile
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
 /**
  * [PlayEventStore] in our own SQLite file, separate from upstream's `MusicDatabase` so upstream's
@@ -37,10 +41,17 @@ import kotlin.concurrent.Volatile
  *
  * The file is opened and migrated on first use, off the calling thread, so resolving the store on
  * the UI thread costs no disk I/O.
+ *
+ * A damaged file (SQLITE_CORRUPT or SQLITE_NOTADB, at open or from any later query) is renamed aside
+ * as `turtle.db.damaged-<time>` and a fresh one opened, which records it for Settings ([setAside]).
  */
+@OptIn(ExperimentalTime::class)
 class SqlitePlayEventStore(
     private val driver: SQLiteDriver,
     private val path: String,
+    private val files: TurtleDbFiles = platformDbFiles,
+    private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val zone: TimeZone = TimeZone.currentSystemDefault(),
 ) : PlayEventStore,
     OpenPlayCheckpoint {
     private var opened: SQLiteConnection? = null
@@ -53,10 +64,31 @@ class SqlitePlayEventStore(
 
     override val newEvents: SharedFlow<PlayEvent> = stream.asSharedFlow()
 
-    /** Call under [mutex]. A failed migration closes the file, so the next call tries again. */
+    /** Where a backup is written before it is copied to the listener's file; beside turtle.db. */
+    val backupScratchPath: String get() = "$path.backup-tmp"
+
+    /** Where a picked backup is copied and checked before a restore; beside turtle.db, so the swap is a rename. */
+    val restoreScratchPath: String get() = "$path.restoring"
+
+    /** The current database before the last restore, kept until the next one. */
+    private val beforeRestorePath: String get() = "$path.before-restore"
+
+    /**
+     * Call under [mutex]. A failed migration closes the file, so the next call tries again. A damaged
+     * file is set aside and a fresh one opened; any other failure (busy, full, can't open) is rethrown.
+     */
     private fun openLocked() {
         if (opened != null) return
         check(!closed) { "turtle.db is closed" }
+        try {
+            openAndMigrateLocked()
+        } catch (t: Throwable) {
+            if (!t.isTurtleDbDamage()) throw t
+            recoverLocked(t)
+        }
+    }
+
+    private fun openAndMigrateLocked() {
         val c = driver.open(path)
         opened = c
         try {
@@ -67,6 +99,64 @@ class SqlitePlayEventStore(
             throw t
         }
     }
+
+    /** Sets the damaged file aside, opens a fresh one and records that there. Rethrows [cause] when the file cannot be moved. */
+    private fun recoverLocked(cause: Throwable) {
+        val aside = setAsideLocked(cause)
+        openAndMigrateLocked()
+        connection.prepare("INSERT OR REPLACE INTO pref (key, value) VALUES (?, ?)").use {
+            it.bindText(1, PREF_SET_ASIDE)
+            it.bindText(2, "$aside\t${nowMs()}")
+            it.step()
+        }
+    }
+
+    /** Renames turtle.db and its journals to `turtle.db.damaged-<time>`; returns the new file name. */
+    private fun setAsideLocked(cause: Throwable): String {
+        closeOpenedLocked()
+        val base = "$path.damaged-${fileStamp(nowMs(), zone)}"
+        var target = base
+        var n = 2
+        while (files.exists(target)) target = "$base-${n++}"
+        val name = fileName(target)
+        TurtleLog.error("turtle.db is damaged; setting it aside as $name and starting fresh", cause)
+        if (!files.rename(path, target)) {
+            TurtleLog.error("could not set the damaged turtle.db aside")
+            throw cause
+        }
+        // A journal left behind would be replayed into the fresh file.
+        for (suffix in SIDECARS) {
+            if (files.exists(path + suffix) && !files.rename(path + suffix, target + suffix)) files.delete(path + suffix)
+        }
+        return name
+    }
+
+    private fun closeOpenedLocked() {
+        val c = opened ?: return
+        opened = null
+        runCatching { c.close() }
+    }
+
+    /** Deletes [target] and its journals. */
+    private fun deleteDb(target: String) {
+        files.delete(target)
+        deleteSidecars(target)
+    }
+
+    private fun deleteSidecars(target: String) {
+        for (suffix in SIDECARS) files.delete(target + suffix)
+    }
+
+    /** Moves [from] and its journals to [to]; throws when one cannot be moved. */
+    private fun moveDb(from: String, to: String) {
+        if (files.exists(from)) check(files.rename(from, to)) { "could not move ${fileName(from)}" }
+        for (suffix in SIDECARS) {
+            if (files.exists(from + suffix)) check(files.rename(from + suffix, to + suffix)) { "could not move ${fileName(from + suffix)}" }
+        }
+    }
+
+    /** Deletes a scratch copy ([backupScratchPath], [restoreScratchPath]) and its journals. */
+    internal fun discard(scratch: String) = deleteDb(scratch)
 
     private fun migrate() {
         val version = connection.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
@@ -306,9 +396,181 @@ class SqlitePlayEventStore(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 openLocked()
-                block()
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    // Damage found mid-session (a bad page): set the file aside so the next call starts fresh,
+                    // where Android's framework used to delete it.
+                    if (t.isTurtleDbDamage() && !closed) {
+                        runCatching { recoverLocked(t) }.exceptionOrNull()?.let { if (it !== t) t.addSuppressed(it) }
+                    }
+                    throw t
+                }
             }
         }
+
+    // ---- Backup and restore ------------------------------------------------------------------------
+
+    /** What this device's turtle.db holds now. */
+    suspend fun summary(): TurtleBackupInfo = db { summaryOf(connection) }
+
+    /**
+     * Writes a consistent copy of turtle.db to [target] (VACUUM INTO, under the store lock so no write
+     * lands half-way), stamped with when it was made and without the play in progress, so a restore
+     * never resumes a stale song. Returns what the copy holds.
+     */
+    suspend fun snapshotTo(target: String): TurtleBackupInfo {
+        db {
+            deleteDb(target)
+            connection.prepare("VACUUM INTO ?").use {
+                it.bindText(1, target)
+                it.step()
+            }
+            Unit
+        }
+        return withContext(Dispatchers.IO) {
+            val c = driver.open(target)
+            try {
+                c.prepare("INSERT OR REPLACE INTO pref (key, value) VALUES (?, ?)").use {
+                    it.bindText(1, PREF_BACKUP_MADE_AT)
+                    it.bindText(2, nowMs().toString())
+                    it.step()
+                }
+                c.prepare("DELETE FROM pref WHERE key = ?").use {
+                    it.bindText(1, PREF_SET_ASIDE)
+                    it.step()
+                }
+                c.execSQL("DELETE FROM open_play")
+                summaryOf(c)
+            } finally {
+                runCatching { c.close() }
+                deleteSidecars(target)
+            }
+        }
+    }
+
+    /**
+     * Reads a candidate backup without touching turtle.db: Turtle's tables and a schema this version
+     * can migrate, then SQLite's integrity check. Never throws for a bad file; only for I/O trouble.
+     */
+    suspend fun inspectBackup(candidate: String): TurtleBackupCheck =
+        withContext(Dispatchers.IO) {
+            var c: SQLiteConnection? = null
+            try {
+                val open = driver.open(candidate)
+                c = open
+                val version = open.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0).toInt() else 0 }
+                val tables =
+                    open.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").use { s ->
+                        val out = HashSet<String>()
+                        while (s.step()) out += s.getText(0)
+                        out
+                    }
+                when {
+                    version <= 0 || "play_event" !in tables || "pref" !in tables -> TurtleBackupCheck.NotTurtle
+                    version > SCHEMA_VERSION -> TurtleBackupCheck.TooNew(version)
+                    !integrityOk(open) -> TurtleBackupCheck.Damaged
+                    else -> TurtleBackupCheck.Ready(summaryOf(open))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                when (t.turtleDbErrorCode()) {
+                    SQLITE_NOTADB -> TurtleBackupCheck.NotTurtle
+                    SQLITE_CORRUPT -> TurtleBackupCheck.Damaged
+                    else -> throw t
+                }
+            } finally {
+                c?.let { runCatching { it.close() } }
+                deleteSidecars(candidate)
+            }
+        }
+
+    private fun integrityOk(c: SQLiteConnection): Boolean =
+        c.prepare("PRAGMA integrity_check").use { s ->
+            val rows = ArrayList<String>()
+            while (s.step()) rows += s.getText(0)
+            rows == listOf("ok")
+        }
+
+    /**
+     * Replaces turtle.db with [candidate] (checked by [inspectBackup], beside turtle.db): the current
+     * file is kept as `turtle.db.before-restore`, the candidate is moved into place and migrated. On any
+     * failure the current file is put back and the error rethrown. Returns what the restored file holds.
+     */
+    suspend fun restoreFrom(candidate: String): TurtleBackupInfo =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                check(!closed) { "turtle.db is closed" }
+                closeOpenedLocked()
+                deleteDb(beforeRestorePath)
+                var placed = false
+                try {
+                    moveDb(path, beforeRestorePath)
+                    check(files.rename(candidate, path)) { "could not move the backup into place" }
+                    placed = true
+                    deleteSidecars(candidate)
+                    openAndMigrateLocked()
+                    // A backup is written in rollback-journal mode.
+                    connection.execSQL("PRAGMA journal_mode=WAL")
+                    connection.execSQL("DELETE FROM open_play")
+                    summaryOf(connection)
+                } catch (t: Throwable) {
+                    closeOpenedLocked()
+                    runCatching {
+                        if (placed) deleteDb(path)
+                        moveDb(beforeRestorePath, path)
+                    }.exceptionOrNull()?.let { t.addSuppressed(it) }
+                    TurtleLog.error("turtle data: restore failed, current data put back", t)
+                    throw t
+                }
+            }
+        }
+
+    /** The damaged turtle.db set aside at open, until the listener dismisses the note. */
+    suspend fun setAside(): TurtleDataSetAside? {
+        val saved = pref(PREF_SET_ASIDE) ?: return null
+        val tab = saved.lastIndexOf('\t')
+        if (tab <= 0) return null
+        val atMs = saved.substring(tab + 1).toLongOrNull() ?: return null
+        return TurtleDataSetAside(saved.substring(0, tab), isoDay(atMs, zone))
+    }
+
+    suspend fun dismissSetAside() {
+        db {
+            connection.prepare("DELETE FROM pref WHERE key = ?").use {
+                it.bindText(1, PREF_SET_ASIDE)
+                it.step()
+            }
+            Unit
+        }
+    }
+
+    private fun summaryOf(c: SQLiteConnection): TurtleBackupInfo {
+        var plays = 0L
+        var firstMs: Long? = null
+        var lastMs: Long? = null
+        c.prepare("SELECT COUNT(*), MIN(started_at_ms), MAX(started_at_ms) FROM play_event").use { s ->
+            if (s.step()) {
+                plays = s.getLong(0)
+                if (!s.isNull(1)) firstMs = s.getLong(1)
+                if (!s.isNull(2)) lastMs = s.getLong(2)
+            }
+        }
+        val madeAtMs =
+            c.prepare("SELECT value FROM pref WHERE key = ?").use {
+                it.bindText(1, PREF_BACKUP_MADE_AT)
+                if (it.step()) it.getText(0).toLongOrNull() else null
+            }
+        val version = c.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0).toInt() else 0 }
+        return TurtleBackupInfo(
+            plays = plays,
+            firstPlayDay = firstMs?.let { isoDay(it, zone) },
+            lastPlayDay = lastMs?.let { isoDay(it, zone) },
+            madeAtDay = madeAtMs?.let { isoDay(it, zone) },
+            schemaVersion = version,
+        )
+    }
 
     override suspend fun append(event: PlayEvent): Long {
         val id = db { insert(event) }
@@ -425,43 +687,72 @@ class SqlitePlayEventStore(
      *
      * A summary of years of listening reads the log this way so neither the rows nor the lock are
      * held for the whole scan: appending the play in progress waits for one page, not for all of them.
+     * Plays starting at or after [untilMs] are left out, so a calendar month stops at its end.
      */
     suspend fun playsAfter(
         fromMs: Long,
         afterStartedAtMs: Long,
         afterId: Long,
         limit: Int,
+        untilMs: Long = Long.MAX_VALUE,
     ): List<PlayEvent> =
         db {
             query(
-                "SELECT * FROM play_event WHERE started_at_ms >= ? AND (started_at_ms > ? OR (started_at_ms = ? AND id > ?)) " +
+                "SELECT * FROM play_event WHERE started_at_ms >= ? AND started_at_ms < ? " +
+                    "AND (started_at_ms > ? OR (started_at_ms = ? AND id > ?)) " +
                     "ORDER BY started_at_ms ASC, id ASC LIMIT ?",
             ) {
                 it.bindLong(1, fromMs)
-                it.bindLong(2, afterStartedAtMs)
+                it.bindLong(2, untilMs)
                 it.bindLong(3, afterStartedAtMs)
-                it.bindLong(4, afterId)
-                it.bindLong(5, limit.toLong())
+                it.bindLong(4, afterStartedAtMs)
+                it.bindLong(5, afterId)
+                it.bindLong(6, limit.toLong())
             }
         }
 
     /**
-     * How many artists were heard for the first time at or after [sinceMs]: an artist heard before
-     * then is not new, however much they were played since. Only plays of at least
+     * How many artists were heard for the first time at or after [sinceMs] (and before [untilMs]): an
+     * artist heard before then is not new, however much they were played since. Only plays of at least
      * [PlayEvent.LISTEN_MS] count, so skipping past an unknown artist does not make them one the
      * listener discovered. Grouped in SQL over `idx_play_event_artist_heard`, so it is an index scan
      * rather than a read of the history the caller has no use for.
      */
-    suspend fun artistsFirstHeardSince(sinceMs: Long): Int =
+    suspend fun artistsFirstHeardSince(
+        sinceMs: Long,
+        untilMs: Long = Long.MAX_VALUE,
+    ): Int =
         db {
             connection
                 .prepare(
                     "SELECT COUNT(*) FROM (SELECT artist_key FROM play_event WHERE ms_played >= ? " +
-                        "GROUP BY artist_key HAVING MIN(started_at_ms) >= ?)",
+                        "GROUP BY artist_key HAVING MIN(started_at_ms) >= ? AND MIN(started_at_ms) < ?)",
                 ).use {
                     it.bindLong(1, PlayEvent.LISTEN_MS)
                     it.bindLong(2, sinceMs)
+                    it.bindLong(3, untilMs)
                     if (it.step()) it.getLong(0).toInt() else 0
+                }
+        }
+
+    /**
+     * Listens ([PlayEvent.isListen]) and time played, skips included, for plays that started from
+     * [fromMs] to before [untilMs]. One range scan over `idx_play_event_started`, for the month index.
+     */
+    suspend fun listenTotals(
+        fromMs: Long,
+        untilMs: Long,
+    ): Pair<Int, Long> =
+        db {
+            connection
+                .prepare(
+                    "SELECT COALESCE(SUM(CASE WHEN ms_played >= ? OR (duration_ms > 0 AND ms_played * 2 >= duration_ms) THEN 1 ELSE 0 END), 0), " +
+                        "COALESCE(SUM(ms_played), 0) FROM play_event WHERE started_at_ms >= ? AND started_at_ms < ?",
+                ).use {
+                    it.bindLong(1, PlayEvent.LISTEN_MS)
+                    it.bindLong(2, fromMs)
+                    it.bindLong(3, untilMs)
+                    if (it.step()) it.getLong(0).toInt() to it.getLong(1) else 0 to 0L
                 }
         }
 
@@ -675,15 +966,28 @@ class SqlitePlayEventStore(
     private inline fun <reified E : Enum<E>> enumOr(name: String?, fallback: E): E =
         name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: fallback
 
-    private companion object {
-        const val ARTIST_SEPARATOR = "\u001f"
-        val INSERT_FEEDBACK =
+    internal companion object {
+        /** The newest user_version [migrate] writes; a backup above it is from a newer Turtle. */
+        const val SCHEMA_VERSION = 8
+
+        /** The damaged file set aside at open: "<file name>\t<epoch ms>". */
+        const val PREF_SET_ASIDE = "turtle_db_set_aside"
+
+        /** When a backup was made (epoch ms), written into the backup only. */
+        const val PREF_BACKUP_MADE_AT = "backup_made_at"
+
+        private val SIDECARS = listOf("-wal", "-shm", "-journal")
+
+        private fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
+
+        private const val ARTIST_SEPARATOR = "\u001f"
+        private val INSERT_FEEDBACK =
             """
             INSERT INTO track_feedback (
                 kind, at_ms, track_key, title, artists, artist_key, album, track_duration_ms, youtube_id, explicit, detail, source
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
-        fun insertInto(table: String) = """
+        private fun insertInto(table: String) = """
             INSERT INTO $table (
                 track_key, title, artists, artist_key, album, track_duration_ms, released_at_ms, youtube_id, isrc, explicit,
                 session_id, position, surface, surface_detail, start_reason, end_reason, started_at_ms, ms_played,

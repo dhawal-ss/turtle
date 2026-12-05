@@ -24,7 +24,7 @@ class TurtleReleaseTest {
     @Test
     fun theRepositoryIsAnOwnerSlashRepoNameAndNotUpstreams() {
         assertTrue(Regex("[A-Za-z0-9-]+/[A-Za-z0-9._-]+").matches(TurtleRelease.REPOSITORY), TurtleRelease.REPOSITORY)
-        for (value in listOf(TurtleRelease.REPOSITORY, TurtleRelease.RELEASES_API, TurtleRelease.RELEASES_PAGE)) {
+        for (value in listOf(TurtleRelease.REPOSITORY, TurtleRelease.RELEASES_API, TurtleRelease.RELEASES_PAGE, TurtleRelease.PRIVACY_POLICY)) {
             assertFalse("MetrolistGroup" in value, value)
         }
     }
@@ -45,6 +45,18 @@ class TurtleReleaseTest {
         val changelog = File(turtleDir, "docs/changelog.md").readLines()
         val heading = Regex("^## ${Regex.escape(version)}(\\s.*)?$")
         assertTrue(changelog.any(heading::matches), "turtle/docs/changelog.md needs a '## $version' section")
+    }
+
+    @Test
+    fun thePrivacyPolicyLinkPointsAtAFileInThisRepository() {
+        val policy = File(repoDir, "turtle/docs/privacy.md")
+        assertTrue(policy.isFile, "turtle/docs/privacy.md must exist: Shell's Privacy settings link to it")
+        assertTrue(TurtleRelease.PRIVACY_POLICY.endsWith("/blob/main/turtle/docs/privacy.md"), TurtleRelease.PRIVACY_POLICY)
+        assertTrue(TurtleRelease.REPOSITORY in TurtleRelease.PRIVACY_POLICY, TurtleRelease.PRIVACY_POLICY)
+        // The policy names what the updater calls and where crash reports go.
+        val text = policy.readText()
+        assertTrue("api.github.com/repos/${TurtleRelease.REPOSITORY}" in text, "privacy.md must name the update check's endpoint")
+        assertTrue("Sentry" in text, "privacy.md must name the crash-report receiver")
     }
 
     @Test

@@ -9,6 +9,7 @@ import app.turtleplayer.events.StartReason
 import app.turtleplayer.events.Surface
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.playback.QUEUE_SOURCE_AUTO_MIX
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
 import kotlinx.coroutines.CompletableDeferred
@@ -516,6 +517,72 @@ class PlayerObserverTest {
             current.value = null
             observer.settle(null)
             assertEquals(listOf<String?>(null), store.since(0).map { it.surfaceDetail })
+        }
+
+    private val playlistTag = "playlist/-/-/pl:P1"
+
+    @Test
+    fun aPlaylistsRestTagCoversSongsThePageDidNotLoadUntilAutoplay() =
+        runBlocking {
+            val store = InMemoryPlayEventStore()
+            val radio = song("r").copy(queueSourceTitle = QUEUE_SOURCE_AUTO_MIX)
+            val queue = listOf(song("a"), song("b"), song("c"), radio, song("d"))
+            val shell = ShellController(queue)
+            val observer = observer(store, controller = { shell })
+            val current = MutableStateFlow<SongItem?>(null)
+            observer.attach(scope, current, MutableStateFlow(true), MutableSharedFlow<Unit>())
+            // The page loaded a and b; c is further down the playlist.
+            observer.attribute(mapOf("a" to playlistTag, "b" to playlistTag), rest = playlistTag)
+            queue.forEachIndexed { i, s ->
+                shell.show(queue, i)
+                current.value = s
+                observer.settle(s.id)
+            }
+            current.value = null
+            observer.settle(null)
+            assertEquals(
+                listOf(playlistTag, playlistTag, playlistTag, QUEUE_SOURCE_AUTO_MIX, null),
+                store.since(0).map { it.surfaceDetail },
+                "autoplay ends the playlist's attribution",
+            )
+            assertEquals(Surface.PLAYLIST, store.since(0)[2].surface)
+        }
+
+    @Test
+    fun aQueueReplacedOutsideTurtleDropsTheRestTag() =
+        runBlocking {
+            val store = InMemoryPlayEventStore()
+            val shell = ShellController(listOf(song("a"), song("b")))
+            val observer = observer(store, controller = { shell })
+            val current = MutableStateFlow<SongItem?>(null)
+            observer.attach(scope, current, MutableStateFlow(true), MutableSharedFlow<Unit>())
+            observer.attribute(mapOf("a" to playlistTag), rest = playlistTag)
+            current.value = song("a")
+            observer.settle("a")
+            val before = observer.occurrence()
+            // Another playlist, tapped in upstream's screens.
+            shell.show(listOf(song("x"), song("y")))
+            current.value = song("x")
+            observer.settle("x")
+            assertTrue(observer.occurrence() > before)
+            assertNull(observer.currentOrigin(), "a replaced queue kept the playlist's tag")
+        }
+
+    @Test
+    fun withoutShellTheRestTagIsNotUsed() =
+        runBlocking {
+            val store = InMemoryPlayEventStore()
+            val observer = observer(store)
+            val current = MutableStateFlow<SongItem?>(null)
+            observer.attach(scope, current, MutableStateFlow(true), MutableSharedFlow<Unit>())
+            observer.attribute(mapOf("a" to playlistTag), rest = playlistTag)
+            current.value = song("a")
+            observer.settle("a")
+            current.value = song("c")
+            observer.settle("c")
+            current.value = null
+            observer.settle(null)
+            assertEquals(listOf(playlistTag, null), store.since(0).map { it.surfaceDetail })
         }
 
     /** The play in progress as last saved; starts as a play saved by an earlier checkpoint. */
