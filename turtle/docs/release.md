@@ -32,7 +32,11 @@ How the values reach the apps:
    **Disable workflow**. Do this for **Nightly** (`nightly.yml`), **Release** (`release.yml`) and
    **CI** (`ci.yml`): they need upstream's Blacksmith runners and secrets. Or with the CLI:
    `gh workflow disable nightly.yml -R dhawal-ss/turtle-player` (same for `release.yml`, `ci.yml`).
-   The disabled state survives upstream merges.
+   The disabled state survives upstream merges. A merge can bring new workflows, which arrive
+   enabled: after each one, look for any that start by themselves (`push`, `schedule`). The 5 Dec
+   2026 merge brought one, **Warm minimal FFmpeg cache** (`build-ffmpeg-cache.yml`): it runs every
+   Tuesday and on pushes that touch `scripts/ffmpeg/`, can only read the repository, and most of
+   its jobs wait for Blacksmith runners the fork does not have. Disable it the same way.
 2. **Create the Android signing key offline**, never on a CI runner:
    ```
    keytool -genkeypair -v -keystore turtle-release.jks -alias turtle -keyalg RSA -keysize 4096 -validity 36500
@@ -112,6 +116,19 @@ nothing reaches users before step 6.
 - **desktop**: `./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest :desktopApp:compileKotlinJvm`,
   with the test reports and Shell's screenshots kept as an artifact.
 - **android**: `./gradlew :androidApp:compileDebugKotlin`.
+
+### Desktop FFmpeg
+
+Since the 5 Dec 2026 upstream merge, upstream's desktop build stops in CI unless its
+`.github/actions/desktop-ffmpeg` action has run first: the action restores a trimmed FFmpeg for
+the job's platform from GitHub's cache, or builds it when the cache has none, and tells Gradle
+where the jar is (`METROLIST_FFMPEG_JAR`). Every Turtle job that runs a desktop Gradle task has
+that step before "Prepare CI Gradle": the desktop job here, the Windows, macOS and Linux jobs of
+`turtle-builds.yml`, and the bridge and Windows jobs of `turtle-release.yml`. A new desktop job
+needs it too. The first run on a platform builds FFmpeg and takes longer; those jobs have 120
+minutes for it. GitHub drops a cache nobody has used for seven days, so a release after a quiet
+week builds it again. A build on your own computer is not affected: there Gradle takes FFmpeg from
+Maven as before.
 
 The daily `turtle-upstream-sync.yml` keeps one rolling `sync/upstream` branch and PR (see
 `turtle/FORK.md`). It needs `TURTLE_SYNC_TOKEN` (one-time setup, step 3) and fails, listing the
