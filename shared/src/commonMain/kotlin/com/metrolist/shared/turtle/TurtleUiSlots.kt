@@ -108,6 +108,14 @@ object TurtleUiSlots {
      * Shell's TV layout, where a remote cannot reach them. Read as Compose state; null keeps upstream's.
      */
     var floatingActionsHidden: (() -> Boolean)? = null
+
+    /**
+     * Re-ranks a radio page with Turtle's taste engine, on iOS. Android and desktop call the bridge
+     * from their own app modules; the iOS player lives in this module, which cannot see the bridge,
+     * so it asks through here. The arguments are the page, the song the station grew from, and
+     * whether the queue takes songs only. Null keeps upstream's order.
+     */
+    var rankRadio: (suspend (com.metrolist.shared.model.RadioQueuePage, String?, Boolean) -> com.metrolist.shared.model.RadioQueuePage)? = null
 }
 
 /**

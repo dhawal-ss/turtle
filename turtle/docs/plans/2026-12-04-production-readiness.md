@@ -124,7 +124,7 @@ Owner requests, 4 Dec 2026.
 - **The themes button moved to the phone's top bar**, beside History and the account, and left the
   Music / Mixes / Podcasts chip row. The bar is upstream's, so this cost one hook line (HOOKS.md
   #73). Desktop keeps the button in the chip row; it has no such bar. (With #74 for the TV, below,
-  88 of 90 are used and 2 are left.)
+  88 of 90 were used on 4 Dec; the last 2 went to the iOS app on 5 Dec, #75 and #76.)
 - **Podcasts are organised around shows people know.** YouTube Music's own podcast landing is
   topic shelves of loose episodes and its chart is mostly daily news clips, so neither gives a
   "popular shows" shelf. `SpokenCatalog` names 32 headline shows and 16 categories of 12 shows each
@@ -510,10 +510,10 @@ Pushed on 5 December (the owner's go-ahead), and what each step's state is:
 Still to do:
 
 5. Get the Mac job green, then add the IPA build to it and keep the IPA as an artifact.
-6. Two places only a hook line reaches, which is exactly what the budget has left: Shell's mini
-   player (upstream's shared `MiniPlayer`, as Android's hook #25 does in `androidApp`) and the
-   taste ranking of radio pages (`IosPlaybackController`, as on Android and desktop). Until then
-   an iPhone shows upstream's mini player and its radio is not re-ranked. The owner decides.
+6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
+   (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
+   radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
+   bridge). Neither has run on a device.
 7. The phone's half of the TV sign-in on iOS: a `turtle-tv` URL scheme and the confirm screen
    (`PhoneTvSignIn` is shared code already), plus the local-network usage text iOS asks for.
 8. iPad. Upstream's project already builds for both families. Shell has a phone layout, a
@@ -606,7 +606,9 @@ Only the owner can unblock these three (from the audit's decisions):
 
 1. **Release secrets.** Add `TURTLE_SYNC_TOKEN` and commit `turtle/release/signing-cert.sha256`
    from the offline key. Without them there is no upstream sync and no v0.1.0.
-2. **The hook budget.** 2 lines remain (88 of 90 used). iOS, Linux and Android Auto need about 22 to 37. The audit's
+2. **The hook budget.** None remain (90 of 90 used; the last 2 went to the iOS mini player and radio
+   ranking on 5 Dec). The iOS app itself cost 0, by building from a changed copy of upstream's Xcode
+   project. Linux and Android Auto still need lines. The audit's
    recommendation is to move code into owned overlays first, then raise the cap to about 125 for
    platform reach and trust only.
 3. **Signing spend.** An Apple Developer ID for notarised macOS builds, and Azure Trusted Signing or

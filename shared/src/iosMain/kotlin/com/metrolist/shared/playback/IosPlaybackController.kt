@@ -1402,7 +1402,7 @@ internal class IosPlaybackController(
                 )
             },
             loadMore = { repository().continueRadioQueue(it) },
-        )
+        )?.let { com.metrolist.shared.turtle.TurtleUiSlots.rankRadio?.invoke(it, seedSongId, recommendationsSongsOnly) ?: it } // Turtle: HOOKS.md #76
 
     private fun newListeningSession(
         instanceId: Long,

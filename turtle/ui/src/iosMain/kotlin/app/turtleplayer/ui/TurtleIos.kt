@@ -5,6 +5,7 @@ package app.turtleplayer.ui
 import app.turtleplayer.bridge.TurtleBridge
 import com.metrolist.shared.MainViewController
 import com.metrolist.shared.playback.MusicPlayer
+import com.metrolist.shared.turtle.TurtleUiSlots
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -45,6 +46,8 @@ object TurtleIos {
     private fun load(koin: Koin) {
         // Creating the module's eager singles starts our runtime and fills Shell's slots.
         koin.loadModules(listOf(turtleAppModule), createEagerInstances = true)
+        // The iOS player is upstream's own code in :shared, which cannot call the bridge (HOOKS.md #76).
+        TurtleUiSlots.rankRadio = { page, seedId, songsOnly -> TurtleBridge.rankRadio(page, seedId, songsOnly) }
         val player = koin.get<MusicPlayer>()
         TurtleBridge.observePlayer(scope, player.currentSong, player.isPlaying, player.onEOF)
     }
