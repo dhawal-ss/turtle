@@ -5,8 +5,9 @@
 # Usage: check-release-endpoints.sh   (from the repository root)
 set -euo pipefail
 pattern='api\.github\.com/repos/MetrolistGroup|github\.com/MetrolistGroup/Metrolist/releases'
-# Allowed: iOS only (out of Turtle's scope), and the nightly lookup that runs only after a release
-# tagged "nightly" was downloaded from Turtle's repository, which never publishes one.
+# Allowed: the address upstream's iOS update notice reads (Turtle's iOS start, TurtleIos.kt, keeps
+# that notice switched off), and the nightly lookup that runs only after a release tagged "nightly"
+# was downloaded from Turtle's repository, which never publishes one.
 allowed='LATEST_RELEASE_URL = |NIGHTLY_RELEASE_URL = '
 hits=$(grep -rnE "$pattern" androidApp/src desktopApp/src shared/src --include='*.kt' || true)
 bad=$(echo "$hits" | grep -vE "$allowed" | grep -v '^$' || true)

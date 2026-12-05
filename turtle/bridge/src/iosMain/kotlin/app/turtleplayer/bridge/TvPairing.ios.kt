@@ -16,6 +16,7 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import platform.CoreCrypto.CCCrypt
 import platform.CoreCrypto.CC_SHA256
@@ -44,7 +45,7 @@ import platform.posix.connect
 import platform.posix.errno
 import platform.posix.fcntl
 import platform.posix.getsockopt
-import platform.posix.inet_pton
+
 import platform.posix.poll
 import platform.posix.pollfd
 import platform.posix.recv
@@ -53,6 +54,7 @@ import platform.posix.setsockopt
 import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.timeval
+import kotlin.time.TimeSource
 
 // The iPhone's and iPad's part of TV pairing (TvPairing.kt). They are only ever the sender: the
 // device that scans a TV's code and hands its session over. So the cipher, the digest, the random
@@ -67,6 +69,11 @@ private const val CONNECT_TIMEOUT_MS = 5_000
 private const val SEND_TIMEOUT_S = 8
 private const val ANSWER_TIMEOUT_S = 45
 private const val MAX_REPLY_BYTES = 80 * 1024
+private const val CONNECT_RETRY_MS = 1_000L
+private const val CONNECT_RETRY_FOR_MS = 20_000L
+
+/** The TV could not be reached at all, so nothing was sent. */
+private class NotConnected : Exception()
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun tvPairingRandom(count: Int): ByteArray {
@@ -140,10 +147,30 @@ internal actual suspend fun tvPairingServe(address: String, onPort: (Int) -> Uni
 internal actual suspend fun tvPairingPost(host: String, port: Int, path: String, body: ByteArray): TvPairingPosted? =
     withContext(Dispatchers.IO) {
         val head = "POST $path HTTP/1.1\r\nHost: $host:$port\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
-        runCatching { exchange(host, port, head.encodeToByteArray() + body) }.getOrNull()?.let(::tvPairingReadReply)
+        exchangeOnceConnected(host, port, head.encodeToByteArray() + body)?.let(::tvPairingReadReply)
     }
 
-/** Connects, sends [request] and reads until the TV closes the connection. Null when any step fails. */
+/**
+ * The first connection to a device on the home network brings up iOS's own "find devices on your
+ * local network" question, and fails until it is answered. Connecting again for a while gives the
+ * phone's owner time to answer it. Nothing has been sent when a connection fails.
+ */
+private suspend fun exchangeOnceConnected(host: String, port: Int, request: ByteArray): ByteArray? {
+    val started = TimeSource.Monotonic.markNow()
+    while (true) {
+        try {
+            return exchange(host, port, request)
+        } catch (_: NotConnected) {
+            if (started.elapsedNow().inWholeMilliseconds >= CONNECT_RETRY_FOR_MS) return null
+            delay(CONNECT_RETRY_MS)
+        }
+    }
+}
+
+/**
+ * Connects, sends [request] and reads until the TV closes the connection. Throws [NotConnected]
+ * when no connection could be made, and gives null when a later step fails.
+ */
 @OptIn(ExperimentalForeignApi::class)
 private fun exchange(host: String, port: Int, request: ByteArray): ByteArray? =
     memScoped {
@@ -159,20 +186,24 @@ private fun exchange(host: String, port: Int, request: ByteArray): ByteArray? =
             address.sin_family = AF_INET.convert()
             // Network byte order, by hand: htons is a macro and has no Kotlin name.
             address.sin_port = (((port and 0xFF) shl 8) or ((port shr 8) and 0xFF)).toUShort()
-            if (inet_pton(AF_INET, host, address.sin_addr.ptr) != 1) return null
+            // A TV's link only ever holds a literal IPv4 address (TvPairing.parse). Its four bytes
+            // are stored in the order they are written, which is network order.
+            val octets = host.split('.').mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
+            if (octets.size != 4) return null
+            address.sin_addr.s_addr = (octets[0] or (octets[1] shl 8) or (octets[2] shl 16) or (octets[3] shl 24)).toUInt()
 
             // A connect that can time out: start it without blocking, then wait for the socket to become writable.
             val flags = fcntl(fd, F_GETFL, 0)
             fcntl(fd, F_SETFL, flags or O_NONBLOCK)
             if (connect(fd, address.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) != 0) {
-                if (errno != EINPROGRESS) return null
+                if (errno != EINPROGRESS) throw NotConnected()
                 val wait = alloc<pollfd>()
                 wait.fd = fd
                 wait.events = POLLOUT.convert()
-                if (poll(wait.ptr, 1.convert(), CONNECT_TIMEOUT_MS) <= 0) return null
+                if (poll(wait.ptr, 1.convert(), CONNECT_TIMEOUT_MS) <= 0) throw NotConnected()
                 val failure = alloc<IntVar>()
                 val size = alloc<UIntVar>().apply { value = sizeOf<IntVar>().convert() }
-                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, failure.ptr, size.ptr) != 0 || failure.value != 0) return null
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, failure.ptr, size.ptr) != 0 || failure.value != 0) throw NotConnected()
             }
             fcntl(fd, F_SETFL, flags)
 

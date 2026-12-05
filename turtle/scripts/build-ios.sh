@@ -35,6 +35,15 @@ replace "$project" ':shared:embedAndSignAppleFrameworkForXcode' ':turtle-ui:embe
 replace "$project" '$(SRCROOT)/../shared/build/xcode-frameworks' "$root/turtle/ui/build/xcode-frameworks"
 # Turtle's entry: upstream's root view controller, with Turtle loaded first (TurtleIos.kt).
 replace "$work/iosApp/iosApp.swift" 'MainViewControllerKt.MainViewController()' 'TurtleIosKt.TurtleMainViewController()'
+# Links go through Turtle first, which keeps a TV's sign-in link and passes the rest on. The app
+# answers to that link's scheme, and says why iOS will ask about the local network: the phone
+# talks to the TV directly, over the home network.
+replace "$work/iosApp/iosApp.swift" 'MainViewControllerKt.handleOpenUrl(' 'TurtleIosKt.turtleOpenUrl('
+replace "$work/iosApp/Configuration/Info.plist" '<string>metrolist-auth</string>' '<string>metrolist-auth</string>
+                <string>turtle-tv</string>'
+replace "$work/iosApp/Configuration/Info.plist" '<key>NSAppTransportSecurity</key>' '<key>NSLocalNetworkUsageDescription</key>
+    <string>Turtle uses your home network only to sign in Turtle on a TV whose code you scanned.</string>
+    <key>NSAppTransportSecurity</key>'
 # Name, id and version.
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_NAME = Metrolist' "PRODUCT_NAME = $app_name"
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id"
@@ -64,6 +73,8 @@ info="$app/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == "$version" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$info")" == "$app_name" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$info")" == "iphoneos" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes' "$info")" == *turtle-tv* ]]
+[[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$info")" ]]
 lipo "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")" -verify_arch arm64
 
 rm -rf "$work/Payload" "$dist/$app_name.ipa"
