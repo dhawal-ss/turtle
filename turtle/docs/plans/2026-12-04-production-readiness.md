@@ -514,12 +514,19 @@ Still to do:
    (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
    radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
    bridge). Neither has run on a device.
-7. The phone's half of the TV sign-in on iOS: a `turtle-tv` URL scheme and the confirm screen
-   (`PhoneTvSignIn` is shared code already), plus the local-network usage text iOS asks for.
+7. Written on 5 Dec, 0 hooks, not run on a device: the phone's half of the TV sign-in.
+   `build-ios.sh` adds the `turtle-tv` URL scheme and the local-network usage text to the copy
+   of the app and routes its links through `turtleOpenUrl` (`TurtleIos.kt`), which shows the
+   shared confirm screen (`PhoneTvSignIn`) for a TV's link and passes every other link to
+   upstream. iOS asks about the local network itself, at the first connection, and that
+   connection fails until the question is answered, so the iOS sender connects again for up to
+   20 seconds; nothing is sent before a connection is made.
 8. iPad. Upstream's project already builds for both families. Shell has a phone layout, a
    desktop layout and a TV layout; an iPad would get the phone layout stretched. It needs its own
    decision (the desktop's sidebar layout is the nearest fit) and a simulator screenshot pass.
-9. In-app update address and the release job for the IPA.
+9. The release job for the IPA, and Turtle's own update notice for iOS. Until then
+   `TurtleIos.kt` keeps upstream's iOS update notice switched off at every start: it reads
+   Metrolist's releases and would send people there to "update".
 10. A device check: the owner sideloads the IPA on an iPhone and an iPad.
 
 A finding along the way: the Kotlin/Native compiler builds iOS code on any host when no C interop
@@ -528,8 +535,13 @@ their tests for iOS too. That is how a JVM-only call in a test (`HashMap.merge`)
 Turtle verify. The bridge and Shell depend on `:shared`, whose interop needs Xcode, so they still
 need the Mac.
 
-Not possible on iOS as sideloaded: CarPlay, in-app updates. The TV sign-in's phone side would work
-on an iPhone once step 1 is done, through a `turtle-tv://` URL scheme in the app's Info.plist.
+Not possible on iOS as sideloaded: CarPlay, in-app updates.
+
+What the Mac has said so far (5 Dec): the engines pass their tests on the iOS simulator. The
+bridge's first compile found a JVM-only Koin call in shared code (`GlobalContext`, now
+`KoinPlatform`) and a socket function Kotlin's iOS bindings lack (`inet_pton`). Crash reports on
+iOS follow the owner's earlier decision for Android and desktop: upstream's opt-in reporting is
+unchanged, so a listener who turns it on reports to upstream's project.
 
 ## Feature parity
 
