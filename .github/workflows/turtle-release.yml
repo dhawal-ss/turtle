@@ -185,6 +185,12 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      # Upstream's desktop build stops in CI without the FFmpeg jar this action restores, or
+      # builds on a first run (turtle/docs/release.md, "Desktop FFmpeg").
+      - name: Prepare desktop FFmpeg
+        uses: ./.github/actions/desktop-ffmpeg
+        with:
+          platform: linux-x86_64
       - name: Prepare CI Gradle
         uses: ./.github/actions/prepare-ci-gradle
         with:
@@ -299,7 +305,7 @@ jobs:
     name: Windows portable zip
     needs: [prepare, engines, bridge]
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120 # room for a first build of the FFmpeg cache
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -308,6 +314,13 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+
+      # Upstream's desktop build stops in CI without the FFmpeg jar this action restores, or
+      # builds on a first run (turtle/docs/release.md, "Desktop FFmpeg").
+      - name: Prepare desktop FFmpeg
+        uses: ./.github/actions/desktop-ffmpeg
+        with:
+          platform: windows-x86_64
 
       - name: Prepare CI Gradle
         uses: ./.github/actions/prepare-ci-gradle
