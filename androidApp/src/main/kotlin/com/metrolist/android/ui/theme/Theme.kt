@@ -80,7 +80,7 @@ fun MetrolistTheme(
 
     val contrast = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) rememberSystemContrast(context) else 0f
 
-    val baseColorScheme =
+    val baseColorScheme = com.metrolist.shared.turtle.TurtleUiSlots.colorScheme?.invoke(darkTheme) ?: // Turtle: HOOKS.md #77
         if (useSystemDynamicColor) {
             val configuration = LocalConfiguration.current
             val wallpaperSeed = colorResource(android.R.color.system_accent1_500)
@@ -144,7 +144,7 @@ fun MetrolistTheme(
 
     MaterialExpressiveTheme(
         colorScheme = animatedColorScheme,
-        typography = getAppTypography(),
+        typography = com.metrolist.shared.turtle.TurtleUiSlots.typography?.invoke() ?: getAppTypography(), // Turtle: HOOKS.md #78
         shapes = MetrolistShapes,
         motionScheme = motionScheme,
     ) {
