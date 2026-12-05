@@ -8,6 +8,11 @@ name: Turtle upstream sync
 # Opened with the PAT, the PR runs Turtle verify. On a conflict the job fails, lists the conflicted
 # files and pushes nothing; the owner merges upstream by hand on main (turtle/FORK.md). The bot
 # force-pushes sync/upstream, so never commit on it.
+#
+# Until the secret exists the run does nothing and says so in a warning, without failing: a red
+# run every morning for a setup step only the owner can do teaches people to ignore red runs. The
+# release workflow is the guard that matters, and it refuses a release whose upstream merge is
+# more than seven days old.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -24,21 +29,26 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: TURTLE_SYNC_TOKEN must be set
+      - name: Is TURTLE_SYNC_TOKEN set
+        id: token
         shell: bash
         env:
           TURTLE_SYNC_TOKEN: ${{ secrets.TURTLE_SYNC_TOKEN }}
         run: |
           if [[ -z "$TURTLE_SYNC_TOKEN" ]]; then
-            echo "::error::Repository secret TURTLE_SYNC_TOKEN is not set (turtle/docs/release.md)"
-            exit 1
+            echo "::warning::Nothing was synced: the repository secret TURTLE_SYNC_TOKEN is not set (turtle/docs/release.md, one-time setup). Upstream is merged by hand until it is."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v4
+        if: steps.token.outputs.ready == 'true'
         with:
           token: ${{ secrets.TURTLE_SYNC_TOKEN }}
           fetch-depth: 0
           ref: main
       - name: Fetch upstream and update the mirror branch
+        if: steps.token.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -47,6 +57,7 @@ jobs:
           git push origin upstream/main:refs/heads/upstream-mirror --force-with-lease
       - name: Merge into the sync branch
         id: merge
+        if: steps.token.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
