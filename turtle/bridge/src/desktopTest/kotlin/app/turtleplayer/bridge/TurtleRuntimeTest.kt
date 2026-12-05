@@ -67,6 +67,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -85,8 +86,15 @@ class TurtleRuntimeTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val dir = Files.createTempDirectory("turtle-runtime-test").toFile()
 
+    // Every test here starts the runtime itself, after it has put what it needs into the databases.
+    @BeforeTest
+    fun startByHand() {
+        turtleAutoStart = false
+    }
+
     @AfterTest
     fun tearDown() {
+        turtleAutoStart = true
         scope.cancel()
         // The runtime's own work outlives Koin otherwise, and would keep running into the next test.
         GlobalContext
