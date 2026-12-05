@@ -1,0 +1,197 @@
+# Turtle test builds for every platform the Shell runs on, started by hand:
+# Actions > Turtle builds > Run workflow. Each job attaches its app to the run for 14 days.
+#
+# These are for trying Turtle on a device, not for shipping: the Android APK is the benchmark build
+# signed with the runner's debug key (it will not install over a copy signed elsewhere; uninstall
+# that first), and the macOS and Linux apps are unsigned. Nothing is published and no secret is
+# read. Signed releases are turtle-release.yml; the procedure is turtle/docs/release.md.
+#
+# Android TV is the Android APK: one app, with a TV launcher entry and banner.
+# iOS is not here. turtle-bridge and turtle-ui declare iOS targets but have no iOS code yet, so an IPA built today would
+# be upstream's screens under Turtle's icon (turtle/docs/release.md, "iOS: sideloaded IPA only").
+name: Turtle builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turtle-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android and Android TV (APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-builds-android
+          persist-configuration-cache: 'false'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platform-tools
+
+      - name: Build the benchmark APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :androidApp:assembleBenchmark \
+            --no-configuration-cache --no-daemon --console=plain \
+            "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          mkdir -p out
+          cp androidApp/build/outputs/apk/benchmark/androidApp-benchmark.apk out/Turtle-android.apk
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
+        with:
+          name: turtle-android
+          path: out/Turtle-android.apk
+          retention-days: 14
+
+  windows:
+    name: Windows (portable zip)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-builds-windows
+          persist-configuration-cache: 'false'
+
+      # Installer icons are committed (HOOKS.md #47); upstream's generate-icons action is not run on any platform here.
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: metro-wv2-helper/global.json
+
+      - name: Build Windows login helper
+        shell: pwsh
+        working-directory: metro-wv2-helper
+        run: |
+          $output = "../desktopApp/src/desktopMain/resources/windows"
+          dotnet publish "metro-wv2-helper.csproj" --configuration Release --runtime win-x64 --self-contained true --output $output -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true
+          if ($LASTEXITCODE -ne 0) { throw "Windows login helper build failed with exit code $LASTEXITCODE" }
+
+      - name: Build the portable zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          ./gradlew :desktopApp:assembleWindowsRelease \
+            -Pmetrolist.debug=false \
+            -Pmetrolist.desktop.arch=x86_64 \
+            --no-configuration-cache --no-daemon --console=plain
+          mkdir -p out
+          # The packaging task still names the zip after upstream (the rename is deferred, turtle/docs/release.md).
+          mv dist/Metrolist-Desktop-Windows.zip out/Turtle-windows-x64.zip
+
+      - name: Keep the zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-windows
+          path: out/Turtle-windows-x64.zip
+          retention-days: 14
+
+  macos:
+    name: macOS ${{ matrix.arch }} (DMG)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-builds-macos-${{ matrix.arch }}
+          persist-configuration-cache: 'false'
+
+      - name: Build the DMG
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # Each architecture builds on a runner of its own kind, so the packaging JDK is the runner's.
+          ./gradlew :desktopApp:packageReleaseDmg \
+            -Pmetrolist.debug=false \
+            -Pmetrolist.verifyPackaging=false \
+            --no-configuration-cache --no-daemon --console=plain
+          shopt -s nullglob
+          files=(desktopApp/build/compose/binaries/main-release/dmg/*.dmg)
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one DMG, found ${#files[@]}: ${files[*]}"; exit 1; }
+          mkdir -p out
+          cp "${files[0]}" "out/Turtle-macos-$ARCH.dmg"
+
+      - name: Keep the DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-macos-${{ matrix.arch }}
+          path: out/*.dmg
+          retention-days: 14
+
+  linux:
+    name: Linux x64 (AppImage)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-builds-linux
+          persist-configuration-cache: 'false'
+
+      - name: Build the AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/build_appimage.sh -Pmetrolist.verifyPackaging=false
+          test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
+          mkdir -p out
+          # Named after upstream by the packaging script, as on Windows.
+          mv dist/Metrolist.AppImage out/Turtle-linux-x64.AppImage
+
+      - name: Keep the AppImage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-linux-x64
+          path: out/Turtle-linux-x64.AppImage
+          retention-days: 14
