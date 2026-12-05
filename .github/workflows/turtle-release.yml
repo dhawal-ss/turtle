@@ -60,6 +60,15 @@ jobs:
           [[ "$TAG" != nightly ]] || { echo "::error::Turtle never publishes a nightly tag"; exit 1; }
           [[ "$TAG" == "v$VERSION" ]] || { echo "::error::Tag $TAG does not match v$VERSION in turtle/branding.properties"; exit 1; }
 
+      - name: Android signing certificate is pinned
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Checked here, before the long builds; the android job compares the APK with it.
+          pin=turtle/release/signing-cert.sha256
+          [[ -f "$pin" ]] || { echo "::error::$pin is missing; pin the certificate before releasing (turtle/docs/release.md)."; exit 1; }
+          [[ "$(tr -d ' :\r\n' < "$pin")" =~ ^[0-9A-Fa-f]{64}$ ]] || { echo "::error::$pin is not a SHA-256 digest (turtle/docs/release.md)."; exit 1; }
+
       - name: Releases go only to TurtleRelease.REPOSITORY
         shell: bash
         env:
@@ -113,8 +122,12 @@ jobs:
         run: |
           set -euo pipefail
           if ! git rev-parse --verify -q origin/upstream-mirror > /dev/null; then
-            echo "::warning::No upstream-mirror branch; cannot check how old the upstream merge is (turtle/FORK.md)."
-            exit 0
+            if [[ "$ALLOW_STALE" == "true" ]]; then
+              echo "::warning::No upstream-mirror branch; release allowed by TURTLE_ALLOW_STALE_UPSTREAM without checking how old the upstream merge is."
+              exit 0
+            fi
+            echo "::error::No upstream-mirror branch, so the upstream merge's age cannot be checked. TURTLE_SYNC_TOKEN is not set or the sync never pushed the mirror (turtle/docs/release.md). Run Turtle upstream sync, or set the repository variable TURTLE_ALLOW_STALE_UPSTREAM=true for this release."
+            exit 1
           fi
           base=$(git merge-base HEAD origin/upstream-mirror)
           if [[ "$base" == "$(git rev-parse origin/upstream-mirror)" ]]; then
@@ -162,7 +175,7 @@ jobs:
         run: ./gradlew -p turtle/engines check --console=plain --no-daemon
 
   bridge:
-    name: Bridge tests
+    name: Bridge and Shell tests
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -176,8 +189,15 @@ jobs:
         with:
           cache-scope: turtle-release-bridge
           persist-configuration-cache: 'false'
-      - name: Bridge tests
-        run: ./gradlew :turtle-bridge:desktopTest --console=plain --no-daemon
+      - name: Install desktop runtime libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1 libfreetype6 libgl1 libegl1 libx11-6
+      - name: Bridge and Shell tests
+        env:
+          JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
+        run: ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest --console=plain --no-daemon
 
   android:
     name: Signed Android APK
@@ -260,7 +280,8 @@ jobs:
             actual=$(echo "$certs" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr -d ' :' | tr 'A-F' 'a-f')
             [[ "$actual" == "$expected" ]] || { echo "::error::APK is signed by $actual, not the pinned Turtle key $expected"; exit 1; }
           else
-            echo "::warning::turtle/release/signing-cert.sha256 is missing; pin the certificate (turtle/docs/release.md)."
+            echo "::error::turtle/release/signing-cert.sha256 is missing; pin the certificate before releasing (turtle/docs/release.md)."
+            exit 1
           fi
           mkdir -p release-assets
           # AppUpdateManager prefers this exact name.
@@ -293,8 +314,8 @@ jobs:
           cache-scope: turtle-release-windows
           persist-configuration-cache: 'false'
 
-      - name: Generate installer icons
-        uses: ./.github/actions/generate-icons
+      # Installer icons are committed (logo.ico, logo.icns, logo.png, drawn by turtle/scripts/TurtleIcons.java).
+      # Upstream's generate-icons action is not run: it would paste that tile, shrunk, onto a black circle.
 
       - name: Set up .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6

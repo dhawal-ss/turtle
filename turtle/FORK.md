@@ -37,14 +37,22 @@ The engines build on their own, without the Android SDK, so their tests are fast
 
 ## Merging upstream
 
-Automated daily by `.github/workflows/turtle-upstream-sync.yml`. By hand:
+Automated daily by `.github/workflows/turtle-upstream-sync.yml`, which needs the repository secret
+`TURTLE_SYNC_TOKEN` (see `turtle/docs/release.md`). It updates `upstream-mirror`, merges upstream
+into one rolling `sync/upstream` branch and opens or updates a single PR into `main`, which runs
+Turtle verify. The bot force-pushes `sync/upstream`, so never commit on it. When upstream does not
+merge cleanly, the job fails, lists the conflicted files in its run summary and pushes nothing; merge
+by hand on `main` instead:
 
 ```
 git fetch upstream
-git checkout upstream-mirror && git merge --ff-only upstream/main
-git checkout -b sync/upstream-$(date +%Y%m%d) main
-git merge upstream-mirror
+git checkout main
+git merge upstream/main
 ```
+
+The hook guard (`turtle/scripts/check-hooks.sh`) skips upstream merge commits (a second parent with
+no `turtle/` tree) and upstream's own commits, so the merge needs no `HOOKS.md` row; conflict
+resolutions inside it are not checked by the guard, so review them against `HOOKS.md`.
 
 1. Conflicts can only happen at the lines in `HOOKS.md`. Re-apply the hook on top of upstream's
    new code; the owner listed in `HOOKS.md` reviews.
