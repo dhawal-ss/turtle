@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Button beside an Explore section's heading that opens a page with every item in that section. -->
+    <string name="shell_explore_see_all">See all</string>
+    <!-- Screen-reader label for the See all button. %1$s is the section's title, for example "Popular picks". -->
+    <string name="shell_explore_see_all_label">See all: %1$s</string>
+    <!-- Screen-reader label for the back arrow on a See all page; it returns to Explore's main page. -->
+    <string name="shell_explore_back">Back to Explore</string>
+    <!-- Title of the Explore entry that opens YouTube Music's own chart page. -->
+    <string name="shell_explore_charts">Charts</string>
+    <!-- Line under "Charts" on Explore. Says whose page it opens; it must not claim ranks or a country. -->
+    <string name="shell_explore_charts_body">YouTube Music's own chart page</string>
+    <!-- How many playlists a See all page lists. -->
+    <plurals name="shell_explore_playlists">
+        <item quantity="one">%1$d playlist</item>
+        <item quantity="other">%1$d playlists</item>
+    </plurals>
+</resources>

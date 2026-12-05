@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- "Don't learn from this": playlist and song menus, Now Playing's More sheet, the playlist page and Settings > Recommendations > Taste history -->
+    <string name="shell_learn_off_playlist">Don't learn from this playlist</string>
+    <string name="shell_learn_off_song">Don't learn from this song</string>
+    <string name="shell_learn_on_playlist">Learn from this playlist again</string>
+    <string name="shell_learn_on_song">Learn from this song again</string>
+    <string name="shell_learn_off_playlist_done">Turtle won't learn from this playlist</string>
+    <plurals name="shell_learn_off_song_done">
+        <item quantity="one">Turtle won't learn from this song: %1$d play left out</item>
+        <item quantity="other">Turtle won't learn from this song: %1$d plays left out</item>
+    </plurals>
+    <string name="shell_learn_on_done">Turtle learns from it again</string>
+    <string name="shell_learn_failed">Couldn't change what Turtle learns from. Try again.</string>
+    <string name="shell_learn_note">Turtle isn't learning from this playlist. Its plays still show on your listening page.</string>
+    <string name="shell_learn_again">Learn again</string>
+    <string name="shell_set_not_learned">Not learning from</string>
+    <string name="shell_set_not_learned_body">Playlists and songs Turtle leaves out of your taste. Their plays stay in your history and on your listening page.</string>
+    <string name="shell_set_not_learned_empty">Nothing left out. Choose Don't learn from this in a playlist's More menu or a song's menu.</string>
+    <string name="shell_set_not_learned_playlists">Playlists</string>
+    <string name="shell_set_not_learned_songs">Songs</string>
+    <plurals name="shell_set_not_learned_plays">
+        <item quantity="one">%1$d play left out</item>
+        <item quantity="other">%1$d plays left out</item>
+    </plurals>
+    <string name="shell_set_not_learned_playlist_none">Plays from it are left out from now on</string>
+    <string name="shell_set_not_learned_undo_a11y">Learn from %1$s again</string>
+</resources>

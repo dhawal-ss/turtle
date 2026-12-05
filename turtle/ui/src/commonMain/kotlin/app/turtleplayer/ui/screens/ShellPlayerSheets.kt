@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +32,7 @@ import app.turtleplayer.ui.generated.resources.shell_np_queue_cleared
 import app.turtleplayer.ui.generated.resources.shell_np_queue_removed
 import app.turtleplayer.ui.generated.resources.shell_undo
 import app.turtleplayer.ui.theme.ShellPlatform
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -74,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -90,8 +93,14 @@ import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.ShellArt
 import app.turtleplayer.ui.components.rememberHover
+import app.turtleplayer.ui.components.isTv
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.tvLayer
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_learn_off_song
+import app.turtleplayer.ui.generated.resources.shell_learn_on_song
+import app.turtleplayer.ui.generated.resources.shell_inf_from_here
+import app.turtleplayer.ui.generated.resources.shell_infinity_title
 import app.turtleplayer.ui.generated.resources.shell_np_add_to_playlist
 import app.turtleplayer.ui.generated.resources.shell_np_close
 import app.turtleplayer.ui.generated.resources.shell_np_connected
@@ -105,6 +114,9 @@ import app.turtleplayer.ui.generated.resources.shell_np_go_to_artist
 import app.turtleplayer.ui.generated.resources.shell_np_minutes
 import app.turtleplayer.ui.generated.resources.shell_np_now_playing
 import app.turtleplayer.ui.generated.resources.shell_np_queue_empty
+import app.turtleplayer.ui.generated.resources.shell_np_your_devices
+import app.turtleplayer.ui.generated.resources.shell_np_your_devices_off_hint
+import app.turtleplayer.ui.generated.resources.shell_np_your_devices_on
 import app.turtleplayer.ui.generated.resources.shell_np_remove_from_queue
 import app.turtleplayer.ui.generated.resources.shell_np_share
 import app.turtleplayer.ui.generated.resources.shell_pause
@@ -129,7 +141,10 @@ import app.turtleplayer.ui.generated.resources.shell_np_start_radio
 import app.turtleplayer.ui.generated.resources.shell_np_this_device
 import app.turtleplayer.ui.generated.resources.shell_next_in_queue
 import app.turtleplayer.ui.generated.resources.shell_sp_hours_minutes
+import app.turtleplayer.ui.generated.resources.shell_read_source
+import app.turtleplayer.ui.generated.resources.shell_read_source_still
 import app.turtleplayer.ui.generated.resources.shell_sp_minutes
+import app.turtleplayer.ui.generated.resources.shell_why_not_for_reason
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import com.metrolist.shared.api.lyrics.LyricsUtils
@@ -141,6 +156,7 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.menu.onSecondaryClick
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -192,7 +208,9 @@ internal fun ShellQueueList(
     val c = Shell.colors
     val queue = state.queue
     val current = state.currentQueueIndex
-    val editor = services.queueEditor
+    // A TV's queue is for seeing what is next and jumping to it: no Clear, no remove, no reordering.
+    val editor = services.queueEditor.takeUnless { isTv() }
+    val whys by app.turtleplayer.bridge.TurtleBridge.songWhys.collectAsState()
     val upcoming = remember(queue, current) { if (current >= 0) (current + 1 until queue.size).toList() else queue.indices.toList() }
     val played = remember(queue, current) { if (current >= 0) (0..current.coerceAtMost(queue.lastIndex)).toList() else emptyList() }
 
@@ -285,7 +303,7 @@ internal fun ShellQueueList(
                         )
                     }
                 }
-                if (upcoming.isNotEmpty() && totalSec > 0) IndexLabel(stringResource(Res.string.shell_np_queue_left, upcoming.size, queueLength(totalSec)))
+                if (upcoming.isNotEmpty() && totalSec > 0) IndexLabel(pluralStringResource(Res.plurals.shell_np_queue_left, upcoming.size, upcoming.size, queueLength(totalSec)))
             }
         }
         if (upcoming.isEmpty()) {
@@ -296,6 +314,9 @@ internal fun ShellQueueList(
             val dragging = reorder.draggingKey == key
             val canReorder = editor?.reorder != null
             val song = queue[index]
+            // Songs Turtle added for a reason the listener can turn down, as the label under them says.
+            val why = whys[song.id]?.takeIf { it.canDismiss }
+            val whyTitle = why?.let { whyText(it) }
             QueueRow(
                 song, playing = false, isPlaying = false,
                 onClick = { controller.playQueueIndex(index) },
@@ -305,6 +326,7 @@ internal fun ShellQueueList(
                 onPlayNext = if (canReorder && position > 0) ({ ShellSnackbar.show(if (commit(shown.moved(position, 0))) playsNextText else moveFailedText) }) else null,
                 onArtist = song.artists.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { id -> { services.openArtist(id) } },
                 onAddToPlaylist = { services.addToPlaylist(song) },
+                onNotForReason = if (why != null && whyTitle != null) ({ ShellWhy.notForReason(controller, editor, why, whyTitle) }) else null,
                 position = position,
                 count = shown.size,
                 handle = if (canReorder) ({ ReorderHandle(key, reorder, position, shown.size) { from, to -> commit(shown.moved(from, to)) } }) else null,
@@ -332,6 +354,7 @@ private fun QueueRow(
     onPlayNext: (() -> Unit)? = null,
     onArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onNotForReason: (() -> Unit)? = null,
 ) {
     val c = Shell.colors
     val (source, hovered) = rememberHover()
@@ -340,13 +363,15 @@ private fun QueueRow(
     val upLabel = stringResource(Res.string.shell_col_move_up)
     val downLabel = stringResource(Res.string.shell_col_move_down)
     val playNextLabel = stringResource(Res.string.shell_np_play_next)
+    val notForReasonLabel = stringResource(Res.string.shell_why_not_for_reason)
     // Long-press or right-click: the row's own menu, as song rows elsewhere have.
     var menu by remember { mutableStateOf(false) }
-    val hasMenu = onPlayNext != null || onArtist != null || onAddToPlaylist != null
+    val hasMenu = onPlayNext != null || onArtist != null || onAddToPlaylist != null || onNotForReason != null
     val openMenu: (() -> Unit)? = if (hasMenu) ({ menu = true }) else null
     // Screen readers can't drag or swipe: the same edits as custom actions.
     val actions = buildList {
         if (onPlayNext != null) add(CustomAccessibilityAction(playNextLabel) { onPlayNext(); true })
+        if (onNotForReason != null) add(CustomAccessibilityAction(notForReasonLabel) { onNotForReason(); true })
         if (onRemove != null) add(CustomAccessibilityAction(removeLabel) { onRemove() })
         if (onMove != null && position > 0) add(CustomAccessibilityAction(upLabel) { onMove(position - 1); true })
         if (onMove != null && position < count - 1) add(CustomAccessibilityAction(downLabel) { onMove(position + 1); true })
@@ -370,8 +395,8 @@ private fun QueueRow(
             Column(Modifier.weight(1f)) {
                 Text(song.title, style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = if (playing) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(song.artists.joinToString(", ") { it.name }, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // Infinity Mix songs say why they are queued, so steering is visible in Up next.
-                InfinityWhyLabel(song.id, Modifier.padding(top = 2.dp))
+                // Songs Turtle added say why (Infinity Mix, Smart Shuffle, radio, Turtle mixes), so steering is visible in Up next.
+                TurtleWhyLabel(song.id, Modifier.padding(top = 2.dp))
             }
             if (playing && isPlaying) Equalizer(height = 12.dp, modifier = Modifier.padding(horizontal = 12.dp))
             if (onRemove != null) {
@@ -386,13 +411,14 @@ private fun QueueRow(
                 onPlayNext?.let { QueueMenuItem(Glyphs.Next, playNextLabel) { menu = false; it() } }
                 onAddToPlaylist?.let { QueueMenuItem(Glyphs.Add, stringResource(Res.string.shell_np_add_to_playlist)) { menu = false; it() } }
                 onArtist?.let { QueueMenuItem(Glyphs.Artist, stringResource(Res.string.shell_np_go_to_artist)) { menu = false; it() } }
+                onNotForReason?.let { QueueMenuItem(Glyphs.Less, notForReasonLabel) { menu = false; it() } }
             }
         }
     }
 }
 
 @Composable
-private fun QueueMenuItem(glyph: ImageVector, label: String, onClick: () -> Unit) {
+internal fun QueueMenuItem(glyph: ImageVector, label: String, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label) },
         leadingIcon = { Glyph(glyph, Shell.colors.ink2, 20.dp) },
@@ -415,6 +441,7 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: M
     val scope = rememberCoroutineScope()
     var width by remember { mutableIntStateOf(1) }
     val danger = c.danger
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(
         modifier.fillMaxWidth().onSizeChanged { width = it.width.coerceAtLeast(1) }
             .drawBehind {
@@ -431,6 +458,8 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: M
         }
         Box(
             Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }.pointerInput(Unit) {
+                // A tick when the row first passes the point where letting go removes it.
+                var armed = false
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         scope.launch {
@@ -446,7 +475,12 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: M
                     onDragCancel = { scope.launch { offset.animateTo(0f, ShellMotion.spring()) } },
                 ) { change, amount ->
                     change.consume()
-                    scope.launch { offset.snapTo(offset.value + amount) }
+                    scope.launch {
+                        offset.snapTo(offset.value + amount)
+                        val over = abs(offset.value) > width * SWIPE_THRESHOLD
+                        if (over && !armed) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureThresholdActivate)
+                        armed = over
+                    }
                 }
             },
         ) { content() }
@@ -512,12 +546,42 @@ internal fun ShellMoreActions(
         }
     }
     ActionRow(Glyphs.Radio, stringResource(Res.string.shell_np_start_radio)) { onDone(); ShellActions.startRadio(controller, song) }
+    val mixTitle = stringResource(Res.string.shell_infinity_title)
+    val seedFailed = rememberSeedFailed()
+    ActionRow(Glyphs.Infinity, stringResource(Res.string.shell_inf_from_here)) {
+        onDone()
+        val seed = app.turtleplayer.bridge.InfinitySeed.song(song)
+        ShellInfinity.playFrom(controller, seed, mixTitle, onNothing = { seedFailed(seed) })
+    }
     services.download?.let { download ->
         val done = services.isDownloaded(song.id)
         ActionRow(Glyphs.Download, stringResource(if (done) Res.string.shell_np_downloaded else Res.string.shell_np_download), enabled = !done) { onDone(); download(song) }
     }
     services.share?.let { share -> ActionRow(Glyphs.Share, stringResource(Res.string.shell_np_share)) { onDone(); share(song) } }
     ActionRow(Glyphs.Sleep, stringResource(if (sleepOn) Res.string.shell_np_sleep_on else Res.string.shell_np_sleep_timer), accent = sleepOn) { onShow(PlayerSurface.SLEEP) }
+    // A song Turtle added (Smart Shuffle, a Turtle mix): turn down the reason it gives, not just the song.
+    val whys by app.turtleplayer.bridge.TurtleBridge.songWhys.collectAsState()
+    val why = whys[song.id]?.takeIf { it.canDismiss }
+    val whyTitle = why?.let { whyText(it) }
+    if (why != null && whyTitle != null) {
+        ActionRow(Glyphs.Less, stringResource(Res.string.shell_why_not_for_reason)) {
+            onDone()
+            ShellWhy.notForReason(controller, services.queueEditor, why, whyTitle)
+        }
+    }
+    // Leaves the song out of taste (its plays stay in history), or takes that back; the snackbar gives the plays left out.
+    val learnKey = remember(song.id) { app.turtleplayer.bridge.TurtleBridge.learnSongKey(song) }
+    val notLearned by app.turtleplayer.bridge.TurtleBridge.notLearned.collectAsState()
+    val songNotLearned = isNotLearned(notLearned, app.turtleplayer.bridge.NotLearnedKind.SONG, learnKey)
+    val learnTexts = rememberLearnTexts()
+    ActionRow(Glyphs.History, stringResource(if (songNotLearned) Res.string.shell_learn_on_song else Res.string.shell_learn_off_song)) {
+        onDone()
+        if (songNotLearned) {
+            ShellLearn.again(app.turtleplayer.bridge.NotLearnedEntry(app.turtleplayer.bridge.NotLearnedKind.SONG, learnKey, song.title), learnTexts)
+        } else {
+            ShellLearn.stop(LearnTarget.Song(song), learnTexts)
+        }
+    }
     // Spicetify's Trash Bin, built in: a hard block that holds everywhere (radio, mixes, search), unlike "less like this".
     // Undo puts back only what this tap changed (a like it removed, a block it added, a Turtle mark it
     // made), then the song.
@@ -562,7 +626,7 @@ internal fun ShellSleepTimer(services: ShellPlayerServices, onDone: () -> Unit) 
     val c = Shell.colors
     Text(stringResource(Res.string.shell_np_sleep_timer), style = Shell.type.title.copy(fontSize = Shell.type.body.fontSize), color = c.ink, modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp))
     listOf(15, 30, 45, 60, 90).forEach { minutes ->
-        ActionRow(null, stringResource(Res.string.shell_np_minutes, minutes)) { services.startSleepTimer(minutes * 60_000L, false); onDone() }
+        ActionRow(null, pluralStringResource(Res.plurals.shell_np_minutes, minutes, minutes)) { services.startSleepTimer(minutes * 60_000L, false); onDone() }
     }
     ActionRow(null, stringResource(Res.string.shell_np_sleep_end_of_song)) { services.startSleepTimer(0L, true); onDone() }
     if (services.sleepTimerActive()) {
@@ -570,9 +634,12 @@ internal fun ShellSleepTimer(services: ShellPlayerServices, onDone: () -> Unit) 
     }
 }
 
-/** Speakers and TVs on the network; this device first. Discovery runs while the list is showing. */
+/**
+ * Speakers and TVs on the network; this device first, then your own phones and computers through
+ * Device Connect when [onOwnDevices] is set. Discovery runs while the list is showing.
+ */
 @Composable
-internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController) {
+internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController, onOwnDevices: (() -> Unit)? = null) {
     val c = Shell.colors
     DisposableEffect(controller) {
         controller.startCastDiscovery()
@@ -583,6 +650,23 @@ internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController
     val local = !connected && cast.status != CastConnectionStatus.CONNECTING
     ActionRow(Glyphs.Devices, stringResource(Res.string.shell_np_this_device), accent = local, selected = local) {
         if (cast.device != null) controller.disconnectCast()
+    }
+    if (onOwnDevices != null) {
+        // The setting, read as the list opens; upstream's sheet shows the live state and the transfer.
+        val dcOn = Settings.shared.deviceConnectEnabled
+        ActionRow(
+            Glyphs.Devices,
+            stringResource(Res.string.shell_np_your_devices),
+            trailing = if (dcOn) stringResource(Res.string.shell_np_your_devices_on) else null,
+        ) { onOwnDevices() }
+        if (!dcOn) {
+            Text(
+                stringResource(Res.string.shell_np_your_devices_off_hint),
+                style = Shell.type.bodySmall,
+                color = c.ink2.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            )
+        }
     }
     state.castDevices.forEach { device ->
         val active = cast.device?.id == device.id
@@ -669,8 +753,9 @@ internal fun BoxScope.ShellBottomSheet(visible: Boolean, onDismiss: () -> Unit, 
         modifier = Modifier.align(Alignment.BottomCenter),
     ) {
         Column(
-            Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(c.surface1)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().tvLayer().clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(c.surface1)
+                // Swallows taps so they do not reach the scrim. Not clickable: that would be a focus stop with no mark.
+                .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 8.dp).padding(bottom = 8.dp),
         ) {
             Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
@@ -701,17 +786,52 @@ internal fun SurfaceHeader(title: String, subtitle: String?, onClose: () -> Unit
  */
 @Composable
 internal fun ShellLyricsFor(song: SongItem, services: ShellPlayerServices, live: LivePosition, onSeek: (Long) -> Unit, modifier: Modifier, compact: Boolean, contentPadding: PaddingValues = PaddingValues(0.dp)) {
-    LaunchedEffect(song.id) { services.ensureLyrics(song) }
-    ShellLyricsView(
-        entries = services.lyrics(),
-        loading = services.lyricsLoading(),
-        position = { live.ms },
-        offsetMs = LyricsUtils.combinedLyricsOffsetMs(services.lyricsOffsetMs(), Settings.shared.globalLyricsOffsetMs),
-        onSeek = onSeek,
-        modifier = modifier,
-        contentPadding = contentPadding,
-        compact = compact,
-    )
+    val spoken = ShellReadAlong.applies(song)
+    // A book reads from its captions only; everything else asks the lyric sources first.
+    val book = spoken && ShellReadAlong.isBook(song)
+    if (!book) LaunchedEffect(song.id) { services.ensureLyrics(song) }
+    val found = if (book) emptyList() else services.lyrics()
+    val searching = !book && services.lyricsLoading()
+    // Spoken word with no lyrics reads along from the upload's captions (ShellReadAlong).
+    val reads = spoken && found.isEmpty() && !searching
+    if (reads) {
+        LaunchedEffect(song.id, ShellReadAlong.attempt) {
+            if (!book) delay(ShellReadAlong.SETTLE_MS)
+            ShellReadAlong.load(song)
+        }
+    }
+    val transcript = if (reads) ShellReadAlong.state(song.id) else null
+    val ready = transcript as? ShellReadAlong.State.Ready
+    val text = ready?.entries
+    // The book's own text says where it is from, and when it cannot follow the reading.
+    val source = when {
+        ready == null || !ready.fromBook -> null
+        ready.follows -> stringResource(Res.string.shell_read_source)
+        else -> stringResource(Res.string.shell_read_source_still)
+    }
+    Column(modifier) {
+        if (source != null) IndexLabel(source, Modifier.fillMaxWidth().padding(top = contentPadding.calculateTopPadding(), bottom = 6.dp), caps = false)
+        ShellLyricsView(
+            entries = text ?: found,
+            loading = searching || (reads && (transcript == null || transcript == ShellReadAlong.State.Loading)),
+            position = { live.ms },
+            // Captions carry the upload's own timing; the lyric offsets are for lyrics from elsewhere.
+            offsetMs = if (text != null) 0 else LyricsUtils.combinedLyricsOffsetMs(services.lyricsOffsetMs(), Settings.shared.globalLyricsOffsetMs),
+            onSeek = onSeek,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = contentPadding,
+            compact = compact,
+            empty = when {
+                !spoken -> LyricsEmptyState.Lyrics
+                transcript == ShellReadAlong.State.Failed -> LyricsEmptyState.TextFailed
+                else -> LyricsEmptyState.NoText
+            },
+            onRetry = { ShellReadAlong.retry(song.id) },
+            reading = text != null,
+            // Text with no timing opens near the listener's place: as far into the book as into the recording.
+            opensAt = if (ready != null && !ready.follows) live.ms / ((song.duration ?: 0).toFloat() * 1000f).coerceAtLeast(1f) else null,
+        )
+    }
 }
 
 /** "1 h 12 min" or "38 min" for a queue's total length in seconds. */

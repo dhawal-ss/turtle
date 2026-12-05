@@ -19,12 +19,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.bridge.SongCache
 import app.turtleplayer.bridge.TurtleSearch
@@ -60,6 +64,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -185,6 +190,57 @@ class ShellSearchShotTest {
 
         click(first)
         assertEquals(listOf<YTItem>(lofiLoft), search.clicked.toList())
+    }
+
+    /**
+     * Desktop's mouse menus (ux-shell-03): a right-click on the top result, a song row or a card opens
+     * upstream's item menu (onItemLongClick) and plays nothing; a left click still plays and opens no
+     * menu. A song row's "⋯" More opens the same menu.
+     */
+    @Test
+    fun rightClickAndMoreOpenTheItemMenu() = shellShots(1400.dp, 1500.dp) {
+        val search = FakeSearch(submitted(rerankedPage()))
+        val frame = SearchFrame(search)
+        render { frame.Content() }
+        onUi { frame.shell.navigator.navigate(Screen.Search) }
+
+        fun secondaryClick(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
+            node.performMouseInput { rightClick(center) }
+            idle()
+        }
+
+        val top = ui.onNode(hasText("Lofi Loft") and hasText("Playlist · Lofi Records"))
+        secondaryClick(top)
+        assertEquals(listOf<YTItem>(lofiLoft), search.menus.toList(), "right-click on the top result opens its menu")
+        assertTrue(search.clicked.isEmpty(), "right-click on the top result opened it: ${search.clicked}")
+
+        val row = text("Rainy Loft")
+        secondaryClick(row)
+        assertEquals("lf2", search.menus.last().id, "right-click on a song row opens that song's menu")
+        assertTrue(search.clicked.isEmpty(), "right-click on a song row played it: ${search.clicked}")
+
+        val artistCard = ui.onNode(hasText("Lofi Loft") and hasText("Artist"))
+        secondaryClick(artistCard)
+        assertEquals<YTItem>(sameNameArtist, search.menus.last(), "right-click on a card opens its menu")
+        assertTrue(search.clicked.isEmpty(), "right-click on a card opened it: ${search.clicked}")
+
+        // A left click still plays and opens no menu.
+        val menusBefore = search.menus.size
+        click(row)
+        assertEquals(listOf("lf2"), search.clicked.map { it.id })
+        assertEquals(menusBefore, search.menus.size, "a left click opened the menu")
+
+        // Hovering the row shows its More; clicking it opens that row's menu, not the song.
+        row.performMouseInput { moveTo(center) }
+        idle()
+        val more = label("More options for Rainy Loft")
+        more.assertIsDisplayed()
+        click(more)
+        assertEquals(menusBefore + 1, search.menus.size)
+        assertEquals("lf2", search.menus.last().id)
+        assertEquals(1, search.clicked.size, "More played the song")
+        // The top result has its own More, named after it.
+        label("More options for Lofi Loft").assertIsDisplayed()
     }
 
     /**
@@ -392,6 +448,32 @@ class ShellSearchShotTest {
         ui.onAllNodes(hasText("From your library")).assertCountEquals(0)
         ui.onAllNodes(hasText("Lofi Loft Sessions", substring = true)).assertCountEquals(0)
     }
+
+    /**
+     * A phone's Search tab opens on Browse all with the keyboard down. Upstream's SearchScreen asks
+     * its focus requester for focus when the screen opens and when it comes back from results; on a
+     * phone that request must not reach the field, which takes focus from a tap.
+     */
+    @Test
+    fun phoneSearchFieldTakesFocusFromATapNotFromUpstream() = shellShots(400.dp, 800.dp) {
+        val shell = ShellDesktopFixture()
+        val search = FakeSearch(SearchUiState())
+        render {
+            CompositionLocalProvider(LocalPlaybackController provides shell.controller, LocalNavigator provides shell.navigator) {
+                ShellSearch(search.slot(showSearchBar = true))
+            }
+        }
+        val hint = "What do you want to listen to?"
+        label(hint).assertIsDisplayed()
+
+        var taken = true
+        onUi { taken = search.focus.requestFocus() }
+        assertFalse(taken, "upstream's focus request reached the field")
+        label(hint).assertIsNotFocused()
+
+        clickLabel(hint)
+        label(hint).assertIsFocused()
+    }
 }
 
 private fun androidx.compose.ui.test.SemanticsNodeInteraction.bounds(): Rect = fetchSemanticsNode().boundsInRoot
@@ -403,17 +485,20 @@ private fun androidx.compose.ui.test.SemanticsNodeInteraction.bounds(): Rect = f
 class FakeSearch(initial: SearchUiState, private val filtered: Map<SearchFilter, SearchResultPage> = emptyMap()) {
     var state by mutableStateOf(initial)
     val clicked = mutableListOf<YTItem>()
-    private val focus = FocusRequester()
 
-    /** Desktop's slot: the title bar owns the field, so no search bar on the page. */
-    fun slot(): SearchSlot =
+    /** Items whose menu was asked for (long press, right-click or More): upstream's onItemLongClick. */
+    val menus = mutableListOf<YTItem>()
+    val focus = FocusRequester()
+
+    /** Desktop's slot: the title bar owns the field, so no search bar on the page. A phone's has one. */
+    fun slot(showSearchBar: Boolean = false): SearchSlot =
         SearchSlot(
             uiState = state,
             onQueryChange = { state = state.copy(query = it) },
             onSearch = { state = state.copy(query = it, isQuerySubmitted = true) },
             onBack = {},
             onItemClick = { clicked += it },
-            onItemLongClick = {},
+            onItemLongClick = { menus += it },
             onHistoryItemClick = {},
             onRemoveHistoryItem = {},
             onFilterSelected = { f -> state = state.copy(selectedFilter = f, filteredResults = f?.let { filtered[it] }) },
@@ -422,7 +507,7 @@ class FakeSearch(initial: SearchUiState, private val filtered: Map<SearchFilter,
             onAlbumClick = null,
             currentSongId = null,
             isPlaying = false,
-            showSearchBar = false,
+            showSearchBar = showSearchBar,
             focusRequester = focus,
             modifier = Modifier,
             contentPadding = PaddingValues(),

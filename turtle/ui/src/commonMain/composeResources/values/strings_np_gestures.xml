@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shell's phone Now Playing: what "Playing from" opens (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_np_open_playlist">Open playlist</string>
+    <string name="shell_np_open_mix">Open mix</string>
+</resources>

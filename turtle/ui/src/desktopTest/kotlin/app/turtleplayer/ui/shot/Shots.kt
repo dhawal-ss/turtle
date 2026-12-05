@@ -54,7 +54,10 @@ import app.turtleplayer.ui.screens.ShellInfinity
 import app.turtleplayer.ui.screens.ShellMixDetails
 import app.turtleplayer.ui.screens.ShellNavigation
 import app.turtleplayer.ui.screens.ShellSearchLocal
+import app.turtleplayer.ui.screens.ShellTasteSource
 import app.turtleplayer.ui.theme.ShellColors
+import app.turtleplayer.ui.theme.ShellMotion
+import app.turtleplayer.ui.theme.ShellSystemMotion
 import app.turtleplayer.ui.theme.ShellThemes
 import com.metrolist.shared.turtle.DesktopPlayerBarSlot
 import com.metrolist.shared.turtle.TurtleUiSlots
@@ -266,6 +269,7 @@ fun resetShellState() {
     ShellDesktop.libraryFilter = LibraryFilter.ALL
     ShellDesktop.libraryQuery = ""
     ShellDesktop.restoredSong = null
+    ShellDesktop.ownDevices = null
     ShellDesktop.queueList.requestScrollToItem(0)
     ShellBrowse.nav.close()
     ShellBrowse.home = null
@@ -280,7 +284,12 @@ fun resetShellState() {
     ShellMoodsSource.source = FakeMoodsSource()
     // And for the listening page, whose bridge source would read the device's own history.
     ShellListeningSource.source = FakeListeningSource()
+    // And for Your taste, which the listening page and Settings draw.
+    ShellTasteSource.source = FakeTasteSource()
     ShellThemes.active = ShellColors()
+    // The developer's own OS reduce-motion setting never reaches the shots.
+    ShellMotion.reduced = false
+    ShellSystemMotion.read = { false }
     TurtleUiSlots.desktopLibrary = null
     TurtleUiSlots.desktopExtras = null
 }

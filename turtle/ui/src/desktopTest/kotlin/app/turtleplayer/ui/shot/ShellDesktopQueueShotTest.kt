@@ -78,7 +78,7 @@ class ShellDesktopQueueShotTest {
         assertTrue(outer in 320f..360f, "overlay width $outer dp, expected about 340")
         assertEquals(1080f, card.right + 8f, 0.5f, "overlay is not against the right edge")
         // An overlay, not a squeezed page: the page keeps its full width and runs under the panel.
-        val pageRow = text("Home row 0").fetchSemanticsNode().boundsInRoot
+        val pageRow = coveredText("Home row 0").fetchSemanticsNode().boundsInRoot
         assertTrue(pageRow.left < card.left - 300f, "page not visible to the left of the overlay")
         assertTrue(pageRow.right > card.left, "page was squeezed beside the panel instead of overlaid ($pageRow vs $card)")
 
@@ -135,7 +135,7 @@ class ShellDesktopQueueShotTest {
         assertTrue(queueButtonLit(), "Queue not lit after narrowing")
         text("Song 3").assertIsDisplayed()
         val overlay = queueCard()
-        val pageRow2 = text("Home row 0").fetchSemanticsNode().boundsInRoot
+        val pageRow2 = coveredText("Home row 0").fetchSemanticsNode().boundsInRoot
         assertTrue(pageRow2.right > overlay.left, "page squeezed instead of overlaid after narrowing")
         assertTrue(overlay.width + 8f in 320f..360f)
         shot("queue-narrow-again")
@@ -369,6 +369,12 @@ private fun withLikesIsolated(block: () -> Unit) {
 /** The labels of a node's screen-reader actions. */
 private fun customActions(node: SemanticsNodeInteraction): List<String> =
     node.fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+
+/**
+ * A text on the page under the overlay queue. The covered page is out of the merged semantics tree, so
+ * a screen reader and Tab skip it (hiddenUnderBrowse); its layout is still there to measure.
+ */
+private fun ShotScope.coveredText(text: String): SemanticsNodeInteraction = ui.onNode(hasText(text), useUnmergedTree = true)
 
 /** The Queue player-bar button is lit (its stateDescription says On and its dot shows). */
 private fun ShotScope.queueButtonLit(): Boolean =

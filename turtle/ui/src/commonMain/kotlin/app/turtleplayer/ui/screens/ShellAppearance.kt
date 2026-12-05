@@ -22,10 +22,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -34,9 +39,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
+import app.turtleplayer.ui.components.ShellTv
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvFocusRing
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_theme_body
+import app.turtleplayer.ui.generated.resources.shell_theme_open
 import app.turtleplayer.ui.generated.resources.shell_theme_title
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
@@ -48,6 +57,38 @@ import org.jetbrains.compose.resources.stringResource
 /** Whether the theme sheet is open (opened from Home's palette button). */
 internal object ShellAppearance {
     var open by mutableStateOf(false)
+}
+
+/**
+ * The palette button for a phone's Home top bar, beside History and the account (HOOKS.md #73).
+ * Desktop has no such bar and keeps the button beside Home's filter chips.
+ */
+internal fun themeTopBarAction(): com.metrolist.shared.turtle.TopBarActionSlot =
+    com.metrolist.shared.turtle.TopBarActionSlot(
+        icon = Glyphs.Palette,
+        label = { stringResource(Res.string.shell_theme_open) },
+        modifier = { themeButtonOnTv() },
+        onClick = { ShellAppearance.open = true },
+    )
+
+/**
+ * On a TV the palette button is the way into the top bar: Up from the top of Home lands on it, Down
+ * goes back to where Home was, Left to the rail. It wears Shell's focus ring; upstream's button has
+ * no mark a couch can see.
+ */
+@Composable
+private fun themeButtonOnTv(): Modifier {
+    if (!isTv()) return Modifier
+    var focused by remember { mutableStateOf(false) }
+    val ring = if (focused) Modifier.tvFocusRing(CircleShape, Shell.colors.accent, Shell.colors.ground) else Modifier
+    return Modifier
+        .focusRequester(ShellTv.topBar)
+        .focusProperties {
+            down = ShellTv.page?.focus ?: FocusRequester.Default
+            left = if (ShellTv.railShown) ShellTv.rail else FocusRequester.Default
+        }
+        .onFocusChanged { focused = it.isFocused }
+        .then(ring)
 }
 
 /** Spicetify-style colour schemes: pick one and the whole app re-skins at once. */

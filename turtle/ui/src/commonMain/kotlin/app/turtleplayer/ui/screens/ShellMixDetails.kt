@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import app.turtleplayer.bridge.MixAbout
 import app.turtleplayer.bridge.MixSeedTie
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.PlayPlace
 import app.turtleplayer.taste.ShelfKind
 import app.turtleplayer.ui.components.ShellArt
@@ -44,14 +45,25 @@ import app.turtleplayer.ui.generated.resources.shell_mix_about_more_like_listene
 import app.turtleplayer.ui.generated.resources.shell_mix_about_more_like_replayed
 import app.turtleplayer.ui.generated.resources.shell_mix_about_on_repeat
 import app.turtleplayer.ui.generated.resources.shell_mix_about_rediscover
+import app.turtleplayer.ui.generated.resources.shell_mix_about_right_now
 import app.turtleplayer.ui.generated.resources.shell_mix_about_weekly
+import app.turtleplayer.ui.generated.resources.shell_mix_about_weekly_held_back
 import app.turtleplayer.ui.generated.resources.shell_mix_about_weekly_share
 import app.turtleplayer.ui.generated.resources.shell_mix_kind
 import app.turtleplayer.ui.generated.resources.shell_mix_refresh_daily
 import app.turtleplayer.ui.generated.resources.shell_mix_refresh_live
+import app.turtleplayer.ui.generated.resources.shell_mix_refresh_right_now
 import app.turtleplayer.ui.generated.resources.shell_mix_refresh_weekly
 import app.turtleplayer.ui.generated.resources.shell_mix_save
 import app.turtleplayer.ui.generated.resources.shell_mix_shuffle_on
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekday_afternoon
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekday_evening
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekday_morning
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekday_night
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekend_afternoon
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekend_evening
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekend_morning
+import app.turtleplayer.ui.generated.resources.shell_right_now_why_weekend_night
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellPlatform
 import com.metrolist.shared.generated.resources.n_song
@@ -129,14 +141,20 @@ internal object ShellMixDetails {
         val play = snapshot.playFrom(shown, index) ?: return
         ShellHomeFeedback.play(PlayPlace.HOME_TURTLE, snapshot.key, play.songs) {
             ShellQueue.play(playback, play.songs, snapshot.title, startIndex = play.startIndex, sourceId = snapshot.key)
-            ShellQueue.markSource(snapshot.key, play.songs)
+            ShellQueue.markSource(snapshot.key, play.songs, QueueSource.Mix(snapshot))
         }
     }
+
+    /**
+     * Shows the Home tab, where this page opens, from anywhere (phones' tabs register it). Null where
+     * no such tab is drawn, and the player's "Playing from" then doesn't link to a mix.
+     */
+    var showHome: (() -> Unit)? = null
 }
 
 /** Save: upstream's add-to-playlist flow (pick a playlist or create one). Null where the platform has none. */
 @Composable
-private fun rememberMixSaver(): ((List<SongItem>) -> Unit)? =
+internal fun rememberMixSaver(): ((List<SongItem>) -> Unit)? =
     if (ShellPlatform.desktop) {
         // LocalPlayerPlatform is not provided on desktop; hook #30 hands over upstream's dialog instead.
         TurtleUiSlots.desktopExtras?.addSongsToPlaylist
@@ -204,27 +222,51 @@ internal fun aboutWhat(about: MixAbout): AboutPhrase? {
         ShelfKind.FRESH_FOR_YOU -> AboutPhrase(Res.string.shell_mix_about_fresh)
         ShelfKind.REDISCOVER -> AboutPhrase(Res.string.shell_mix_about_rediscover)
         ShelfKind.ON_REPEAT -> AboutPhrase(Res.string.shell_mix_about_on_repeat)
+        ShelfKind.RIGHT_NOW -> AboutPhrase(Res.string.shell_mix_about_right_now)
         else -> null
     }
 }
 
-/** How often the mix changes: live when it has no cadence, else weekly or daily. */
+/** How often the mix changes: Right now with the day part, live when it has no cadence, else weekly or daily. */
 internal fun aboutRefresh(about: MixAbout): StringResource {
     val cadence = about.cadence
     return when {
+        about.kind == ShelfKind.RIGHT_NOW -> Res.string.shell_mix_refresh_right_now
         cadence == null -> Res.string.shell_mix_refresh_live
         cadence.weekly -> Res.string.shell_mix_refresh_weekly
         else -> Res.string.shell_mix_refresh_daily
     }
 }
 
-/** What the mix is made of and how often it changes, as one line under the title. */
+/** How many unplayed songs from earlier weeks Weekly Discovery left out; null when it left none out or is another mix. */
+internal fun aboutHeldBack(about: MixAbout): Int? = about.heldBack.takeIf { about.kind == ShelfKind.WEEKLY_DISCOVERY && it > 0 }
+
+/** The Right now card's subtitle: why it holds these songs ("What you play on weekday mornings"). */
+internal fun rightNowWhy(part: DayPart): StringResource =
+    if (part.weekend) {
+        when (part.hourBucket) {
+            0 -> Res.string.shell_right_now_why_weekend_night
+            1 -> Res.string.shell_right_now_why_weekend_morning
+            2 -> Res.string.shell_right_now_why_weekend_afternoon
+            else -> Res.string.shell_right_now_why_weekend_evening
+        }
+    } else {
+        when (part.hourBucket) {
+            0 -> Res.string.shell_right_now_why_weekday_night
+            1 -> Res.string.shell_right_now_why_weekday_morning
+            2 -> Res.string.shell_right_now_why_weekday_afternoon
+            else -> Res.string.shell_right_now_why_weekday_evening
+        }
+    }
+
+/** What the mix is made of, what Weekly Discovery left out, and how often it changes, as one line under the title. */
 @Composable
 private fun aboutLine(about: MixAbout?): String? {
     if (about == null) return null
     val what = aboutWhat(about)?.let { stringResource(it.res, *it.args.toTypedArray()) }
+    val held = aboutHeldBack(about)?.let { pluralStringResource(Res.plurals.shell_mix_about_weekly_held_back, it, it) }
     val refresh = stringResource(aboutRefresh(about))
-    return listOfNotNull(what, refresh).joinToString(" • ")
+    return listOfNotNull(what, held, refresh).joinToString(" • ")
 }
 
 /**

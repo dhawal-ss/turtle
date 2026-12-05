@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The TV rail's entry for what is playing; it opens the player. Keep it to one short word. -->
+    <string name="shell_tv_playing">Playing</string>
+    <!-- A switch in Settings, on phones and tablets only. -->
+    <string name="shell_set_tv_layout">TV layout</string>
+    <string name="shell_set_tv_layout_body">For a box, stick or projector that Turtle takes for a phone: the layout made for a TV and its remote. An Android TV gets it by itself.</string>
+</resources>

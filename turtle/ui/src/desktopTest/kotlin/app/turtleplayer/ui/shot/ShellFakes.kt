@@ -28,11 +28,16 @@ import app.turtleplayer.bridge.MoodsData
 import app.turtleplayer.bridge.MoodsState
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.screens.ExploreSource
+import app.turtleplayer.bridge.ListeningCalendarState
 import app.turtleplayer.bridge.ListeningState
 import app.turtleplayer.bridge.ListeningSummary
-import app.turtleplayer.events.ListeningWindow
+import app.turtleplayer.events.ListeningPeriod
 import app.turtleplayer.ui.screens.ListeningSource
 import app.turtleplayer.ui.screens.MoodsSource
+import app.turtleplayer.ui.screens.TasteSource
+import app.turtleplayer.bridge.TasteClustersState
+import app.turtleplayer.bridge.TasteClustersStatus
+import app.turtleplayer.taste.ClusterSteer
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.AlbumTiny
 import com.metrolist.shared.model.ArtistItem
@@ -289,11 +294,15 @@ class FakeExtras {
 }
 
 /** Upstream's player bar slot with inert actions. */
-fun fakePlayerBarSlot(restoredSong: SongItem? = null, onVolumeChange: (Float) -> Unit = {}): DesktopPlayerBarSlot = DesktopPlayerBarSlot(
+fun fakePlayerBarSlot(
+    restoredSong: SongItem? = null,
+    onVolumeChange: (Float) -> Unit = {},
+    onToggleDevices: () -> Unit = {},
+): DesktopPlayerBarSlot = DesktopPlayerBarSlot(
     onExpand = {},
     onToggleQueue = {},
     onToggleLyrics = {},
-    onToggleDevices = {},
+    onToggleDevices = onToggleDevices,
     onToggleFullscreen = {},
     volume = 0.6f,
     onVolumeChange = onVolumeChange,
@@ -347,14 +356,34 @@ internal class FakeMoodsSource(var answer: (() -> MoodsData?)? = null) : MoodsSo
 /**
  * An idle listening source: the page asks for a period and nothing answers, so a shot test draws the
  * loading state instead of reading the device's own history (or none, in a test's fresh database).
- * [answer] makes it respond, as the bridge would.
+ * [answer] makes it respond, as the bridge would; [calendarAnswer] is what the calendar shows once
+ * the page asks for it (nothing, by default, so no calendar chips are drawn).
  */
 internal class FakeListeningSource(
-    var answer: ((ListeningWindow) -> ListeningSummary?)? = null,
+    var answer: ((ListeningPeriod) -> ListeningSummary?)? = null,
+    var calendarAnswer: ListeningCalendarState? = null,
 ) : ListeningSource {
     val mutable = MutableStateFlow(ListeningState())
     override val state: StateFlow<ListeningState> get() = mutable
-    val loads = mutableListOf<Pair<ListeningWindow, Boolean>>()
+    val loads = mutableListOf<Pair<ListeningPeriod, Boolean>>()
+
+    val calendarMutable = MutableStateFlow(ListeningCalendarState())
+    override val calendar: StateFlow<ListeningCalendarState> get() = calendarMutable
+    var calendarLoads = 0
+
+    override fun loadCalendar(force: Boolean) {
+        calendarLoads++
+        calendarAnswer?.let { calendarMutable.value = it }
+    }
+
+    /** Artist names looked up when tapped; [artistPages] is what each finds. */
+    val artistLookups = mutableListOf<String>()
+    var artistPages: Map<String, String> = emptyMap()
+
+    override suspend fun findArtist(name: String): String? {
+        artistLookups += name
+        return artistPages[name]
+    }
 
     /** Identities "Remove from your listening" was confirmed for; [forgetResult] is what each answers. */
     val forgets = mutableListOf<String>()
@@ -377,22 +406,49 @@ internal class FakeListeningSource(
     }
 
     override fun load(
-        window: ListeningWindow,
+        period: ListeningPeriod,
         force: Boolean,
     ) {
-        loads += window to force
+        loads += period to force
         val respond = answer
         if (respond == null) {
-            mutable.value = ListeningState(window, loading = true)
+            mutable.value = ListeningState(period, loading = true)
             return
         }
-        val summary = respond(window)
+        val summary = respond(period)
         mutable.value =
             if (summary == null) {
-                ListeningState(window, loading = false, failed = true)
+                ListeningState(period, loading = false, failed = true)
             } else {
-                ListeningState(window, summary, loading = false, failed = false, loadedAtMs = 0L)
+                ListeningState(period, summary, loading = false, failed = false, loadedAtMs = 0L)
             }
+    }
+}
+
+/**
+ * Your taste's clusters without the bridge. Unavailable by default, so pages that show the section
+ * draw nothing for it unless a test gives it clusters. Records each steer and answers [steerResult].
+ */
+internal class FakeTasteSource(
+    initial: TasteClustersState = TasteClustersState(TasteClustersStatus.UNAVAILABLE),
+) : TasteSource {
+    val mutable = MutableStateFlow(initial)
+    override val state: StateFlow<TasteClustersState> get() = mutable
+    var loads = 0
+    val steers = mutableListOf<Pair<String, ClusterSteer>>()
+    var steerResult = true
+
+    override fun load() {
+        loads++
+    }
+
+    override suspend fun steer(
+        key: String,
+        to: ClusterSteer,
+    ): Boolean {
+        steers += key to to
+        if (steerResult) mutable.value = mutable.value.copy(clusters = mutable.value.clusters.map { if (it.key == key) it.copy(steer = to) else it })
+        return steerResult
     }
 }
 
@@ -410,6 +466,8 @@ class FakeHome(
         albumCharts = List(6) { AlbumItem(id = "chart-$it", title = "Chart Album $it", thumbnail = null, artists = listOf(ArtistTiny(null, "Charting $it"))) },
     ),
     private val open: (YTItem) -> Unit = {},
+    /** Upstream's item menu (onItemLongClick); null, as before, offers none. */
+    menu: ((YTItem) -> Unit)? = null,
 ) {
     val opened = mutableListOf<YTItem>()
     val slot = HomeSlot(
@@ -421,7 +479,7 @@ class FakeHome(
             forgottenFavorites = "Forgotten favorites", loading = "Loading", tryAgain = "Try again", homeUnavailable = "Home unavailable",
         ),
         onItemClick = { opened += it; open(it) },
-        onItemLongClick = null,
+        onItemLongClick = menu,
         onPlaySongs = null,
         onShuffleSongs = null,
         onArtistClick = null,

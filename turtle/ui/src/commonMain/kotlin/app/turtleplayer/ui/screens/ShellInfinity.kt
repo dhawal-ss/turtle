@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -44,15 +45,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.turtleplayer.bridge.InfinityCategories
+import app.turtleplayer.bridge.InfinityCategory
 import app.turtleplayer.bridge.InfinityGenres
+import app.turtleplayer.bridge.InfinitySeed
 import app.turtleplayer.bridge.InfinityWhy
 import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.InfinityCube
+import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.tvStartFocus
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_inf_seed_drop
+import app.turtleplayer.ui.generated.resources.shell_inf_seed_failed
+import app.turtleplayer.ui.generated.resources.shell_inf_seed_from
+import app.turtleplayer.ui.generated.resources.shell_inf_why_seed
+import app.turtleplayer.ui.generated.resources.shell_inf_why_seed_start
+import app.turtleplayer.ui.generated.resources.shell_inf_your_picks
 import app.turtleplayer.ui.generated.resources.shell_inf_thumb_up
 import app.turtleplayer.ui.generated.resources.shell_inf_thumb_down
 import app.turtleplayer.ui.generated.resources.shell_inf_fresh
@@ -79,6 +91,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import app.turtleplayer.ui.generated.resources.shell_inf_sheet_title
 import app.turtleplayer.ui.generated.resources.shell_inf_sheet_body
@@ -89,6 +102,8 @@ import app.turtleplayer.ui.generated.resources.shell_inf_update
 import app.turtleplayer.ui.generated.resources.shell_inf_clear
 import app.turtleplayer.ui.generated.resources.shell_inf_none_picked
 import app.turtleplayer.ui.generated.resources.shell_inf_tuned
+import app.turtleplayer.ui.generated.resources.shell_inf_tuned_likes
+import app.turtleplayer.ui.generated.resources.shell_inf_tuned_passes
 import app.turtleplayer.ui.generated.resources.shell_inf_leaning
 import app.turtleplayer.ui.generated.resources.shell_inf_tune
 import app.turtleplayer.ui.generated.resources.shell_inf_why_familiar
@@ -162,17 +177,24 @@ internal object ShellInfinity {
 
     /**
      * Starts a fresh mix and keeps it going. [onEmpty] runs when our engine has nothing to play. The
-     * mix's opening songs play at once; the rest of its first batch is built behind them.
+     * mix's opening songs play at once; the rest of its first batch is built behind them. With a
+     * [seed], the mix starts from it, and [onEmpty] is ignored: quick picks would hide the seed.
      */
-    fun play(controller: PlaybackController, mixTitle: String, onEmpty: (suspend () -> List<SongItem>)? = null, onNothing: () -> Unit = {}) {
+    fun play(
+        controller: PlaybackController,
+        mixTitle: String,
+        onEmpty: (suspend () -> List<SongItem>)? = null,
+        onNothing: () -> Unit = {},
+        seed: InfinitySeed? = null,
+    ) {
         if (opening) return
         opening = true
         scope.launch {
             try {
                 var fromEngine = true
-                val head = TurtleBridge.infinityMix().ifEmpty {
+                val head = TurtleBridge.infinityMix(seed).ifEmpty {
                     fromEngine = false
-                    onEmpty?.invoke().orEmpty()
+                    if (seed != null) emptyList() else onEmpty?.invoke().orEmpty()
                 }
                 if (head.isEmpty()) return@launch onNothing()
                 ShellQueue.play(controller, head, mixTitle)
@@ -255,10 +277,31 @@ internal object ShellInfinity {
         return true
     }
 
-    /** Saves the picks, then starts the mix or re-mixes what is queued. */
-    fun applyPicks(controller: PlaybackController, genres: List<String>, mixTitle: String, playing: Boolean) {
+    /**
+     * A new mix started from [seed] (a song, artist, playlist, album, mood phrase or category). It never
+     * opens the picker first; [onNothing] runs when nothing could be built from the seed.
+     */
+    fun playFrom(controller: PlaybackController, seed: InfinitySeed, mixTitle: String, onNothing: () -> Unit = {}) =
+        play(controller, mixTitle, onNothing = onNothing, seed = seed)
+
+    /** Back to the whole mix: the playing mix stops following its seed, and Up Next re-mixes at once. */
+    fun dropSeed(controller: PlaybackController) {
         scope.launch {
-            TurtleBridge.setInfinityGenres(genres)
+            TurtleBridge.infinityDropSeed()
+            resteer(controller)
+        }
+    }
+
+    /** Saves the picks ([categories] describes the YouTube ones), then starts the mix or re-mixes what is queued. */
+    fun applyPicks(
+        controller: PlaybackController,
+        genres: List<String>,
+        mixTitle: String,
+        playing: Boolean,
+        categories: List<InfinityCategory> = emptyList(),
+    ) {
+        scope.launch {
+            TurtleBridge.setInfinityGenres(genres, categories)
             if (!playing || !resteer(controller)) play(controller, mixTitle)
         }
     }
@@ -345,6 +388,35 @@ internal fun resumeQueue(anchorId: String, state: PlaybackUiState, shellQueue: B
     return ResumeQueue(kept.map { it.value.id }, kept.indexOfLast { it.index <= state.currentQueueIndex })
 }
 
+/**
+ * Up to [max] songs that stand for a playlist or album as an Infinity seed: evenly spaced through it,
+ * the first song first, one per id.
+ */
+internal fun infinitySeedSample(songs: List<SongItem>, max: Int = 8): List<SongItem> {
+    val distinct = songs.distinctBy { it.id }
+    if (max <= 0) return emptyList()
+    if (distinct.size <= max) return distinct
+    return List(max) { i -> distinct[i * distinct.size / max] }
+}
+
+/**
+ * The picks to save, in order: those among [shown] chips in the order shown, then picks not on show
+ * (a YouTube category while Settings shows Turtle's own chips) in their [saved] order, then any other.
+ */
+internal fun orderedInfinityPicks(shown: List<String>, picks: Set<String>, saved: List<String>): List<String> {
+    val onShow = shown.distinct().filter { it in picks }
+    val rest = (saved + picks).distinct().filter { it in picks && it !in onShow }
+    return onShow + rest
+}
+
+/** Says a seeded mix could not start (offline, or nothing came back for the seed). */
+@Composable
+internal fun rememberSeedFailed(): (InfinitySeed) -> Unit {
+    // Read while composing with a marker for the seed, which is only known when the tap fails.
+    val template = stringResource(Res.string.shell_inf_seed_failed, "\u0000")
+    return remember(template) { { seed: InfinitySeed -> ShellSnackbar.show(template.replace("\u0000", seed.title)) } }
+}
+
 /** Shows the Infinity sheet when it is open; put one in every top-level surface. */
 @Composable
 internal fun InfinitySheetHost() {
@@ -364,14 +436,48 @@ internal fun InfinityWhyLabel(songId: String, modifier: Modifier = Modifier, col
     val text = when (why) {
         InfinityWhy.Familiar -> stringResource(Res.string.shell_inf_why_familiar)
         InfinityWhy.ForYou -> stringResource(Res.string.shell_inf_why_for_you)
-        is InfinityWhy.Genre -> stringResource(Res.string.shell_inf_why_genre, genreName(why.id).uppercase())
-        is InfinityWhy.MoreLike -> stringResource(if (why.liked) Res.string.shell_inf_why_more_like else Res.string.shell_inf_why_more_like_kept, why.title.uppercase())
+        is InfinityWhy.Genre -> stringResource(Res.string.shell_inf_why_genre, genreName(why.id))
+        is InfinityWhy.MoreLike -> stringResource(if (why.liked) Res.string.shell_inf_why_more_like else Res.string.shell_inf_why_more_like_kept, why.title)
+        is InfinityWhy.Seed ->
+            if (why.start) stringResource(Res.string.shell_inf_why_seed_start) else stringResource(Res.string.shell_inf_why_seed, why.title)
     }
-    IndexLabel(text, modifier, color = color)
+    // The song or seed title keeps its own casing; the label's words are capitals in the string itself.
+    IndexLabel(text, modifier, color = color, caps = why !is InfinityWhy.MoreLike && why !is InfinityWhy.Seed)
 }
 
+/** "Tuned by 1 like and 2 passes": each count picks its own plural form. */
 @Composable
-internal fun genreName(id: String): String = genreRes(id)?.let { stringResource(it) } ?: id
+internal fun infinityTunedLine(likes: Int, passes: Int): String =
+    stringResource(
+        Res.string.shell_inf_tuned,
+        pluralStringResource(Res.plurals.shell_inf_tuned_likes, likes, likes),
+        pluralStringResource(Res.plurals.shell_inf_tuned_passes, passes, passes),
+    )
+
+/** "From Blinding Lights": what the playing mix started from. Nothing for a mix of the whole taste. */
+@Composable
+internal fun InfinitySeedLine(modifier: Modifier = Modifier, color: Color = Shell.colors.accent) {
+    val state by TurtleBridge.infinity.collectAsState()
+    val seed = state.seed ?: return
+    Text(
+        stringResource(Res.string.shell_inf_seed_from, seed.title),
+        style = Shell.type.bodySmall,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+/** A pick's name: Turtle's own for its fixed genres and moods, YouTube's for a category. */
+@Composable
+internal fun genreName(id: String): String {
+    if (InfinityCategories.isCategory(id)) {
+        val titles = TurtleBridge.infinity.collectAsState().value.genreTitles
+        return titles[id] ?: id
+    }
+    return genreRes(id)?.let { stringResource(it) } ?: id
+}
 
 private fun genreRes(id: String): StringResource? = when (id) {
         "pop" -> Res.string.shell_genre_pop
@@ -427,29 +533,74 @@ internal fun ShellInfinitySheet() = ShellTheme {
     var picks by remember(state.configured) { mutableStateOf(state.genres.toSet()) }
     val playing = ShellQueue.activeTitle(controller.state.value) == mixTitle
     val close = { ShellInfinity.sheetOpen = false }
+    // YouTube's own Moods & genres, as Explore loads them; Turtle's fixed chips when the page is not there.
+    val moods = rememberMoodsState(true)
+    val groups = moods.data?.groups.orEmpty().filter { it.items.isNotEmpty() }
+    val shownCategories = remember(groups) { groups.flatMap { g -> g.items.map { TurtleBridge.infinityCategory(it) } }.associateBy { it.id } }
+    val shown = if (shownCategories.isNotEmpty()) shownCategories.keys.toList() else InfinityGenres.all.map { it.id }
+    // Picks the chips on show do not hold: Turtle's own while YouTube's page shows, or a category it no longer offers.
+    val yours = (state.genres + picks).distinct().filter { it !in shown }
+    val toggle = { id: String -> picks = if (id in picks) picks - id else picks + id }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize()) {
             ShellBottomSheet(visible = true, onDismiss = close) {
-                Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        InfinityCube(emptyList(), playing = playing, modifier = Modifier.width(56.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(Res.string.shell_inf_sheet_title), style = Shell.type.headline.copy(fontSize = Shell.type.headline.fontSize * 0.85f), color = c.ink)
-                            Text(stringResource(Res.string.shell_inf_sheet_body), style = Shell.type.bodySmall, color = c.ink2)
+                Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).padding(horizontal = 8.dp)) {
+                    // The picks scroll; Start stays pinned under them, so it is on screen after any pick.
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InfinityCube(emptyList(), playing = playing, modifier = Modifier.width(56.dp))
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(Res.string.shell_inf_sheet_title), style = Shell.type.headline.copy(fontSize = Shell.type.headline.fontSize * 0.85f), color = c.ink)
+                                Text(stringResource(Res.string.shell_inf_sheet_body), style = Shell.type.bodySmall, color = c.ink2)
+                            }
                         }
+                        if (playing && state.seed != null) {
+                            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                InfinitySeedLine(Modifier.weight(1f).padding(start = 4.dp))
+                                val dropLabel = stringResource(Res.string.shell_inf_seed_drop)
+                                Box(
+                                    Modifier.height(48.dp).clip(CircleShape).background(c.surface2)
+                                        .shellPressable({
+                                            close()
+                                            ShellInfinity.dropSeed(controller)
+                                        }, label = dropLabel, focusShape = CircleShape)
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text(dropLabel, style = Shell.type.body, color = c.ink) }
+                            }
+                        }
+                        TuningLine(state.likes, state.passes, state.weights, picks)
+                        if (yours.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            IndexLabel(stringResource(Res.string.shell_inf_your_picks))
+                            Spacer(Modifier.height(8.dp))
+                            ChipFlow(yours, picks, onToggle = toggle)
+                        }
+                        if (shownCategories.isNotEmpty()) {
+                            groups.forEach { group ->
+                                Spacer(Modifier.height(16.dp))
+                                group.title?.let {
+                                    IndexLabel(it)
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                val ids = group.items.map { TurtleBridge.infinityCategory(it).id }
+                                val titles = group.items.associate { TurtleBridge.infinityCategory(it).id to it.title }
+                                ChipFlow(ids, picks, label = { titles[it] ?: it }, onToggle = toggle)
+                            }
+                        } else {
+                            Spacer(Modifier.height(16.dp))
+                            IndexLabel(stringResource(Res.string.shell_inf_genres))
+                            Spacer(Modifier.height(8.dp))
+                            ChipFlow(InfinityGenres.all.filter { !it.mood }.map { it.id }, picks, onToggle = toggle)
+                            Spacer(Modifier.height(16.dp))
+                            IndexLabel(stringResource(Res.string.shell_inf_moods))
+                            Spacer(Modifier.height(8.dp))
+                            ChipFlow(InfinityGenres.all.filter { it.mood }.map { it.id }, picks, onToggle = toggle)
+                        }
+                        SteerCard(c.surface2, modifier = Modifier.padding(top = 12.dp))
+                        if (state.configured || state.likes + state.passes > 0) StartFresh { picks = emptySet() }
                     }
-                    TuningLine(state.likes, state.passes, state.weights, picks)
-                    Spacer(Modifier.height(16.dp))
-                    IndexLabel(stringResource(Res.string.shell_inf_genres))
-                    Spacer(Modifier.height(8.dp))
-                    ChipFlow(InfinityGenres.all.filter { !it.mood }.map { it.id }, picks) { id -> picks = if (id in picks) picks - id else picks + id }
-                    Spacer(Modifier.height(16.dp))
-                    IndexLabel(stringResource(Res.string.shell_inf_moods))
-                    Spacer(Modifier.height(8.dp))
-                    ChipFlow(InfinityGenres.all.filter { it.mood }.map { it.id }, picks) { id -> picks = if (id in picks) picks - id else picks + id }
-                    SteerCard(c.surface2, modifier = Modifier.padding(top = 12.dp))
-                    if (state.configured || state.likes + state.passes > 0) StartFresh { picks = emptySet() }
                     if (picks.isEmpty()) {
                         Text(stringResource(Res.string.shell_inf_none_picked), style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
                     }
@@ -462,11 +613,12 @@ internal fun ShellInfinitySheet() = ShellTheme {
                         }
                         val label = stringResource(if (playing) Res.string.shell_inf_update else Res.string.shell_inf_start)
                         Box(
-                            Modifier.weight(1f).height(52.dp)
+                            // On a TV the remote starts on Start, so OK twice from Home plays the mix.
+                            Modifier.weight(1f).height(52.dp).tvStartFocus()
                                 .shellPressable({
-                                    val chosen = InfinityGenres.all.map { it.id }.filter { it in picks }
+                                    val chosen = orderedInfinityPicks(yours + shown, picks, state.genres)
                                     close()
-                                    ShellInfinity.applyPicks(controller, chosen, mixTitle, playing)
+                                    ShellInfinity.applyPicks(controller, chosen, mixTitle, playing, chosen.mapNotNull { shownCategories[it] })
                                 }, label = label, focusShape = CircleShape)
                                 .drawBehind { drawRoundRect(c.accent, cornerRadius = CornerRadius(size.height / 2)) },
                             contentAlignment = Alignment.Center,
@@ -489,7 +641,7 @@ private fun TuningLine(likes: Int, passes: Int, weights: Map<String, Double>, pi
     val c = Shell.colors
     val leaning = weights.filter { it.key in picks && it.value >= LEANING_AT }.entries.sortedByDescending { it.value }.take(2).map { it.key }
     val parts = buildList {
-        if (likes + passes > 0) add(stringResource(Res.string.shell_inf_tuned, likes, passes))
+        if (likes + passes > 0) add(infinityTunedLine(likes, passes))
         if (leaning.isNotEmpty()) add(stringResource(Res.string.shell_inf_leaning, leaning.map { genreName(it) }.joinToString(", ")))
     }
     AnimatedVisibility(parts.isNotEmpty(), enter = fadeIn(ShellMotion.emphasized()), exit = fadeOut(ShellMotion.exit())) {
@@ -503,9 +655,15 @@ private fun TuningLine(likes: Int, passes: Int, weights: Map<String, Double>, pi
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChipFlow(ids: List<String>, picks: Set<String>, onToggle: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ids.forEach { id -> GenreChip(genreName(id), id in picks) { onToggle(id) } }
+private fun ChipFlow(
+    ids: List<String>,
+    picks: Set<String>,
+    label: @Composable (String) -> String = { genreName(it) },
+    onToggle: (String) -> Unit,
+) {
+    // Each chip's 48 dp touch target already spaces the rows.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        ids.forEach { id -> GenreChip(label(id), id in picks) { onToggle(id) } }
     }
 }
 
@@ -515,7 +673,7 @@ private fun GenreChip(label: String, on: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(if (on) c.accent else c.surface2, ShellMotion.emphasized())
     val fg by animateColorAsState(if (on) c.onAccent else c.ink, ShellMotion.emphasized())
     Row(
-        Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
+        Modifier.minimumInteractiveComponentSize().height(36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
             .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

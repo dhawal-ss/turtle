@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Right now card on Home: its subtitle says why it holds these songs. The title (Weekday morning) comes from the bridge. -->
+    <string name="shell_right_now_why_weekday_night">What you play on weekday nights</string>
+    <string name="shell_right_now_why_weekday_morning">What you play on weekday mornings</string>
+    <string name="shell_right_now_why_weekday_afternoon">What you play on weekday afternoons</string>
+    <string name="shell_right_now_why_weekday_evening">What you play on weekday evenings</string>
+    <string name="shell_right_now_why_weekend_night">What you play on weekend nights</string>
+    <string name="shell_right_now_why_weekend_morning">What you play on weekend mornings</string>
+    <string name="shell_right_now_why_weekend_afternoon">What you play on weekend afternoons</string>
+    <string name="shell_right_now_why_weekend_evening">What you play on weekend evenings</string>
+    <!-- Right now's details page: what the mix is made of, then how often it changes. -->
+    <string name="shell_mix_about_right_now">Artists you play more at this time of day than at other times.</string>
+    <string name="shell_mix_refresh_right_now">Changes with the time of day</string>
+</resources>

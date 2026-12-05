@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
@@ -90,6 +92,7 @@ import com.metrolist.shared.ui.settings.SettingsPageRegistration
 import com.metrolist.shared.ui.settings.SettingsPlatform
 import com.metrolist.shared.ui.settings.SettingsUiRegistry
 import com.metrolist.shared.ui.settings.SharedSettingsHost
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import com.metrolist.shared.generated.resources.Res as SharedRes
 
@@ -154,7 +157,7 @@ private fun ShellSettingsContent(slot: SettingsScreenSlot) {
     val expanded = !host.singlePane && with(LocalDensity.current) { containerWidth.toDp() >= 840.dp }
     val ground = if (ShellPlatform.desktop) c.panel else c.ground
     val previousPageId = pageStack.dropLast(1).lastOrNull()?.toPageId()
-    Box(slot.modifier.fillMaxSize().background(ground).onSizeChanged { containerWidth = it.width }) {
+    Box(slot.modifier.fillMaxSize().background(ground).tvPage().onSizeChanged { containerWidth = it.width }) {
         if (expanded) {
             val firstPageId = registry.pages.firstOrNull { !it.custom }?.id
             val detailPageId = selectedPageId ?: firstPageId
@@ -304,7 +307,7 @@ private fun SettingsHome(
         ) {
             item(key = "title", contentType = "title") { ShellSettingsLargeTitle(title) }
             item(key = "search", contentType = "search") {
-                ShellSettingsSearchField(query, { query = it }, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
+                if (!isTv()) ShellSettingsSearchField(query, { query = it }, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
             }
             if (query.isBlank()) {
                 settingsRootGroups(registry, host, selectedPageId = null, compact = false, onPageSelected = onPageSelected)
@@ -337,7 +340,7 @@ private fun SettingsSidebar(
             color = c.ink,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 16.dp).semantics { heading() },
         )
-        ShellSettingsSearchField(query, { query = it }, Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp))
+        if (!isTv()) ShellSettingsSearchField(query, { query = it }, Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + host.bottomContentPadding)) {
             if (query.isBlank()) {
                 settingsRootGroups(registry, host, selectedPageId, compact = true, onPageSelected = onPageSelected)
@@ -385,7 +388,7 @@ private fun LazyListScope.settingsSearchResults(
         return
     }
     item(key = "results-label", contentType = "header") {
-        IndexLabel(stringResource(Res.string.shell_set_results, hits.size), Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp))
+        IndexLabel(pluralStringResource(Res.plurals.shell_set_results, hits.size, hits.size),Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp))
     }
     itemsIndexed(hits, key = { _, hit -> "hit:${hit.page.id.name}:${hit.item?.id}" }, contentType = { _, _ -> "hit" }) { index, hit ->
         SettingsSearchHitRow(hit, query, first = index == 0) { onSearchHit(hit.page.id, hit.item?.id) }

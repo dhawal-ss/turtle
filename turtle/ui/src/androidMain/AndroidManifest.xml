@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the app. Turtle's own components live here so upstream's manifest stays untouched. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!--
+            The phone's half of signing a TV in (TvSignInActivity). The page a TV serves opens it
+            with a turtle-tv: link. It is exported because a browser has to be able to start it; it
+            sends nothing until its owner has read what it will do and confirmed.
+        -->
+        <activity
+            android:name="app.turtleplayer.ui.TvSignInActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="turtle-tv" android:host="signin" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

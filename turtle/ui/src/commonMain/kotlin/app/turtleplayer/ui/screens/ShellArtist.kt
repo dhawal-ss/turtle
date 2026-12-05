@@ -65,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.turtleplayer.bridge.InfinitySeed
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
@@ -76,7 +78,11 @@ import app.turtleplayer.ui.components.ShellChip
 import app.turtleplayer.ui.components.cardHover
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvStartFocus
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_inf_from_artist
+import app.turtleplayer.ui.generated.resources.shell_infinity_title
 import app.turtleplayer.ui.generated.resources.shell_artist_about
 import app.turtleplayer.ui.generated.resources.shell_artist_back
 import app.turtleplayer.ui.generated.resources.shell_artist_blocked
@@ -121,6 +127,7 @@ import com.metrolist.shared.model.isVideoShelf
 import com.metrolist.shared.settings.displayTitle
 import com.metrolist.shared.turtle.ArtistPageSlot
 import com.metrolist.shared.ui.components.CollectionPreviews
+import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.components.RefreshIndicator
 import com.metrolist.shared.ui.menu.onSecondaryClick
 import com.metrolist.shared.utils.isPullToRefreshSupported
@@ -208,12 +215,14 @@ fun ShellArtistPage(slot: ArtistPageSlot) = ShellTheme {
     val shelves = remember(slot.sections, slot.sectionBrowseIds, slot.loadableSections) {
         artistShelves(slot.sections, slot.sectionBrowseIds, slot.loadableSections)
     }
-    Box(slot.modifier.fillMaxSize().background(ground)) {
+    Box(slot.modifier.fillMaxSize().background(ground).tvPage()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val desktop = ShellPlatform.desktop
             val wide = maxWidth > 840.dp
             val heroHeight = when {
                 desktop -> 340.dp
+                // A TV is short: a hero the phone's size would leave no room for the songs under it.
+                isTv() -> 220.dp
                 constraints.hasBoundedHeight -> maxOf(maxHeight * 0.42f, 280.dp)
                 else -> 360.dp
             }
@@ -296,7 +305,9 @@ private fun ArtistList(
         if (failed) {
             item(key = "error", contentType = "error") { ArtistMessage(errorTitle, errorBody, slot.onRefresh, gutter) }
         } else {
-            item(key = "actions", contentType = "actions") { ArtistActions(slot, artist, placeholder, gutter) }
+            item(key = "actions", contentType = "actions") {
+                ArtistActions(slot, artist, placeholder, gutter, popular = shelves.firstOrNull { it.kind == ArtistShelfKind.Popular }?.songs.orEmpty())
+            }
             val error = slot.errorMessage
             if (!placeholder && error != null) {
                 item(key = "error-inline", contentType = "error") { ArtistInlineError(error, slot.onRefresh, gutter) }
@@ -498,9 +509,12 @@ private fun audienceLine(artist: ArtistItem): String? {
  * Desktop: Play first, then shuffle, Follow, Radio and more (Spotify desktop).
  */
 @Composable
-private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder: Boolean, gutter: Dp) {
+private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder: Boolean, gutter: Dp, popular: List<SongItem> = emptyList()) {
     val c = Shell.colors
     val desktop = ShellPlatform.desktop
+    val controller = LocalPlaybackController.current
+    val mixTitle = stringResource(Res.string.shell_infinity_title)
+    val seedFailed = rememberSeedFailed()
     Column(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
         if (!placeholder) {
             audienceLine(artist)?.let {
@@ -515,6 +529,15 @@ private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder:
                 if (slot.showSubscribe) ArtistFollowPill(slot.isSubscribed, slot.subscribeSuccessCount, slot.onSubscribeClick)
             }
             val radio: @Composable () -> Unit = { ArtistRadioButton(slot.onMixClick, labeled = desktop) }
+            // An Infinity Mix seeded by the artist's popular songs; there is nothing to seed it until they load.
+            val infinity: @Composable () -> Unit = {
+                if (popular.isNotEmpty()) {
+                    GlyphButton(Glyphs.Infinity, stringResource(Res.string.shell_inf_from_artist), {
+                        val seed = InfinitySeed.artist(artist.title, popular)
+                        ShellInfinity.playFrom(controller, seed, mixTitle, onNothing = { seedFailed(seed) })
+                    }, c.ink2, size = 48.dp, iconSize = 22.dp)
+                }
+            }
             val more: @Composable () -> Unit = {
                 val onMenu = slot.onMenuClick
                 if (onMenu != null) GlyphButton(Glyphs.More, stringResource(Res.string.shell_artist_more), onMenu, c.ink2, size = 40.dp, iconSize = 22.dp)
@@ -524,7 +547,17 @@ private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder:
             }
             val play: @Composable () -> Unit = { ArtistPlayButton(slot.onPlayAllClick) }
             Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (desktop) {
+                // A TV reads left to right from Play, as the desktop does.
+                if (isTv()) {
+                    // Ways to play the artist, and nothing to manage: following and the menu stay on the phone.
+                    play()
+                    Spacer(Modifier.width(12.dp))
+                    shuffle()
+                    Spacer(Modifier.width(8.dp))
+                    radio()
+                    Spacer(Modifier.width(4.dp))
+                    infinity()
+                } else if (desktop) {
                     play()
                     Spacer(Modifier.width(12.dp))
                     shuffle()
@@ -533,11 +566,13 @@ private fun ArtistActions(slot: ArtistPageSlot, artist: ArtistItem, placeholder:
                     Spacer(Modifier.width(8.dp))
                     radio()
                     Spacer(Modifier.width(4.dp))
+                    infinity()
                     more()
                 } else {
                     follow()
                     Spacer(Modifier.width(6.dp))
                     radio()
+                    infinity()
                     more()
                     Spacer(Modifier.weight(1f))
                     shuffle()
@@ -577,7 +612,8 @@ private fun ArtistActionsPlaceholder() {
 private fun ArtistPlayButton(onClick: () -> Unit) {
     val c = Shell.colors
     Box(
-        Modifier.size(56.dp).clip(CircleShape).background(c.accent)
+        // A remote starts on Play.
+        Modifier.size(56.dp).tvStartFocus(once = true).clip(CircleShape).background(c.accent)
             .shellPressable(onClick, label = stringResource(Res.string.shell_artist_play), focusShape = CircleShape),
         contentAlignment = Alignment.Center,
     ) { PlayGlyph(c.onAccent, 24.dp) }
@@ -739,7 +775,8 @@ private fun ArtistPopularRow(song: SongItem, rank: Int, slot: ArtistPageSlot, gu
                         modifier = Modifier.width(48.dp).padding(start = 8.dp),
                     )
                 }
-                Box(Modifier.graphicsLayer { alpha = if (showSide) 1f else 0f }) {
+                // One stop per row for a remote: the row plays.
+                if (!isTv()) Box(Modifier.graphicsLayer { alpha = if (showSide) 1f else 0f }) {
                     GlyphButton(Glyphs.More, stringResource(Res.string.shell_artist_item_more, song.title), menu, c.ink2, size = 40.dp, iconSize = 18.dp)
                 }
             }

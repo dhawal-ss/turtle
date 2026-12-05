@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Playback diagnostics (the drive log): Settings > Privacy > History -->
+    <string name="shell_set_drive_log">Clear playback diagnostics</string>
+    <string name="shell_set_drive_log_body">%1$s. A short log of recent playback, used to find out why music stopped: the song playing, and screen, Bluetooth and network changes. It stays on this device, is left out of backups, and is not written while listening history is paused.</string>
+    <string name="shell_set_drive_log_size_empty">Empty</string>
+    <string name="shell_set_drive_log_size_kb">%1$d KB</string>
+    <string name="shell_set_drive_log_size_mb">%1$d.%2$d MB</string>
+    <string name="shell_set_drive_log_confirm">Turtle deletes its playback diagnostics log from this device: the songs it noted as playing and the audio devices, screen and network changes around them. Your listening history, likes and playlists are not changed. This cannot be undone.</string>
+    <string name="shell_set_drive_log_action">Delete</string>
+    <string name="shell_set_drive_log_done">Playback diagnostics deleted</string>
+    <string name="shell_set_drive_log_failed">Could not delete the playback diagnostics. Try again.</string>
+</resources>

@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,10 +56,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import app.turtleplayer.ui.components.isTv
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,12 +81,22 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.taste.PlayPlace
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.Equalizer
+import app.turtleplayer.ui.components.HoverMoreButton
 import app.turtleplayer.ui.components.HoverPlayButton
+import app.turtleplayer.ui.generated.resources.shell_item_more
+import app.turtleplayer.ui.components.InfinityCube
+import app.turtleplayer.bridge.InfinitySeed
+import app.turtleplayer.ui.generated.resources.shell_infinity_title
+import app.turtleplayer.ui.generated.resources.shell_search_mood_mix
+import app.turtleplayer.ui.generated.resources.shell_search_mood_mix_body
+import com.metrolist.shared.ui.playback.LocalPlaybackController
 import app.turtleplayer.ui.components.ShellArt
 import app.turtleplayer.ui.components.cardHover
+import app.turtleplayer.ui.components.indexCase
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.ShellChip
 import app.turtleplayer.ui.components.shellPressable
@@ -91,6 +111,7 @@ import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.collectAsState
 import app.turtleplayer.ui.generated.resources.shell_clear_search
+import app.turtleplayer.ui.generated.resources.shell_search_identify
 import app.turtleplayer.ui.generated.resources.shell_filter_top
 import app.turtleplayer.ui.generated.resources.shell_genre_1
 import app.turtleplayer.ui.generated.resources.shell_genre_2
@@ -153,6 +174,8 @@ import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.turtle.SearchSlot
+import com.metrolist.shared.ui.navigation.LocalNavigator
+import com.metrolist.shared.ui.navigation.Screen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.StringResource
@@ -195,8 +218,9 @@ private const val TYPING_HISTORY_ROWS = 3
 fun ShellSearch(slot: SearchSlot) = ShellTheme {
     val c = Shell.colors
     val s = slot.uiState
-    BoxWithConstraints(slot.modifier.fillMaxSize().background(LocalShellGround.current ?: c.ground)) {
+    BoxWithConstraints(slot.modifier.fillMaxSize().background(LocalShellGround.current ?: c.ground).tvPage()) {
         val wide = maxWidth > 840.dp
+        val tv = isTv()
         val listState = rememberLazyListState()
         // A new search or filter starts at the top; coming back to the same results keeps the place.
         val resultsKey = if (s.isQuerySubmitted) "${s.query}\u0000${s.selectedFilter}" else null
@@ -225,6 +249,14 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
         }
         val local = localPage?.takeIf { it.query == s.query && it.connected == network.connected && it.unreachable == unreachable && s.isQuerySubmitted }
             ?.page?.summaries.orEmpty()
+        // A submitted query Turtle's engine reads as a mood phrase ("rainy sunday jazz") can start an Infinity Mix.
+        // Parsed on device; tagged with its query, so a late answer never shows under another one.
+        val moodAnswer by produceState<Pair<String, String?>?>(null, s.query, s.isQuerySubmitted) {
+            value = null
+            val q = s.query
+            if (s.isQuerySubmitted && q.isNotBlank()) value = q to TurtleBridge.infinityMoodPhrase(q)
+        }
+        val moodPhrase = moodAnswer?.takeIf { it.first == s.query && s.isQuerySubmitted }?.second
         val online = s.searchSummary?.summaries.orEmpty()
         // Whether upstream built this page offline, read when it lands: the view model re-derives
         // searchSummary (block lists) but sets unfilteredSearchSummary only when a search completes. The
@@ -341,7 +373,9 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                         SectionTitle(stringResource(Res.string.shell_vibes_title))
                         VibeChips(slot)
                     }
-                    item(key = "browse") {
+                    // Not on a TV: a category opens upstream's own page, where the remote has no focus mark and
+                    // cannot reach the tiles. The vibes above and the Infinity sheet cover moods and genres there.
+                    if (!tv) item(key = "browse") {
                         val openBrowse = rememberOpenBrowse()
                         Row(verticalAlignment = Alignment.Bottom) {
                             Box(Modifier.weight(1f)) { SectionTitle(stringResource(Res.string.shell_browse_all)) }
@@ -445,28 +479,35 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                         }
                         else -> {
                             var n = 0
+                            // A mood phrase leads with the mix it can start; the results follow.
+                            val phrase = moodPhrase?.takeIf { network.connected }
+                            if (phrase != null) {
+                                n = 1
+                                item(key = "mood_mix") { MoodMixCard(phrase, wide, Modifier.padding(top = 14.dp).rise("mood_mix", 0, risen)) }
+                            }
+                            val lead = n
                             if (top != null && songsBeside != null) {
-                                n = 1 + minOf(4, songsBeside.items.size)
+                                n = lead + 1 + minOf(4, songsBeside.items.size)
                                 // Spotify's desktop shape: the top result beside the first four songs.
                                 item(key = "top") {
                                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Column(Modifier.weight(0.42f)) {
                                             SectionTitle(stringResource(Res.string.shell_top_result))
-                                            TopResultCard(top, slot, wide, Modifier.weight(1f).rise("top:${top.id}", 0, risen))
+                                            TopResultCard(top, slot, wide, Modifier.weight(1f).rise("top:${top.id}", lead, risen))
                                         }
                                         Column(Modifier.weight(0.58f)) {
                                             SectionTitle(sectionTitle(songsBeside), start = 0.dp)
                                             songsBeside.items.take(4).forEachIndexed { i, item ->
-                                                ResultRow(item, slot, compact = true, modifier = Modifier.rise("sb:${item.id}", i + 1, risen))
+                                                ResultRow(item, slot, compact = true, modifier = Modifier.rise("sb:${item.id}", lead + i + 1, risen))
                                             }
                                         }
                                     }
                                 }
                             } else if (top != null) {
-                                n = 1
+                                n = lead + 1
                                 item(key = "top") {
                                     SectionTitle(stringResource(Res.string.shell_top_result))
-                                    TopResultCard(top, slot, wide, Modifier.rise("top:${top.id}", 0, risen))
+                                    TopResultCard(top, slot, wide, Modifier.rise("top:${top.id}", lead, risen))
                                 }
                             }
                             sections.forEachIndexed { si, summary ->
@@ -498,10 +539,12 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
 
 /**
  * H-Motion's rise: fade in and lift 10dp, 300ms emphasized, staggered 80 + i×40ms. Only the first
- * [RISE_COUNT] results animate, and each key only once per result set ([risen]).
+ * [RISE_COUNT] results animate, and each key only once per result set ([risen]). In place under
+ * reduced motion.
  */
 @Composable
 private fun Modifier.rise(key: Any, index: Int, risen: MutableSet<Any>): Modifier {
+    if (Shell.reducedMotion) return this
     val progress = remember(key) { Animatable(if (index < RISE_COUNT && risen.add(key)) 0f else 1f) }
     LaunchedEffect(key) {
         if (progress.value < 1f) {
@@ -518,14 +561,30 @@ private fun Modifier.rise(key: Any, index: Int, risen: MutableSet<Any>): Modifie
 private fun SearchField(slot: SearchSlot) {
     val c = Shell.colors
     val q = slot.uiState.query
-    val ring by animateColorAsState(if (q.isNotEmpty()) c.accent else c.accent.copy(alpha = 0f), tween(200, easing = ShellMotion.Emphasized))
+    // A TV shows where the remote is: the ring is also the field's focus mark there.
+    val tv = isTv()
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val ring by animateColorAsState(if (q.isNotEmpty() || (tv && focused)) c.accent else c.accent.copy(alpha = 0f), tween(200, easing = ShellMotion.Emphasized))
     val textStyle = Shell.type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium)
     val hint = stringResource(Res.string.shell_search_hint)
+    // Song recognition is upstream's Android route (Screen.Recognition, which asks for the microphone
+    // itself); desktop registers no such route, so the button stays off there.
+    // A TV has no microphone to hear a song with, so it gets no button either.
+    val navigator = if (ShellPlatform.desktop || tv) null else LocalNavigator.current
+    val identify: (() -> Unit)? = navigator?.let { { it.navigate(Screen.Recognition) } }
+    // Upstream asks for focus whenever its search screen opens or comes back from results
+    // (SearchScreen's hasRequestedInitialFocus). On a phone that raised the keyboard over the tab bar
+    // and half of Browse all as soon as the tab opened. There its requester is parked on an empty
+    // box, where a request finds nothing to focus, and the field takes focus only from the listener:
+    // a tap, Tab or a screen reader's click. Desktop has no on-screen keyboard and keeps upstream's.
+    val parked = !ShellPlatform.desktop
+    if (parked) Box(Modifier.focusRequester(slot.focusRequester))
     // The ring sits just outside the field, like H-Search's box-shadow: a 2dp border around a 2dp gap.
     Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().border(2.dp, ring, RoundedCornerShape(10.dp)).padding(2.dp)) {
         Row(
             Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(c.ink)
-                .padding(start = 12.dp, end = if (q.isEmpty()) 12.dp else 0.dp),
+                .padding(start = 12.dp, end = if (q.isEmpty() && identify == null) 12.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Glyph(Glyphs.Search, c.ground, 22.dp)
@@ -541,11 +600,32 @@ private fun SearchField(slot: SearchSlot) {
                     cursorBrush = SolidColor(c.ground),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { slot.onSearch(q) }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(slot.focusRequester).semantics { contentDescription = hint },
+                    modifier = Modifier.fillMaxWidth().then(if (parked) Modifier else Modifier.focusRequester(slot.focusRequester))
+                        .then(
+                            if (!tv) {
+                                Modifier
+                            } else {
+                                // A text field keeps the arrow keys for its cursor, which leaves a remote stuck in it.
+                                // Up and Down always move on; Left does while there is nothing to move the cursor through.
+                                Modifier.onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent { event ->
+                                    val move = when (event.key) {
+                                        Key.DirectionDown -> FocusDirection.Down
+                                        Key.DirectionUp -> FocusDirection.Up
+                                        Key.DirectionLeft -> FocusDirection.Left.takeIf { q.isEmpty() }
+                                        else -> null
+                                    }
+                                    if (move != null && event.type == KeyEventType.KeyDown) focusManager.moveFocus(move)
+                                    move != null
+                                }
+                            },
+                        )
+                        .semantics { contentDescription = hint },
                 )
             }
             if (q.isNotEmpty()) {
                 GlyphButton(Glyphs.Close, stringResource(Res.string.shell_clear_search), { slot.onQueryChange("") }, c.ground, size = 48.dp, iconSize = 16.dp)
+            } else if (identify != null) {
+                GlyphButton(Glyphs.Identify, stringResource(Res.string.shell_search_identify), identify, c.ground, size = 48.dp, iconSize = 20.dp)
             }
         }
     }
@@ -586,12 +666,12 @@ private fun Message(title: String, hint: String?, action: @Composable () -> Unit
     }
 }
 
-/** Six placeholder rows pulsing while the first results load. */
+/** Six placeholder rows pulsing while the first results load (held at 0.75 under reduced motion). */
 @Composable
 private fun SkeletonRows() {
     val c = Shell.colors
-    val pulse = rememberInfiniteTransition()
-    val alpha by pulse.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse))
+    val pulse = if (Shell.reducedMotion) null else rememberInfiniteTransition()
+    val alpha by if (pulse == null) remember { mutableFloatStateOf(0.75f) } else pulse.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse))
     val label = stringResource(Res.string.shell_search_loading)
     Column(Modifier.fillMaxWidth().semantics { contentDescription = label }.graphicsLayer { this.alpha = alpha }.padding(top = 8.dp)) {
         repeat(6) {
@@ -642,7 +722,7 @@ private fun TopResultCard(item: YTItem, slot: SearchSlot, wide: Boolean, modifie
     Box(
         modifier.padding(start = 16.dp).then(if (wide) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(end = 16.dp))
             .clip(RoundedCornerShape(8.dp)).background(bg).hoverable(hover)
-            .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) })
+            .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) }, onRightClick = { slot.onItemLongClick(item) })
             .padding(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -660,6 +740,42 @@ private fun TopResultCard(item: YTItem, slot: SearchSlot, wide: Boolean, modifie
         }
         // Touch has no hover, so a song's play button is always there (H-Search).
         if (isSong) HoverPlayButton(true, 52.dp, { playResult(slot, item) }, Modifier.align(Alignment.BottomEnd))
+        if (ShellPlatform.desktop) {
+            HoverMoreButton(hovered, stringResource(Res.string.shell_item_more, item.title), { slot.onItemLongClick(item) }, Modifier.align(Alignment.TopEnd))
+        }
+    }
+}
+
+/** "Start an Infinity Mix · From “rainy sunday jazz”": a mood phrase starts a mix seeded by it, in the top result's shape. */
+@Composable
+private fun MoodMixCard(phrase: String, wide: Boolean, modifier: Modifier = Modifier) {
+    val c = Shell.colors
+    val controller = LocalPlaybackController.current
+    val (hover, hovered) = rememberHover()
+    val bg by animateColorAsState(if (hovered) c.surface3 else c.surface2, ShellMotion.emphasized())
+    val mixTitle = stringResource(Res.string.shell_infinity_title)
+    val label = stringResource(Res.string.shell_search_mood_mix)
+    val seedFailed = rememberSeedFailed()
+    val start = {
+        val seed = InfinitySeed.phrase(phrase)
+        ShellInfinity.playFrom(controller, seed, mixTitle, onNothing = { seedFailed(seed) })
+    }
+    Box(
+        modifier.padding(start = 16.dp, end = 16.dp).then(if (wide) Modifier.widthIn(max = 760.dp) else Modifier).fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp)).background(bg).hoverable(hover)
+            .shellPressable(start, label = label)
+            .padding(16.dp),
+    ) {
+        Row(Modifier.padding(end = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+            InfinityCube(emptyList(), playing = false, modifier = Modifier.width(56.dp))
+            Spacer(Modifier.width(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, style = Shell.type.title.copy(fontWeight = FontWeight.Bold), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(Res.string.shell_search_mood_mix_body, phrase), style = Shell.type.bodySmall, color = c.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        // Touch has no hover, so the play button is always there, as on the top result.
+        HoverPlayButton(true, 52.dp, start, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -673,7 +789,7 @@ private fun ResultRow(item: YTItem, slot: SearchSlot, compact: Boolean = false, 
     val artSize = if (compact) 44.dp else 48.dp
     Row(
         modifier.fillMaxWidth().padding(horizontal = if (compact) 0.dp else 8.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(hover)
-            .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) })
+            .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) }, onRightClick = { slot.onItemLongClick(item) })
             .padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -711,6 +827,10 @@ private fun ResultRow(item: YTItem, slot: SearchSlot, compact: Boolean = false, 
             Spacer(Modifier.width(16.dp))
             Text(formatTime(seconds * 1000), style = Shell.type.bodySmall, color = c.ink2)
         }
+        if (ShellPlatform.desktop) {
+            Spacer(Modifier.width(8.dp))
+            HoverMoreButton(hovered, stringResource(Res.string.shell_item_more, item.title), { slot.onItemLongClick(item) })
+        }
     }
 }
 
@@ -719,7 +839,7 @@ private fun ResultRow(item: YTItem, slot: SearchSlot, compact: Boolean = false, 
 private fun LikedBadge() {
     val c = Shell.colors
     Text(
-        stringResource(Res.string.shell_search_liked_badge).uppercase(),
+        indexCase(stringResource(Res.string.shell_search_liked_badge), LocalLocale.current),
         style = Shell.type.index.copy(fontSize = 10.sp, letterSpacing = 0.04.em),
         color = c.accent,
         maxLines = 1,
@@ -737,7 +857,7 @@ private fun CardRow(items: List<YTItem>, slot: SearchSlot, wide: Boolean) {
             val (hover, hovered) = rememberHover()
             Column(
                 Modifier.hoverable(hover).cardHover(hovered).width(size)
-                    .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) }),
+                    .shellPressable({ playResult(slot, item) }, onLongClick = { slot.onItemLongClick(item) }, onRightClick = { slot.onItemLongClick(item) }),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box {

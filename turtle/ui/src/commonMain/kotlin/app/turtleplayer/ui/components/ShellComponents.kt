@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.currentCompositeKeyHashCode
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
@@ -50,9 +51,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.intl.Locale
+import androidx.compose.ui.text.toUpperCase
 import app.turtleplayer.ui.generated.resources.shell_dismiss
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,13 +99,16 @@ import app.turtleplayer.ui.generated.resources.shell_play
 import app.turtleplayer.ui.generated.resources.shell_sp_loading
 import org.jetbrains.compose.resources.stringResource
 import coil3.compose.AsyncImage
+import com.metrolist.shared.ui.menu.onSecondaryClick
+import com.metrolist.shared.ui.navigation.navigationPopupSource
 
 /**
  * Press feedback shared by every tappable Shell element: scale to 0.96 over the tap duration, a hand
  * cursor on desktop, and a lime focus ring in [focusShape] for keyboard users (H-Search's focus
  * language). [onLongClick] opens the item menu on phones, so cards never need `combinedClickable`;
  * screen readers announce it as [onLongClickLabel], which callers whose long press does something
- * else override. Tabs and chips pass [selected] so screen readers announce which one is on.
+ * else override. Tabs and chips pass [selected] so screen readers announce which one is on. A
+ * right-click runs [onRightClick] on desktop (usually the same item menu).
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -114,19 +121,30 @@ fun Modifier.shellPressable(
     selected: Boolean? = null,
     onClickLabel: String? = null,
     onLongClickLabel: String? = if (onLongClick != null) stringResource(Res.string.shell_more) else null,
+    onRightClick: (() -> Unit)? = null,
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(ShellMotion.TAP_MS, easing = ShellMotion.Emphasized))
+    // Across a room the mark has to carry further than it does at a desk, and show on lime too.
+    val mark =
+        when {
+            !focused -> Modifier
+            isTv() -> Modifier.tvFocusRing(focusShape, Shell.colors.accent, Shell.colors.ground)
+            else -> Modifier.border(2.dp, Shell.colors.accent, focusShape)
+        }
+    val remembered = if (isTv()) Modifier.tvRemembered(currentCompositeKeyHashCode) else Modifier
     return this
         .graphicsLayer { scaleX = scale; scaleY = scale }
-        .then(if (focused) Modifier.border(2.dp, Shell.colors.accent, focusShape) else Modifier)
+        .then(mark)
+        .then(remembered)
         .pointerHoverIcon(PointerIcon.Hand)
         .combinedClickable(
             interactionSource = interaction, indication = null, role = role, onClickLabel = onClickLabel,
             onLongClickLabel = onLongClickLabel, onLongClick = onLongClick, onClick = onClick,
         )
+        .onSecondaryClick(onRightClick)
         .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
 }
@@ -181,24 +199,45 @@ fun ShellChip(label: String, selected: Boolean?, onClick: () -> Unit, modifier: 
     }
 }
 
+/** Capitals for the mono index style, cased by [locale] so Turkish "i" becomes "İ", not "I". */
+internal fun indexCase(text: String, locale: Locale): String = text.toUpperCase(locale)
+
+/** Mono index label. [caps] off keeps the text's own casing, such as a song title inside it. */
 @Composable
-fun IndexLabel(text: String, modifier: Modifier = Modifier, color: Color = Shell.colors.index) {
-    Text(text.uppercase(), style = Shell.type.index, color = color, modifier = modifier)
+fun IndexLabel(text: String, modifier: Modifier = Modifier, color: Color = Shell.colors.index, caps: Boolean = true) {
+    Text(if (caps) indexCase(text, LocalLocale.current) else text, style = Shell.type.index, color = color, modifier = modifier)
 }
 
 @Composable
-fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
+fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null, modifier: Modifier = Modifier, actionLabel: String? = null) {
+    val hasAction = action != null && onAction != null
+    // With an action the end padding shrinks, so its text lines up with Search's See all.
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = if (hasAction) 8.dp else 16.dp), verticalAlignment = Alignment.Bottom) {
         Text(title, style = Shell.type.sectionTitle, color = Shell.colors.ink, modifier = Modifier.weight(1f).semantics { heading() })
         if (action != null && onAction != null) {
-            Text(action, style = Shell.type.label, color = Shell.colors.ink2, modifier = Modifier.shellPressable(onAction).padding(4.dp))
+            // A 48 dp target, as Search's See all; [actionLabel] names the section it acts on.
+            Box(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .shellPressable(onAction, label = actionLabel, focusShape = CircleShape).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(action, style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = Shell.colors.ink2)
+            }
         }
     }
 }
 
-/** Three bars bouncing out of phase: the "this is playing" mark. */
+/** Three bars bouncing out of phase: the "this is playing" mark. Still bars of three heights under reduced motion. */
 @Composable
 fun Equalizer(color: Color = Shell.colors.accent, height: Dp = 14.dp, modifier: Modifier = Modifier) {
+    if (Shell.reducedMotion) {
+        Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+            for (s in StillBars) {
+                Box(Modifier.width(3.dp).height(height).graphicsLayer { scaleY = s; transformOrigin = TransformOrigin(0.5f, 1f) }.background(color))
+            }
+        }
+        return
+    }
     val t = rememberInfiniteTransition()
     Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         repeat(3) { i ->
@@ -207,6 +246,9 @@ fun Equalizer(color: Color = Shell.colors.accent, height: Dp = 14.dp, modifier: 
         }
     }
 }
+
+/** The Equalizer's bar heights when it stands still. */
+private val StillBars = floatArrayOf(0.55f, 1f, 0.75f)
 
 /** Hover state for desktop micro-interactions (always false on touch screens). */
 @Composable
@@ -246,6 +288,25 @@ fun HoverPlayButton(visible: Boolean, size: Dp, onClick: () -> Unit, modifier: M
 }
 
 /**
+ * A row's "⋯" More button for desktop: a 48 dp target shown on hover or keyboard focus. It stays in
+ * the layout at alpha 0 otherwise, so rows don't re-flow and Tab still reaches it. The menu it opens
+ * anchors beside it.
+ */
+@Composable
+fun HoverMoreButton(visible: Boolean, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier.size(48.dp).onFocusChanged { focused = it.hasFocus }
+            .graphicsLayer { alpha = if (visible || focused) 1f else 0f }
+            .navigationPopupSource(CircleShape)
+            .shellPressable(onClick, label = label, focusShape = CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(Glyphs.More, Shell.colors.ink2, 18.dp)
+    }
+}
+
+/**
  * Spotify-style shortcut tile: art on the left, bold name, equalizer when it is what's playing. On
  * hover it lightens and, when it can play directly, shows a play button.
  */
@@ -265,7 +326,7 @@ fun ShortcutTile(
     androidx.compose.runtime.LaunchedEffect(hovered) { onHover(hovered) }
     val bg by animateColorAsState(if (hovered) c.surface3 else c.surface2, ShellMotion.emphasized())
     Row(
-        modifier.height(56.dp).clip(ShellShapes.Tile).background(bg).hoverable(source).shellPressable(onClick, onLongClick = onLongClick),
+        modifier.height(56.dp).clip(ShellShapes.Tile).background(bg).hoverable(source).shellPressable(onClick, onLongClick = onLongClick, onRightClick = onLongClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         art(Modifier.size(56.dp))
@@ -310,7 +371,7 @@ fun MixCard(
     Column(
         modifier.onFocusChanged { focusWithin = it.hasFocus }.hoverable(source).cardHover(hovered)
             .semantics { customActions = listOf(CustomAccessibilityAction(playLabel) { onPlay(); true }) }
-            .shellPressable(onOpen, label = title, onLongClick = onLongClick),
+            .shellPressable(onOpen, label = title, onLongClick = onLongClick, onRightClick = onLongClick).tvRingRoom(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(ShellShapes.Art).background(tint)) {
@@ -363,7 +424,7 @@ fun PlayPauseButton(
         else -> playLabel
     }
     Box(
-        modifier.size(size).clip(CircleShape).background(background).shellPressable(onClick, label = label),
+        modifier.size(size).clip(CircleShape).background(background).shellPressable(onClick, label = label, focusShape = CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         // Null while busy: no glyph under the spinner.

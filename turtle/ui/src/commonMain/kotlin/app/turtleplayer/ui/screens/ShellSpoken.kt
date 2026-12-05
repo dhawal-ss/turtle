@@ -52,6 +52,7 @@ import app.turtleplayer.ui.generated.resources.shell_sp_hours_minutes
 import app.turtleplayer.ui.generated.resources.shell_sp_minutes
 import app.turtleplayer.ui.generated.resources.shell_sp_sleep
 import app.turtleplayer.ui.generated.resources.shell_sp_sleep_end
+import app.turtleplayer.ui.generated.resources.shell_sp_video
 import app.turtleplayer.ui.generated.resources.shell_sp_sleep_off
 import app.turtleplayer.ui.generated.resources.shell_sp_speed
 import app.turtleplayer.ui.generated.resources.shell_sp_speed_value
@@ -279,6 +280,14 @@ fun SpokenWordControls(song: SongItem?, controller: PlaybackController, modifier
             ) {
                 Glyph(Glyphs.Sleep, if (sleepOn) c.accent else tint, 22.dp)
                 if (sleepOn) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(4.dp).clip(CircleShape).background(c.accent))
+            }
+            // Podcast episodes on phones: their video, on or off.
+            if (ShellPodcastVideo.offers(controller, song)) {
+                val videoOn = calm.isVideoModeActive
+                GlyphButton(
+                    Glyphs.Video, stringResource(Res.string.shell_sp_video), { ShellPodcastVideo.toggle(controller, controller.state.value) },
+                    if (videoOn) c.accent else tint, dot = videoOn, state = onOffState(videoOn),
+                )
             }
         }
         AnimatedVisibility(

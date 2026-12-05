@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shell Privacy: the row that opens Turtle's privacy policy (turtle/docs/privacy.md). Base English only; translations go in values-XX/. -->
+    <string name="shell_set_privacy_policy">Privacy policy</string>
+    <string name="shell_set_privacy_policy_link">Read the privacy policy</string>
+    <string name="shell_set_privacy_policy_body">What stays on this device, what Turtle sends off it, and who receives it.</string>
+</resources>

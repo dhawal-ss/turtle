@@ -98,6 +98,8 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.CheckGlyph
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
@@ -110,7 +112,13 @@ import app.turtleplayer.ui.components.ShellArt
 import app.turtleplayer.ui.components.cardHover
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvStartFocus
+import app.turtleplayer.bridge.InfinitySeed
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_inf_from_album
+import app.turtleplayer.ui.generated.resources.shell_inf_from_playlist
+import app.turtleplayer.ui.generated.resources.shell_infinity_title
 import app.turtleplayer.ui.generated.resources.shell_col_about
 import app.turtleplayer.ui.generated.resources.shell_col_add_song
 import app.turtleplayer.ui.generated.resources.shell_col_back
@@ -185,7 +193,6 @@ import com.metrolist.shared.ui.navigation.AlbumArtworkRole
 import com.metrolist.shared.ui.navigation.AlbumArtworkSource
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
 import com.metrolist.shared.ui.navigation.albumArtworkTransition
-import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.screens.playlistOrderControlsText
 import com.metrolist.shared.ui.utils.carouselScroll
 import com.metrolist.shared.ui.utils.desktopArrowScroll
@@ -249,6 +256,7 @@ private object CollectionGlyphs {
 @Composable
 fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
     val desktop = ShellPlatform.desktop
+    val tv = isTv()
     val playlist = slot.playlist
     val header = slot.header
     val loadingHeader = slot.loadingHeader
@@ -269,6 +277,16 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
     val onAddToLibrary = slot.onFavorite.takeUnless { playlist?.isEditable == true || playlist?.isLocal == true }
     val headerPlaylist = remember(playlist, slot.artworkSongs) { playlist?.withLocalArtwork(slot.artworkSongs) }
     val meta = playlistMeta(slot)
+    // A caller-owned search hands over only the matching songs, so the list isn't the whole playlist then.
+    val download =
+        rememberCollectionDownload(
+            key = playlist?.id,
+            songs = slot.songs,
+            downloadedIds = slot.downloadedSongIds,
+            listComplete = !slot.hasMoreSongs && (onSearchQueryChange == null || slot.searchQuery.isBlank()),
+            flaggedDownloaded = playlist?.isDownloaded == true,
+            onMore = slot.onMoreOptions,
+        )
 
     // Search, exactly as upstream: the caller may own the open state and the query, or leave both to us.
     var internalSearchOpen by remember(playlist?.id) { mutableStateOf(slot.searchQuery.isNotBlank()) }
@@ -311,7 +329,8 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
     }
 
     val headerIndex = if (header != null) 1 else 0
-    val showFindRow = loadingHeader == null && (orderControls != null || aboveOrderControls != null || slot.searchEnabled || isSearchOpen)
+    // A TV plays the list as it stands: no sorting, and no find field to type into with a remote.
+    val showFindRow = !tv && loadingHeader == null && (orderControls != null || aboveOrderControls != null || slot.searchEnabled || isSearchOpen)
     LaunchedEffect(isSearchOpen, activeListState, loadingHeader, displayedSongs.size) {
         if (isSearchOpen) activeListState.animateScrollToItem(headerIndex + 1)
     }
@@ -336,7 +355,28 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
     val findLabel = stringResource(Res.string.shell_col_find_playlist)
     // Read only in the header, so play/pause and song changes recompose the header alone.
     val calm = playback.rememberCalmState()
-    val markPlaylist: () -> Unit = { playlist?.id?.let { ShellQueue.markSource(it, slot.songs) } }
+    val markPlaylist: () -> Unit = { playlist?.let { ShellQueue.markSource(it.id, slot.songs, QueueSource.Playlist(it)) } }
+    // Plays started here carry the playlist, so "Don't learn from this playlist" can leave them out.
+    val learnPlaylist: () -> Unit = { playlist?.id?.let { TurtleBridge.attributePlaylist(it, slot.songs) } }
+    val onMore: (() -> Unit)? =
+        slot.onMoreOptions?.let { open ->
+            {
+                playlist?.let { ShellLearnMenu.arm(LearnTarget.Playlist(it.id, it.title, headerPlaylist?.thumbnail ?: it.thumbnail)) }
+                open()
+            }
+        }
+    val mixTitle = stringResource(Res.string.shell_infinity_title)
+    val infinityLabel = stringResource(Res.string.shell_inf_from_playlist)
+    val seedFailed = rememberSeedFailed()
+    val onInfinity: (() -> Unit)? =
+        if (slot.songs.isNotEmpty()) {
+            {
+                val seed = InfinitySeed.playlist(playlist?.title.orEmpty(), infinitySeedSample(slot.songs))
+                ShellInfinity.playFrom(playback, seed, mixTitle, onNothing = { seedFailed(seed) })
+            }
+        } else {
+            null
+        }
 
     CollectionFrame(
         modifier = slot.modifier,
@@ -353,63 +393,82 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
         if (header != null) item(key = "custom_header") { Box(itemModifier) { header() } }
 
         item(key = "header") {
-            Box(itemModifier) {
-                when {
-                    loadingHeader != null -> loadingHeader()
-                    playlist == null && slot.isLoading -> SkeletonHeader()
-                    else -> {
-                        val author = playlist?.author?.takeIf { it.isNotBlank() }
-                        val authorId = playlist?.authorId
-                        val byline: (@Composable () -> Unit)? =
-                            if (author != null) {
-                                {
-                                    AuthorLine(
-                                        name = author,
-                                        thumbnail = playlist?.authorThumbnail,
-                                        onClick = if (authorId != null && onArtistClick != null) ({ onArtistClick(authorId) }) else null,
-                                    )
+            // The "not learning from this playlist" note sits in the header's item, so no list index moves.
+            Column(itemModifier) {
+                Box(Modifier.fillMaxWidth()) {
+                    when {
+                        loadingHeader != null -> loadingHeader()
+                        playlist == null && slot.isLoading -> SkeletonHeader()
+                        else -> {
+                            val author = playlist?.author?.takeIf { it.isNotBlank() }
+                            val authorId = playlist?.authorId
+                            val byline: (@Composable () -> Unit)? =
+                                if (author != null) {
+                                    {
+                                        AuthorLine(
+                                            name = author,
+                                            thumbnail = playlist?.authorThumbnail,
+                                            onClick = if (authorId != null && onArtistClick != null) ({ onArtistClick(authorId) }) else null,
+                                        )
+                                    }
+                                } else {
+                                    null
                                 }
-                            } else {
-                                null
-                            }
-                        val description = playlist?.description?.takeIf { it.isNotBlank() }
-                        val now = calm.value
-                        val active = playlist != null && ShellQueue.isSourceActive(playlist.id, slot.songs, now)
-                        CollectionHeader(
-                            artKey = playlist?.id,
-                            kind = kind,
-                            title = playlist?.title.orEmpty(),
-                            cover = { m -> PlaylistCover(headerPlaylist, slot, m) },
-                            byline = byline,
-                            meta = meta,
-                            description = if (description != null) ({ Description(description, collapsedLines = 2) }) else null,
-                            actions =
-                                CollectionActions(
-                                    showPlayback = showPlayback,
-                                    playing = active && now.isPlaying,
-                                    busy = active && (now.isLoading || now.isReconnecting),
-                                    onPlay = {
-                                        if (active) {
-                                            playback.togglePlayPause()
-                                        } else {
+                            val description = playlist?.description?.takeIf { it.isNotBlank() }
+                            val now = calm.value
+                            val active = playlist != null && ShellQueue.isSourceActive(playlist.id, slot.songs, now)
+                            CollectionHeader(
+                                artKey = playlist?.id,
+                                kind = kind,
+                                title = playlist?.title.orEmpty(),
+                                cover = { m -> PlaylistCover(headerPlaylist, slot, m) },
+                                byline = byline,
+                                meta = offlineMeta(meta, download),
+                                description = if (description != null) ({ Description(description, collapsedLines = 2) }) else null,
+                                actions =
+                                    CollectionActions(
+                                        showPlayback = showPlayback,
+                                        playing = active && now.isPlaying,
+                                        busy = active && (now.isLoading || now.isReconnecting),
+                                        onPlay = {
+                                            if (active) {
+                                                playback.togglePlayPause()
+                                            } else {
+                                                markPlaylist()
+                                                learnPlaylist()
+                                                slot.onPlayAll()
+                                            }
+                                        },
+                                        onShuffle = {
                                             markPlaylist()
-                                            slot.onPlayAll()
-                                        }
-                                    },
-                                    onShuffle = {
-                                        markPlaylist()
-                                        slot.onShuffle()
-                                    },
-                                    isFavorite = slot.isFavorite,
-                                    onFavorite = onAddToLibrary,
-                                    onEdit = onEdit,
-                                    onAddSong = onAddSong,
-                                    onMore = slot.onMoreOptions,
-                                    onSmartShuffle = { ShellSmartShuffle.play(playback, slot.songs, playlist?.title.orEmpty(), playlist?.id, hasMore = slot.hasMoreSongs) },
-                                ),
-                        )
+                                            learnPlaylist()
+                                            slot.onShuffle()
+                                        },
+                                        isFavorite = slot.isFavorite,
+                                        onFavorite = onAddToLibrary,
+                                        onEdit = onEdit,
+                                        onAddSong = onAddSong,
+                                        onMore = onMore,
+                                        onSmartShuffle = {
+                                            ShellSmartShuffle.play(
+                                                playback,
+                                                slot.songs,
+                                                playlist?.title.orEmpty(),
+                                                playlist?.id,
+                                                hasMore = slot.hasMoreSongs,
+                                                playlistId = playlist?.id,
+                                                link = playlist?.let { QueueSource.Playlist(it) },
+                                            )
+                                        },
+                                        download = download,
+                                        onInfinity = onInfinity,
+                                        infinityLabel = infinityLabel,
+                                    ),
+                            )
+                        }
                     }
                 }
+                if (playlist != null && loadingHeader == null) NotLearnedNote(playlist.id)
             }
         }
 
@@ -445,7 +504,10 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
             val key = songKeys[index]
             val sourceIndex = displayedIndices?.get(index) ?: index
             val dragging = reorderMode && reorder.draggingKey == key
-            val onMenu = { slot.onTrackMenuClick(song, sourceIndex) }
+            val onMenu = {
+                ShellLearnMenu.arm(LearnTarget.Song(song))
+                slot.onTrackMenuClick(song, sourceIndex)
+            }
             val longClick: (() -> Unit)? =
                 when {
                     reorderMode -> null
@@ -475,6 +537,8 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
                         dragging = dragging,
                         onClick = {
                             markPlaylist()
+                            // A new attribution begins a new taste session: only for taps that start the playlist.
+                            if (!slot.selectionActive && !reorderMode && song.id != slot.currentSongId) learnPlaylist()
                             slot.onTrackClick(song, sourceIndex)
                         },
                         longClick = longClick,
@@ -514,7 +578,10 @@ fun ShellPlaylistPage(slot: PlaylistPageSlot) = ShellTheme {
             item(key = "suggestions_title") { SectionTitle(slot.text.suggestions, itemModifier) }
             itemsIndexed(suggestions, key = { index, song -> "suggestion_${song.id}_$index" }, contentType = { _, _ -> "suggestion" }) { index, song ->
                 val position = displayedSongs.size + index
-                val onMenu = { slot.onTrackMenuClick(song, position) }
+                val onMenu = {
+                    ShellLearnMenu.arm(LearnTarget.Song(song))
+                    slot.onTrackMenuClick(song, position)
+                }
                 Box(rowModifier) {
                     slot.trackContainer(song, true) {
                         TrackRow(
@@ -642,6 +709,7 @@ private fun AuthorLine(name: String, thumbnail: String?, onClick: (() -> Unit)?)
 @Composable
 fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
     val desktop = ShellPlatform.desktop
+    val tv = isTv()
     val playback = LocalPlaybackController.current
     val album = slot.album
     val header = slot.header
@@ -696,12 +764,36 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
     val rowModifier = itemModifier.padding(horizontal = 8.dp)
     val kind = album.type?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.shell_col_kind_album)
     val meta = albumMeta(album, slot.songs, withType = !desktop)
+    // Album pages carry the full track list.
+    val download =
+        rememberCollectionDownload(
+            key = album.id,
+            songs = slot.songs,
+            downloadedIds = slot.downloadedSongIds,
+            listComplete = true,
+            flaggedDownloaded = album.isDownloaded,
+            onMore = slot.onMoreOptions,
+        )
     val previewThumbnail = remember(album.id) { CollectionPreviews.album(album.id)?.thumbnail }
     val coverUrl = album.thumbnail ?: previewThumbnail
     val findLabel = stringResource(Res.string.shell_col_find_album)
     val numbersAreTracks = sort == PlaylistSongSort.ORIGINAL && effectiveQuery.isBlank()
     // Read only in the header, so play/pause and song changes recompose the header alone.
     val calm = playback.rememberCalmState()
+    // What the player's "Playing from" opens for a queue started here.
+    val albumLink = QueueSource.Album(album.id, album.title)
+    val mixTitle = stringResource(Res.string.shell_infinity_title)
+    val infinityLabel = stringResource(Res.string.shell_inf_from_album)
+    val seedFailed = rememberSeedFailed()
+    val onInfinity: (() -> Unit)? =
+        if (displayedSongs.isNotEmpty()) {
+            {
+                val seed = InfinitySeed.album(album.title, infinitySeedSample(displayedSongs))
+                ShellInfinity.playFrom(playback, seed, mixTitle, onNothing = { seedFailed(seed) })
+            }
+        } else {
+            null
+        }
 
     CollectionFrame(
         modifier = slot.modifier,
@@ -734,7 +826,7 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                         )
                     },
                     byline = if (album.artists.isNotEmpty()) ({ ArtistByline(album.artists, slot.onArtistClick) }) else null,
-                    meta = meta,
+                    meta = offlineMeta(meta, download),
                     description = null,
                     actions =
                         CollectionActions(
@@ -745,12 +837,12 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                                 if (albumActive) {
                                     playback.togglePlayPause()
                                 } else {
-                                    ShellQueue.markSource(album.id, slot.songs)
+                                    ShellQueue.markSource(album.id, slot.songs, albumLink)
                                     slot.onPlayAll(displayedSongs)
                                 }
                             },
                             onShuffle = {
-                                ShellQueue.markSource(album.id, slot.songs)
+                                ShellQueue.markSource(album.id, slot.songs, albumLink)
                                 slot.onShuffle(displayedSongs)
                             },
                             isFavorite = slot.isFavorite,
@@ -758,13 +850,16 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                             onEdit = null,
                             onAddSong = null,
                             onMore = slot.onMoreOptions,
-                            onSmartShuffle = { ShellSmartShuffle.play(playback, displayedSongs, album.title, album.id) },
+                            onSmartShuffle = { ShellSmartShuffle.play(playback, displayedSongs, album.title, album.id, link = albumLink) },
+                            download = download,
+                            onInfinity = onInfinity,
+                            infinityLabel = infinityLabel,
                         ),
                 )
             }
         }
 
-        if (slot.sortAvailable || slot.searchAvailable) {
+        if (!tv && (slot.sortAvailable || slot.searchAvailable)) {
             item(key = "order_controls") {
                 FindRow(
                     open = isSearchOpen,
@@ -803,7 +898,10 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                 item(key = "table_head") { TableHead(numbered = true, albumColumn = false, modifier = rowModifier) }
             }
             itemsIndexed(displayedSongs, key = { index, song -> "${song.id}_$index" }, contentType = { _, _ -> "song" }) { index, song ->
-                val onMenu = { slot.onTrackMenuClick(song) }
+                val onMenu = {
+                    ShellLearnMenu.arm(LearnTarget.Song(song))
+                    slot.onTrackMenuClick(song)
+                }
                 Box(rowModifier.riseIn(rise, "${song.id}_$index", index)) {
                     slot.trackContainer(song) {
                         TrackRow(
@@ -817,7 +915,7 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                             downloaded = song.id in slot.downloadedSongIds,
                             selected = slot.isTrackSelected(song),
                             onClick = {
-                                ShellQueue.markSource(album.id, slot.songs)
+                                ShellQueue.markSource(album.id, slot.songs, albumLink)
                                 slot.onTrackClick(song, sortedSongs, sortedSongs.indexOfPlaylistOccurrence(song))
                             },
                             longClick = if (onTrackLongClick != null) ({ onTrackLongClick(song) }) else onMenu,
@@ -939,7 +1037,8 @@ internal fun CollectionFrame(
     val ground = LocalShellGround.current ?: c.ground
     val tint = artworkTint(tintUrl, 0.35f, ground)
     val layoutDirection = LocalLayoutDirection.current
-    val showBar = onBack != null && selectionControls == null
+    // A remote has its own Back button, and the bar would be one more stop above every list.
+    val showBar = onBack != null && selectionControls == null && !isTv()
     val padding =
         PaddingValues(
             start = contentPadding.calculateStartPadding(layoutDirection),
@@ -947,7 +1046,7 @@ internal fun CollectionFrame(
             end = contentPadding.calculateEndPadding(layoutDirection),
             bottom = contentPadding.calculateBottomPadding(),
         )
-    Column(modifier.fillMaxSize().background(ground)) {
+    Column(modifier.fillMaxSize().background(ground).tvPage()) {
         selectionControls?.invoke()
         Box(Modifier.weight(1f).fillMaxWidth()) {
             // Scroll is read in the layer, so scrolling never recomposes the page.
@@ -1015,6 +1114,12 @@ internal class CollectionActions(
     val favoriteLabel: String? = null,
     /** This collection is playing but still loading or reconnecting: the play button spins. */
     val busy: Boolean = false,
+    /** The header's download toggle; null hides it (mixes, nothing downloadable). */
+    val download: CollectionDownload? = null,
+    /** Starts an Infinity Mix seeded by this collection; null hides the button. */
+    val onInfinity: (() -> Unit)? = null,
+    /** [onInfinity]'s accessibility label. */
+    val infinityLabel: String? = null,
 )
 
 /** Phone: centred cover over a left-aligned title. Desktop: Spotify's horizontal header. */
@@ -1031,17 +1136,19 @@ internal fun CollectionHeader(
 ) {
     val c = Shell.colors
     val desktop = ShellPlatform.desktop
+    // A TV is wide and short: the desktop's side-by-side header, sized so the first songs still show.
+    val tv = isTv()
     val scale = remember(artKey) { Animatable(0.96f) }
     LaunchedEffect(scale) { scale.animateTo(1f, ShellMotion.emphasized()) }
     val artModifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }.shadow(24.dp, CoverShape)
-    if (desktop) {
+    if (desktop || tv) {
         Column(Modifier.fillMaxWidth().onSecondaryClick(actions.onMore).padding(start = 16.dp, end = 16.dp, top = 24.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                cover(artModifier.size(232.dp))
+                cover(artModifier.size(if (tv) 168.dp else 232.dp))
                 Spacer(Modifier.width(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel(kind, color = c.ink)
-                    Text(title, style = titleStyle(title, desktop = true), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(title, style = titleStyle(title, desktop = true, tv = tv), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     description?.invoke()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         byline?.invoke()
@@ -1050,7 +1157,7 @@ internal fun CollectionHeader(
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (tv) 8.dp else 20.dp))
             ActionRow(actions, desktop = true)
         }
     } else {
@@ -1074,10 +1181,16 @@ internal fun CollectionHeader(
 
 /** Space Grotesk display, scaled down as titles get longer. */
 @Composable
-private fun titleStyle(title: String, desktop: Boolean): TextStyle {
+private fun titleStyle(title: String, desktop: Boolean, tv: Boolean = false): TextStyle {
     val n = title.length
     val size =
-        if (desktop) {
+        if (tv) {
+            when {
+                n <= 18 -> 48.sp
+                n <= 32 -> 40.sp
+                else -> 30.sp
+            }
+        } else if (desktop) {
             when {
                 n <= 18 -> 72.sp
                 n <= 32 -> 56.sp
@@ -1097,19 +1210,28 @@ private fun titleStyle(title: String, desktop: Boolean): TextStyle {
 @Composable
 private fun ActionRow(a: CollectionActions, desktop: Boolean) {
     val c = Shell.colors
+    val tv = isTv()
     Row(Modifier.fillMaxWidth().heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
         if (desktop && a.showPlayback) {
-            PlayButton(a.playing, a.busy, a.onPlay)
+            // A remote starts on Play, the one thing most people came to press.
+            PlayButton(a.playing, a.busy, a.onPlay, Modifier.tvStartFocus(once = true))
             Spacer(Modifier.width(12.dp))
             a.onShuffle?.let { GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_col_shuffle), it, c.ink2, iconSize = 26.dp) }
-            a.onSmartShuffle?.let { SmartShuffleButton(it) }
+            if (!tv) a.onSmartShuffle?.let { SmartShuffleButton(it) }
+        }
+        if (tv) {
+            // A TV plays things: Play, Shuffle and an Infinity Mix from here. Saving, downloading and editing stay on the phone.
+            a.onInfinity?.let { GlyphButton(Glyphs.Infinity, a.infinityLabel.orEmpty(), it, c.ink2) }
+            return@Row
         }
         val onFavorite = a.onFavorite
         if (onFavorite != null) FavoriteButton(a.isFavorite, onFavorite, a.favoriteLabel)
+        a.download?.let { DownloadButton(it) }
         val onEdit = a.onEdit
         if (onEdit != null) GlyphButton(CollectionGlyphs.Edit, stringResource(Res.string.shell_col_edit), onEdit, c.ink2)
         val onAddSong = a.onAddSong
         if (onAddSong != null) GlyphButton(CollectionGlyphs.AddSong, stringResource(Res.string.shell_col_add_song), onAddSong, c.ink2)
+        a.onInfinity?.let { GlyphButton(Glyphs.Infinity, a.infinityLabel.orEmpty(), it, c.ink2) }
         val onMore = a.onMore
         if (onMore != null) GlyphButton(Glyphs.More, stringResource(Res.string.shell_col_more), onMore, c.ink2)
         Spacer(Modifier.weight(1f))
@@ -1123,10 +1245,10 @@ private fun ActionRow(a: CollectionActions, desktop: Boolean) {
 }
 
 @Composable
-private fun PlayButton(playing: Boolean, busy: Boolean, onClick: () -> Unit) {
+private fun PlayButton(playing: Boolean, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = Shell.colors
     PlayPauseButton(
-        playing, onClick, 56.dp, c.accent, c.onAccent,
+        playing, onClick, 56.dp, c.accent, c.onAccent, modifier,
         playLabel = stringResource(Res.string.shell_col_play), pauseLabel = stringResource(Res.string.shell_col_pause),
         busy = busy,
     )
@@ -1271,10 +1393,11 @@ internal fun TrackRow(
         ShellMotion.emphasized(),
     )
     val click = { if (enabled) onClick() else UnavailableSongTaps.tapped() }
+    val tv = isTv()
     Row(
         modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RowShape).background(bg).hoverable(hover)
             // Long press starts selection on some pages, so it is not announced as the menu.
-            .shellPressable(click, onLongClick = longClick, label = null, onLongClickLabel = null)
+            .shellPressable(click, onLongClick = longClick.takeUnless { tv }, label = null, onLongClickLabel = null)
             .onSecondaryClick(onMenu)
             .padding(start = if (leading != null) 0.dp else 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1337,13 +1460,17 @@ internal fun TrackRow(
                 modifier = Modifier.width(56.dp),
             )
         }
-        if (trailing != null) {
+        if (trailing != null && !tv) {
             // Upstream's trailing content (play counts, menus) sits apart from the duration, in Shell's quiet ink.
             Spacer(Modifier.width(16.dp))
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.material3.LocalContentColor provides c.ink2,
                 androidx.compose.material3.LocalTextStyle provides Shell.type.bodySmall,
             ) { trailing() }
+        } else if (tv) {
+            // One stop per row for the remote: the row plays, and its length sits where the menu would.
+            val seconds = shown.duration?.takeIf { it > 0 }
+            if (seconds != null) Text(formatTime(seconds * 1000), style = Shell.type.bodySmall, color = c.ink2, maxLines = 1, modifier = Modifier.padding(horizontal = 16.dp))
         } else {
             GlyphButton(Glyphs.More, stringResource(Res.string.shell_col_more), onMenu, c.ink2, iconSize = 20.dp)
         }

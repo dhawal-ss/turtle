@@ -51,6 +51,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
@@ -127,8 +134,27 @@ internal fun ShellSwitch(checked: Boolean, modifier: Modifier = Modifier, enable
 }
 
 /**
+ * Where an arrow key moves a slider: one step along, or a twentieth of the range when it has no
+ * steps. Home and End go to the ends. Null for any other key, which is left to move the focus.
+ */
+internal fun sliderKeyTarget(key: Key, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int): Float? {
+    val span = range.endInclusive - range.start
+    if (span <= 0f) return null
+    val step = if (steps > 0) span / (steps + 1) else span / 20f
+    val target = when (key) {
+        Key.DirectionRight -> value + step
+        Key.DirectionLeft -> value - step
+        Key.MoveHome -> range.start
+        Key.MoveEnd -> range.endInclusive
+        else -> return null
+    }
+    return target.coerceIn(range.start, range.endInclusive)
+}
+
+/**
  * Shell's slider: a thin track that fills lime, a knob that grows while dragging or hovered. [onChange]
- * follows the finger; [onCommit] runs once on release or tap, so heavy settings apply once.
+ * follows the finger; [onCommit] runs once on release or tap, so heavy settings apply once. It takes
+ * focus, and the left and right keys move it a step, so a keyboard or a TV remote can set it.
  */
 @Composable
 internal fun ShellSlider(
@@ -155,7 +181,8 @@ internal fun ShellSlider(
     val haptics = rememberMetrolistHaptics()
     var dragging by remember { mutableStateOf(false) }
     val (source, hovered) = rememberHover()
-    val knob by animateDpAsState(if (dragging || hovered) 18.dp else 14.dp, ShellMotion.spring())
+    val focused by source.collectIsFocusedAsState()
+    val knob by animateDpAsState(if (dragging || hovered || focused) 18.dp else 14.dp, ShellMotion.spring())
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
     BoxWithConstraints(
         modifier.fillMaxWidth().height(36.dp).hoverable(source)
@@ -174,6 +201,16 @@ internal fun ShellSlider(
             .then(
                 if (enabled) {
                     Modifier
+                        .onKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) false
+                            else sliderKeyTarget(e.key, latest, range, steps)?.let { target ->
+                                val v = snap(target)
+                                emit(v)
+                                commit(v)
+                                true
+                            } ?: false
+                        }
+                        .focusable(interactionSource = source)
                         .pointerInput(range, steps) {
                             detectTapGestures { o ->
                                 val v = snap(range.start + o.x / size.width.coerceAtLeast(1) * span)
@@ -215,7 +252,9 @@ internal fun ShellSlider(
         val travel: Dp = maxWidth - knob
         Box(
             Modifier.offset(x = travel * fraction).size(knob).shadow(if (dragging) 4.dp else 1.dp, CircleShape)
-                .clip(CircleShape).background(if (enabled) c.ink else c.ink2),
+                .clip(CircleShape).background(if (enabled) c.ink else c.ink2)
+                // Focus rings the knob in lime, as it borders a focused button.
+                .then(if (focused) Modifier.border(2.dp, c.accent, CircleShape) else Modifier),
         )
     }
 }

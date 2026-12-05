@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The listening page's "Your finds": songs first heard through Turtle's suggestions that the listener kept -->
+    <string name="shell_listen_finds_title">Your finds</string>
+    <plurals name="shell_listen_finds_kept">
+        <item quantity="one">song Turtle found that you kept</item>
+        <item quantity="other">songs Turtle found that you kept</item>
+    </plurals>
+    <plurals name="shell_listen_finds_tried">
+        <item quantity="one">out of %1$d new song Turtle played you</item>
+        <item quantity="other">out of %1$d new songs Turtle played you</item>
+    </plurals>
+    <string name="shell_listen_finds_all">All</string>
+    <!-- A filter chip: where Turtle found songs, then how many of them were kept, e.g. "Infinity Mix 6" -->
+    <string name="shell_listen_finds_chip">%1$s %2$d</string>
+    <string name="shell_listen_find_source_up_next">Up next</string>
+    <string name="shell_listen_find_source_infinity">Infinity Mix</string>
+    <string name="shell_listen_find_source_radio">Turtle radio</string>
+    <string name="shell_listen_find_source_smart_shuffle">Smart Shuffle</string>
+    <string name="shell_listen_find_source_daily_mix">Daily mixes</string>
+    <string name="shell_listen_find_source_more_like">More like</string>
+    <string name="shell_listen_find_source_weekly">Weekly discovery</string>
+    <string name="shell_listen_find_source_fresh">Fresh for you</string>
+    <string name="shell_listen_find_source_home">Home mixes</string>
+    <string name="shell_listen_find_kept_saved">Saved</string>
+    <string name="shell_listen_find_kept_replayed">Played again</string>
+    <string name="shell_listen_find_kept_both">Saved, played again</string>
+    <string name="shell_listen_finds_queue">Your finds</string>
+    <string name="shell_listen_finds_save">Save as playlist</string>
+    <string name="shell_listen_finds_note">Songs you first heard through Turtle's suggestions on this device, from this version on, that you then liked, saved or played again yourself.</string>
+</resources>

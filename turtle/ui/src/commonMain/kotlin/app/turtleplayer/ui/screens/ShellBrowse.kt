@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,13 +19,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import app.turtleplayer.bridge.ExploreData
 import app.turtleplayer.bridge.ExploreState
 import app.turtleplayer.bridge.MoodsState
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellTheme
@@ -148,10 +155,51 @@ internal fun rememberNavPosition(): NavPosition {
 }
 
 /**
- * The page under Browse, while Browse [covered] it: hidden from screen readers, which would otherwise
- * read and focus the page behind. It stays composed, so it keeps its state for Back.
+ * The page under Browse (or another overlay), while it is [covered]: hidden from screen readers and
+ * keyboard focus, which would otherwise read and focus the page behind. It stays composed, so it
+ * keeps its state for Back. The focus group stays when uncovered, so the focus tree keeps its shape.
+ * [focus] lets [rememberOverlayFocus] move focus between the page and the overlay.
  */
-internal fun Modifier.hiddenUnderBrowse(covered: Boolean): Modifier = if (covered) clearAndSetSemantics {} else this
+internal fun Modifier.hiddenUnderBrowse(covered: Boolean, focus: OverlayFocus? = null): Modifier =
+    (if (covered) clearAndSetSemantics {} else this)
+        .then(focus?.let { f -> Modifier.focusRequester(f.page).onFocusChanged { f.pageHasFocus = it.hasFocus } } ?: Modifier)
+        .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
+        .focusGroup()
+
+/** Focus handoff between a page and the overlay over it ([hiddenUnderBrowse], [overlayFocus]). */
+internal class OverlayFocus {
+    val page = FocusRequester()
+    val overlay = FocusRequester()
+    var pageHasFocus = false
+    var overlayHasFocus = false
+}
+
+/** The overlay side of [OverlayFocus]: a focus group [rememberOverlayFocus] can move focus into. */
+internal fun Modifier.overlayFocus(f: OverlayFocus): Modifier =
+    focusRequester(f.overlay).onFocusChanged { f.overlayHasFocus = it.hasFocus }.focusGroup()
+
+/**
+ * Moves focus into the overlay when it [open]s while focus is on the page under it (Search's "See
+ * all"), and back to the page when it closes with focus inside it.
+ */
+@Composable
+internal fun rememberOverlayFocus(open: Boolean): OverlayFocus {
+    val f = remember { OverlayFocus() }
+    // Read while composing, before the change is applied: an overlay that leaves at once (reduced
+    // motion) is detached by the time an effect runs, and has already given up its focus.
+    val fromPage = remember(open) { open && f.pageHasFocus }
+    val fromOverlay = remember(open) { !open && f.overlayHasFocus }
+    LaunchedEffect(open) {
+        // A frame first, so the overlay is attached before focus moves into it.
+        withFrameNanos { }
+        if (fromPage) {
+            runCatching { f.overlay.requestFocus() }
+        } else if (fromOverlay) {
+            runCatching { f.page.requestFocus() }
+        }
+    }
+    return f
+}
 
 /** Opens Browse over the current page (Search's "See all", the Android tab). */
 @Composable
@@ -163,12 +211,13 @@ internal fun rememberOpenBrowse(): () -> Unit {
 /**
  * Android's Browse page over the tab content: fades in where it was opened, hides (keeping its
  * scroll) under pages opened from it, and closes on system Back. [bottom] keeps its end clear of
- * the mini player and a floating tab bar.
+ * the mini player and a floating tab bar. [focus] is shared with the page under it ([hiddenUnderBrowse]).
  */
 @Composable
 internal fun BrowseOverlay(
     position: NavPosition,
     bottom: Dp,
+    focus: OverlayFocus,
 ) {
     LaunchedEffect(position) { ShellBrowse.nav.follow(position.top, position.stack) }
     val visible = ShellBrowse.nav.visible(position.top, position.stack)
@@ -181,8 +230,8 @@ internal fun BrowseOverlay(
     AnimatedVisibility(visible, enter = fadeIn(ShellMotion.emphasized()), exit = fadeOut(ShellMotion.exit())) {
         val shown = last[0] ?: return@AnimatedVisibility
         ShellTheme {
-            Box(Modifier.fillMaxSize().background(Shell.colors.panel).windowInsetsPadding(WindowInsets.statusBars).padding(bottom = bottom)) {
-                ShellExplorePage(ShellBrowse.home, shown.list, shown.rise, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().overlayFocus(focus).tvPage(kept = shown.page).background(Shell.colors.panel).windowInsetsPadding(WindowInsets.statusBars).padding(bottom = bottom)) {
+                ShellExplorePage(ShellBrowse.home, shown, Modifier.fillMaxSize(), active = visible)
             }
         }
     }
