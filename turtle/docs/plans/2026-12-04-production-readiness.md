@@ -512,14 +512,22 @@ Still to do:
 5. The Mac job compiles the bridge and Shell for the simulator and passes the engine tests there
    (5 Dec). Its app build is a second job: the release link for devices ran out of memory on the
    7 GB Apple Silicon runner after 49 minutes, so it runs on GitHub's 14 GB Intel Mac. Not yet
-   seen to finish: the first try there ran 139 minutes in the link, printed nothing, and was
-   stopped by the job's 150 minute limit, which also threw its progress away. Upstream turns on
-   release caches (`kotlin.native.binary.enableReleaseBinaryCache`), so a first link builds an
-   optimised cache of every library before it links the app; upstream's own job, with those
-   caches warm on a larger paid Mac, takes 18 minutes. The job now saves `~/.konan` whatever
-   the outcome, so each run carries on from the last, allows the link 300 minutes, and prints a
-   heartbeat (`turtle/scripts/ci-heartbeat.sh`) that is also a notice on the run every half hour.
-   A newer push waits for a running app build instead of stopping it.
+   seen to finish. The first try there ran 139 minutes in the link, printed nothing, and was
+   stopped by the job's 150 minute limit. The second, with a heartbeat
+   (`turtle/scripts/ci-heartbeat.sh`), showed what the link is: one whole-program pass over the
+   app and every library, which ran out of Java heap (10.5 GB) after 52 minutes, in the
+   call-graph step after devirtualization. No library caches were built. Upstream's
+   `gradle.properties` sets the compiler's option (`kotlin.native.binary.enableReleaseBinaryCache`),
+   but the Gradle plugin (2.4.21, read from its bytecode) hands the compiler its cache folders
+   for a release link only when its own property, `kotlin.internal.native.enableReleaseBinaryCache`,
+   is set, and nothing sets that. Upstream's own job takes 18 minutes on a larger paid Mac.
+   The job now tries two ways side by side, both with compact object headers (JDK 25):
+   `library-caches` sets the plugin's property in the runner's own Gradle properties, so each
+   library is compiled on its own and the last pass covers only the project's modules;
+   `whole-program` keeps upstream's way with an 85% heap. The one that works stays. `~/.konan`
+   is saved whatever the outcome, the link is allowed 300 minutes, and a newer push waits for a
+   running app build instead of stopping it. (An earlier note here said the first link was
+   slow because it was building library caches; the heartbeat showed that was wrong.)
 6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
    (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
    radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
