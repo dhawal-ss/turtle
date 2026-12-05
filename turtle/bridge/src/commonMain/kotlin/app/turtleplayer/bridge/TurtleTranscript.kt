@@ -8,7 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import org.koin.core.context.GlobalContext
+import org.koin.mp.KoinPlatform
 
 /** One passage of a read-along: what is said from [startMs] on. */
 class TranscriptLine(val startMs: Long, val text: String)
@@ -29,7 +29,7 @@ class ReadAlongText(val lines: List<TranscriptLine>, val fromBook: Boolean, val 
  * download cap, and joins the short caption fragments into passages.
  */
 object TurtleTranscript {
-    internal var api: () -> YouTubeLyricsApi? = { GlobalContext.getOrNull()?.getOrNull<YouTubeLyricsApi>() }
+    internal var api: () -> YouTubeLyricsApi? = { KoinPlatform.getKoinOrNull()?.getOrNull<YouTubeLyricsApi>() }
     internal var language: () -> String = { GlobalYouTube.innerTube.locale.hl }
 
     internal var bookText: suspend (title: String, artist: String?, cues: List<Cue>, language: String) -> GutenbergText.Found = GutenbergText::reading
