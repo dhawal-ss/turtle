@@ -404,15 +404,21 @@ jobs:
           mkdir -p "$HOME/.gradle"
           echo "kotlin.internal.native.enableReleaseBinaryCache=true" >> "$HOME/.gradle/gradle.properties"
 
+      # As in turtle-ios.yml: the runner's default Xcode is too old for upstream's iOS code.
+      - name: Newest Xcode
+        id: xcode
+        shell: bash
+        run: bash turtle/scripts/select-xcode.sh
+
       # The library caches turtle-ios.yml saved on main; without them the link takes about
       # twenty minutes longer. A release saves none of its own.
       - name: Restore Kotlin Native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-
           restore-keys: |
-            turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+            turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-
 
       - name: Link Turtle's framework for devices
         timeout-minutes: 100
