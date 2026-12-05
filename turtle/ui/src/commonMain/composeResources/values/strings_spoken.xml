@@ -8,6 +8,26 @@
     <string name="shell_sp_new_episodes">New episodes</string>
     <string name="shell_sp_your_shows">Your shows</string>
     <string name="shell_sp_popular_shows">Popular shows</string>
+    <string name="shell_sp_popular_episodes">New from popular shows</string>
+    <string name="shell_sp_pod_tagline">The shows everyone knows, their latest episodes and every category.</string>
+    <string name="shell_sp_pod_for_you">For you</string>
+    <string name="shell_sp_pcat_comedy">Comedy</string>
+    <string name="shell_sp_pcat_true_crime">True crime</string>
+    <string name="shell_sp_pcat_news">News</string>
+    <string name="shell_sp_pcat_society">Society &amp; culture</string>
+    <string name="shell_sp_pcat_business">Business</string>
+    <string name="shell_sp_pcat_technology">Technology</string>
+    <string name="shell_sp_pcat_sports">Sports</string>
+    <string name="shell_sp_pcat_health">Health</string>
+    <string name="shell_sp_pcat_science">Science</string>
+    <string name="shell_sp_pcat_history">History</string>
+    <string name="shell_sp_pcat_education">Education</string>
+    <string name="shell_sp_pcat_film_tv">Film &amp; TV</string>
+    <string name="shell_sp_pcat_music">Music</string>
+    <string name="shell_sp_pcat_fiction">Fiction</string>
+    <string name="shell_sp_pcat_kids">Kids &amp; family</string>
+    <string name="shell_sp_pcat_spirituality">Religion &amp; spirituality</string>
+    <string name="shell_sp_category_empty">No shows turned up here right now.</string>
     <string name="shell_sp_podcasts_empty_title">Follow a show to start</string>
     <string name="shell_sp_podcasts_empty_body">Search for a podcast and follow it. New episodes and anything you leave halfway show up here.</string>
     <string name="shell_sp_loading">Loading</string>
@@ -23,6 +43,10 @@
     <string name="shell_sp_cat_fiction">Fiction</string>
     <string name="shell_sp_cat_mystery">Mystery &amp; thriller</string>
     <string name="shell_sp_cat_scifi">Sci-fi &amp; fantasy</string>
+    <string name="shell_sp_cat_romance">Romance</string>
+    <string name="shell_sp_cat_horror">Horror</string>
+    <string name="shell_sp_cat_business">Business</string>
+    <string name="shell_sp_cat_philosophy">Philosophy</string>
     <string name="shell_sp_cat_self_help">Self-help</string>
     <string name="shell_sp_cat_biography">Biography</string>
     <string name="shell_sp_cat_history">History</string>
@@ -39,6 +63,7 @@
     <string name="shell_sp_speed">Playback speed</string>
     <string name="shell_sp_speed_value">%1$s×</string>
     <string name="shell_sp_sleep">Sleep timer</string>
+    <string name="shell_sp_video">Video</string>
     <string name="shell_sp_sleep_end">End of episode</string>
     <string name="shell_sp_sleep_off">Off</string>
 

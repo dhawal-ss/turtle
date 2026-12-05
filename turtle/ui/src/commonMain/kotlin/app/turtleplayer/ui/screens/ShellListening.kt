@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -59,12 +60,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import app.turtleplayer.bridge.ListeningCalendarState
+import app.turtleplayer.bridge.ListeningPageLink
 import app.turtleplayer.bridge.ListeningSong
 import app.turtleplayer.bridge.ListeningState
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.events.ListeningPeriod
 import app.turtleplayer.events.ListeningStats
 import app.turtleplayer.events.ListeningWindow
 import app.turtleplayer.events.Surface
+import app.turtleplayer.taste.FindSource
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
@@ -74,6 +80,7 @@ import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_listen_albums
+import app.turtleplayer.ui.generated.resources.shell_listen_artist_not_found
 import app.turtleplayer.ui.generated.resources.shell_listen_artists
 import app.turtleplayer.ui.generated.resources.shell_listen_back
 import app.turtleplayer.ui.generated.resources.shell_listen_by_hour
@@ -86,11 +93,31 @@ import app.turtleplayer.ui.generated.resources.shell_listen_finished
 import app.turtleplayer.ui.generated.resources.shell_listen_habits
 import app.turtleplayer.ui.generated.resources.shell_listen_hours_minutes
 import app.turtleplayer.ui.generated.resources.shell_listen_label
+import app.turtleplayer.ui.generated.resources.shell_listen_labelled_none
+import app.turtleplayer.ui.generated.resources.shell_listen_labelled_note
+import app.turtleplayer.ui.generated.resources.shell_listen_last_month
 import app.turtleplayer.ui.generated.resources.shell_listen_longest_session
 import app.turtleplayer.ui.generated.resources.shell_listen_minutes
+import app.turtleplayer.ui.generated.resources.shell_listen_month_1
+import app.turtleplayer.ui.generated.resources.shell_listen_month_10
+import app.turtleplayer.ui.generated.resources.shell_listen_month_11
+import app.turtleplayer.ui.generated.resources.shell_listen_month_12
+import app.turtleplayer.ui.generated.resources.shell_listen_month_2
+import app.turtleplayer.ui.generated.resources.shell_listen_month_3
+import app.turtleplayer.ui.generated.resources.shell_listen_month_4
+import app.turtleplayer.ui.generated.resources.shell_listen_month_5
+import app.turtleplayer.ui.generated.resources.shell_listen_month_6
+import app.turtleplayer.ui.generated.resources.shell_listen_month_7
+import app.turtleplayer.ui.generated.resources.shell_listen_month_8
+import app.turtleplayer.ui.generated.resources.shell_listen_month_9
+import app.turtleplayer.ui.generated.resources.shell_listen_month_year
 import app.turtleplayer.ui.generated.resources.shell_listen_new_artists
+import app.turtleplayer.ui.generated.resources.shell_listen_on_this_day
+import app.turtleplayer.ui.generated.resources.shell_listen_on_this_day_year
 import app.turtleplayer.ui.generated.resources.shell_listen_paused
 import app.turtleplayer.ui.generated.resources.shell_listen_percent
+import app.turtleplayer.ui.generated.resources.shell_listen_pick_month
+import app.turtleplayer.ui.generated.resources.shell_listen_pick_month_title
 import app.turtleplayer.ui.generated.resources.shell_listen_play
 import app.turtleplayer.ui.generated.resources.shell_listen_play_count
 import app.turtleplayer.ui.generated.resources.shell_listen_plays
@@ -118,6 +145,8 @@ import app.turtleplayer.ui.generated.resources.shell_listen_source_radio
 import app.turtleplayer.ui.generated.resources.shell_listen_source_search
 import app.turtleplayer.ui.generated.resources.shell_listen_source_shelf
 import app.turtleplayer.ui.generated.resources.shell_listen_streak
+import app.turtleplayer.ui.generated.resources.shell_listen_this_month
+import app.turtleplayer.ui.generated.resources.shell_listen_this_year
 import app.turtleplayer.ui.generated.resources.shell_listen_time
 import app.turtleplayer.ui.generated.resources.shell_listen_title
 import app.turtleplayer.ui.generated.resources.shell_listen_top_albums
@@ -137,15 +166,23 @@ import app.turtleplayer.ui.generated.resources.shell_listen_window_four_weeks
 import app.turtleplayer.ui.generated.resources.shell_listen_window_six_months
 import app.turtleplayer.ui.generated.resources.shell_listen_window_week
 import app.turtleplayer.ui.generated.resources.shell_listen_window_year
+import app.turtleplayer.ui.generated.resources.shell_listen_years_ago
+import app.turtleplayer.ui.generated.resources.shell_listen_your_year
 import app.turtleplayer.ui.theme.LocalShellGround
 import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellTheme
+import com.metrolist.shared.model.AlbumItem
+import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.turtle.DialogSlot
 import com.metrolist.shared.turtle.StatisticsPageSlot
+import com.metrolist.shared.turtle.TurtleUiSlots
+import com.metrolist.shared.ui.navigation.LocalNavigator
+import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.utils.desktopArrowScroll
@@ -161,31 +198,45 @@ import com.metrolist.shared.generated.resources.cancel
 internal interface ListeningSource {
     val state: StateFlow<ListeningState>
 
+    /** Months with listens and "On this day"; computed once [loadCalendar] is called. */
+    val calendar: StateFlow<ListeningCalendarState>
+
     fun load(
-        window: ListeningWindow,
+        period: ListeningPeriod,
         force: Boolean,
     )
+
+    fun loadCalendar(force: Boolean)
 
     /** Deletes every stored play of the song grouped under [identity] from [storedKeys]; false when it could not. */
     suspend fun forget(
         identity: String,
         storedKeys: Set<String>,
     ): Boolean
+
+    /** The page of an artist nothing on the device has one for, looked up when tapped; null if none. */
+    suspend fun findArtist(name: String): String?
 }
 
 internal object ShellListeningSource {
     private object Bridge : ListeningSource {
         override val state: StateFlow<ListeningState> get() = TurtleBridge.listening
 
+        override val calendar: StateFlow<ListeningCalendarState> get() = TurtleBridge.listeningCalendar
+
         override fun load(
-            window: ListeningWindow,
+            period: ListeningPeriod,
             force: Boolean,
-        ) = TurtleBridge.loadListening(window, force)
+        ) = TurtleBridge.loadListening(period, force)
+
+        override fun loadCalendar(force: Boolean) = TurtleBridge.loadListeningCalendar(force)
 
         override suspend fun forget(
             identity: String,
             storedKeys: Set<String>,
         ): Boolean = TurtleBridge.forgetListeningSong(identity, storedKeys)
+
+        override suspend fun findArtist(name: String): String? = TurtleBridge.findArtistPage(name)
     }
 
     var source: ListeningSource = Bridge
@@ -212,21 +263,41 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
         val ground = LocalShellGround.current ?: c.ground
         val source = ShellListeningSource.source
         val published by source.state.collectAsState()
-        var ordinal by rememberSaveable { mutableStateOf(ListeningWindow.FOUR_WEEKS.ordinal) }
-        val window = ListeningWindow.entries[ordinal.coerceIn(0, ListeningWindow.entries.lastIndex)]
-        LaunchedEffect(window) { source.load(window, false) }
+        val calendar by source.calendar.collectAsState()
+        // Saved as text, so a calendar month survives rotation as well as a rolling window does.
+        var periodKey by rememberSaveable { mutableStateOf(ListeningPeriodKey.encode(ListeningPeriodKey.DEFAULT)) }
+        val period = remember(periodKey) { ListeningPeriodKey.decode(periodKey) }
+        val choose: (ListeningPeriod) -> Unit = { periodKey = ListeningPeriodKey.encode(it) }
+        LaunchedEffect(period) { source.load(period, false) }
+        LaunchedEffect(Unit) { source.loadCalendar(false) }
         // Read when a removal finishes: the listener may have picked another period meanwhile.
-        val currentWindow by rememberUpdatedState(window)
+        val currentPeriod by rememberUpdatedState(period)
         // Only what belongs to the chosen period: another period's figures must never sit under its name.
-        val state = published.takeIf { it.window == window } ?: ListeningState(window, loading = true)
+        val state = published.takeIf { it.period == period } ?: ListeningState(period, loading = true)
         // The top song whose "Remove from your listening" is being confirmed.
         var removing by remember { mutableStateOf<ListeningSong?>(null) }
+        var pickingMonth by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+
+        // Artist and album pages: desktop opens them in its centre panel, phones push the route.
+        val navigator = if (TurtleUiSlots.desktopLibrary == null) LocalNavigator.current else null
+        val openPage: (YTItem) -> Unit = { item ->
+            val library = TurtleUiSlots.desktopLibrary
+            if (library != null) {
+                library.open(item)
+            } else {
+                when (item) {
+                    is ArtistItem -> navigator?.navigate(Screen.Artist(item.id))
+                    is AlbumItem -> navigator?.navigate(Screen.Album(item.id))
+                    else -> Unit
+                }
+            }
+        }
 
         // The play counts actually on the page, so every "12 plays" is read as its own plural form here
         // rather than inside a lazy item, where a resource read blocks the composing thread.
         val counts =
-            remember(state.data) {
+            remember(state.data, calendar) {
                 val data = state.data
                 buildSet {
                     data?.stats?.topTracks?.forEach { add(it.listens) }
@@ -240,8 +311,12 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                         ?.topAlbums
                         ?.take(RANK_ROWS)
                         ?.forEach { add(it.listens) }
+                    data?.artists?.forEach { add(it.listens) }
+                    data?.albums?.forEach { add(it.listens) }
+                    calendar.onThisDay.forEach { year -> year.songs.forEach { add(it.entry.listens) } }
                 }.sorted()
             }
+        val yearsAgo = remember(calendar) { calendar.onThisDay.map { it.yearsAgo }.distinct().sorted() }
 
         // Every label the page can draw, read once here: on the JVM a resource read inside a lazy item
         // blocks the composing thread (see ShellExplore's ExploreLabels).
@@ -313,15 +388,52 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                 // Read without arguments: a resource read with them leaves "%%" doubled on screen.
                 percent = stringResource(Res.string.shell_listen_percent),
                 playCounts = counts.associateWith { pluralStringResource(Res.plurals.shell_listen_play_count, it, it) },
+                thisMonth = stringResource(Res.string.shell_listen_this_month),
+                lastMonth = stringResource(Res.string.shell_listen_last_month),
+                thisYear = stringResource(Res.string.shell_listen_this_year),
+                pickMonth = stringResource(Res.string.shell_listen_pick_month),
+                pickMonthTitle = stringResource(Res.string.shell_listen_pick_month_title),
+                monthNames =
+                    listOf(
+                        stringResource(Res.string.shell_listen_month_1),
+                        stringResource(Res.string.shell_listen_month_2),
+                        stringResource(Res.string.shell_listen_month_3),
+                        stringResource(Res.string.shell_listen_month_4),
+                        stringResource(Res.string.shell_listen_month_5),
+                        stringResource(Res.string.shell_listen_month_6),
+                        stringResource(Res.string.shell_listen_month_7),
+                        stringResource(Res.string.shell_listen_month_8),
+                        stringResource(Res.string.shell_listen_month_9),
+                        stringResource(Res.string.shell_listen_month_10),
+                        stringResource(Res.string.shell_listen_month_11),
+                        stringResource(Res.string.shell_listen_month_12),
+                    ),
+                onThisDay = stringResource(Res.string.shell_listen_on_this_day),
+                labelledNone = stringResource(Res.string.shell_listen_labelled_none),
+                artistNotFound = stringResource(Res.string.shell_listen_artist_not_found),
+                monthYear = stringResource(Res.string.shell_listen_month_year, SLOT_A, SLOT_B),
+                yourYear = stringResource(Res.string.shell_listen_your_year, SLOT_A),
+                onThisDayYear = stringResource(Res.string.shell_listen_on_this_day_year, SLOT_A, SLOT_B),
+                labelledNote = stringResource(Res.string.shell_listen_labelled_note, SLOT_A),
+                yearsAgo = yearsAgo.associateWith { pluralStringResource(Res.plurals.shell_listen_years_ago, it, it) },
             )
+
+        // Your finds: its labels read here with the counts shown, its filter as a FindSource ordinal (-1 for All).
+        val finds = state.data?.finds
+        val findLabels = findsLabels(finds?.report?.kept?.size ?: 0, finds?.report?.tried ?: 0)
+        var findFilter by rememberSaveable(periodKey) { mutableStateOf(-1) }
+        var findsExpanded by remember(period) { mutableStateOf(false) }
+
+        // Your taste's strings, read here for the same reason.
+        val tasteLabels = rememberTasteLabels()
 
         val listState = rememberLazyListState()
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val back = slot.onNavigateBack
         val top = statusTop + (if (back != null) TOP_BAR else 0.dp) + 12.dp
-        var expanded by remember(window) { mutableStateOf(false) }
+        var expanded by remember(period) { mutableStateOf(false) }
 
-        Box(slot.modifier.fillMaxSize().background(ground)) {
+        Box(slot.modifier.fillMaxSize().background(ground).tvPage()) {
             // A warm glow, so the page reads as the listener's own rather than as another feed.
             Box(Modifier.fillMaxWidth().height(340.dp).background(Brush.verticalGradient(listOf(lerp(ground, c.accent, 0.10f), ground))))
             BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -337,7 +449,9 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                         Column(row, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             IndexLabel(labels.label)
                             Text(labels.title, style = Shell.type.display, color = c.ink, modifier = Modifier.semantics { heading() })
-                            WindowChips(labels, window) { ordinal = it.ordinal }
+                            WindowChips(labels, (period as? ListeningPeriod.Rolling)?.window) { choose(ListeningPeriod.Rolling(it)) }
+                            CalendarChips(labels, calendar, period, onSelect = choose, onPickMonth = { pickingMonth = true })
+                            PeriodHeading(period, labels)
                         }
                     }
                     val stats = state.data?.stats
@@ -350,7 +464,7 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                                         labels.failed, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.ink,
                                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                     )
-                                    ShellChip(labels.retry, null, { source.load(window, true) })
+                                    ShellChip(labels.retry, null, { source.load(period, true) })
                                 }
                             }
                         }
@@ -370,31 +484,71 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                                     Text(labels.emptyBody, style = Shell.type.body, color = c.ink2)
                                 }
                             }
+                            // Earlier years can have plays on this date when this period has none.
+                            if (calendar.onThisDay.isNotEmpty()) {
+                                item(key = "on_this_day") { OnThisDayCard(calendar.onThisDay, labels, row) }
+                            }
                         }
 
                         else -> {
+                            val data = state.data
+                            // The bridge pairs every top artist and album with its page; a summary without them still lists them.
+                            val artistRows =
+                                data?.artists.orEmpty().ifEmpty {
+                                    stats.topArtists.take(RANK_ROWS).map { ListeningPageLink(it.name, it.listens, null, null) }
+                                }
+                            val albumRows =
+                                data?.albums.orEmpty().ifEmpty {
+                                    stats.topAlbums.take(RANK_ROWS).map { ListeningPageLink(it.album, it.listens, null, null) }
+                                }
                             item(key = "totals") { Totals(stats, labels, wide, row) }
+                            finds?.takeIf { findsVisible(it) }?.let {
+                                listeningFinds(
+                                    it, findLabels, FindSource.entries.getOrNull(findFilter), { f -> findFilter = f?.ordinal ?: -1 },
+                                    findsExpanded, { findsExpanded = !findsExpanded }, row,
+                                )
+                            }
+                            if (calendar.onThisDay.isNotEmpty()) {
+                                item(key = "on_this_day") { OnThisDayCard(calendar.onThisDay, labels, row) }
+                            }
                             item(key = "habits") { Habits(stats, labels, row) }
                             item(key = "when") { WhenYouListen(stats, labels, row) }
-                            listeningTopSongs(state.data?.songs.orEmpty(), labels, expanded, row, onRemove = { removing = it }) { expanded = !expanded }
-                            if (stats.topArtists.isNotEmpty()) {
+                            listeningTopSongs(data?.songs.orEmpty(), labels, expanded, row, onRemove = { removing = it }) { expanded = !expanded }
+                            if (artistRows.isNotEmpty()) {
                                 item(key = "artists") {
                                     RankBlock(
                                         labels.topArtists,
-                                        stats.topArtists.take(RANK_ROWS).map { it.name to it.listens },
+                                        artistRows.take(RANK_ROWS),
                                         labels,
                                         row,
-                                    )
+                                        withArt = false,
+                                        // Every artist opens: one without a known page is looked up by name when tapped.
+                                        opens = { true },
+                                    ) { link ->
+                                        val id = link.pageId
+                                        if (id != null) {
+                                            openPage(ArtistItem(id = id, title = link.name, thumbnail = link.thumbnail))
+                                        } else {
+                                            scope.launch {
+                                                source.findArtist(link.name)?.let { openPage(ArtistItem(id = it, title = link.name, thumbnail = null)) }
+                                                    ?: ShellSnackbar.show(labels.artistNotFound)
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            if (stats.topAlbums.isNotEmpty()) {
+                            if (albumRows.isNotEmpty()) {
                                 item(key = "albums") {
                                     RankBlock(
                                         labels.topAlbums,
-                                        stats.topAlbums.take(RANK_ROWS).map { it.album to it.listens },
+                                        albumRows.take(RANK_ROWS),
                                         labels,
                                         row,
-                                    )
+                                        withArt = true,
+                                        opens = { it.pageId != null },
+                                    ) { link ->
+                                        link.pageId?.let { openPage(AlbumItem(id = it, title = link.name, thumbnail = link.thumbnail, artists = emptyList())) }
+                                    }
                                 }
                             }
                             if (Settings.shared.pauseListenHistory) {
@@ -404,9 +558,23 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                             }
                         }
                     }
+                    // The corners taste learned from all listening (not windowed), steerable here too.
+                    item(key = "taste") { TasteClusters(tasteLabels, row.padding(top = 32.dp), showHeading = true) }
                 }
             }
             if (back != null) ListeningTopBar(back, labels, listState, ground, statusTop)
+            if (pickingMonth) {
+                MonthPickerDialog(
+                    labels,
+                    calendar.months,
+                    period,
+                    onPick = {
+                        pickingMonth = false
+                        choose(it)
+                    },
+                    onDismiss = { pickingMonth = false },
+                )
+            }
             removing?.let { song ->
                 ShellDialog(
                     DialogSlot(
@@ -417,7 +585,7 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                                 removing = null
                                 scope.launch {
                                     // The runtime already recomputes the period on screen; this joins it.
-                                    if (source.forget(entry.identity, entry.storedKeys)) source.load(currentWindow, true) else ShellSnackbar.show(labels.removeFailed)
+                                    if (source.forget(entry.identity, entry.storedKeys)) source.load(currentPeriod, true) else ShellSnackbar.show(labels.removeFailed)
                                 }
                             }
                         },
@@ -471,7 +639,7 @@ private fun ListeningTopBar(
 @Composable
 private fun WindowChips(
     labels: ListenLabels,
-    selected: ListeningWindow,
+    selected: ListeningWindow?,
     onSelect: (ListeningWindow) -> Unit,
 ) {
     Row(
@@ -535,6 +703,7 @@ private fun Habits(
             }
         }
     if (tiles.isEmpty()) return
+    val note = skipNote(stats, labels)
     Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(labels.habits, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
         // Two to a row on a phone, four on a wide window: the tiles keep their width either way.
@@ -544,6 +713,24 @@ private fun Habits(
                 repeat((if (ShellPlatform.desktop) 4 else 2) - group.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+        if (note != null) Text(note, style = Shell.type.bodySmall, color = c.ink2)
+    }
+}
+
+/**
+ * What the skip figures stand on: only plays this device recorded carry an end reason, so when the
+ * period also holds imported plays the rates cover fewer plays than the totals, and with too few of
+ * them there are no rates at all. Null when the rates cover every play, or there are too few plays to say.
+ */
+internal fun skipNote(
+    stats: ListeningStats,
+    labels: ListenLabels,
+): String? {
+    val rates = stats.finishRate != null || stats.skipRate != null
+    return when {
+        rates && stats.labelledPlays < stats.plays -> labels.labelledNote(stats.labelledPlays)
+        !rates && stats.plays >= ListeningStats.MIN_LABELLED -> labels.labelledNone
+        else -> null
     }
 }
 
@@ -745,20 +932,46 @@ private fun TopSongRow(
     }
 }
 
-/** Top artists and top albums: a name, its rank and how many plays. Neither has artwork of its own here. */
+/**
+ * Top artists and top albums: a name, its rank and how many plays. A row [opens] its page on a tap;
+ * one that cannot stays inert rather than failing. Album rows show their artwork when it is known.
+ */
 @Composable
 private fun RankBlock(
     title: String,
-    rows: List<Pair<String, Int>>,
+    rows: List<ListeningPageLink>,
     labels: ListenLabels,
     modifier: Modifier,
+    withArt: Boolean,
+    opens: (ListeningPageLink) -> Boolean,
+    onOpen: (ListeningPageLink) -> Unit,
 ) {
     val c = Shell.colors
-    Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Art only when some row has it, so a block without any keeps its plain list.
+    val art = withArt && rows.any { it.thumbnail != null }
+    Column(modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = Shell.type.sectionTitle, color = c.ink, modifier = Modifier.semantics { heading() })
-        rows.forEachIndexed { index, (name, plays) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        rows.forEachIndexed { index, link ->
+            val name = link.name
+            val plays = link.listens
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .then(if (opens(link)) Modifier.shellPressable({ onOpen(link) }, label = name) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text((index + 1).toString(), style = Shell.type.index, color = c.index, modifier = Modifier.width(28.dp), maxLines = 1)
+                if (art) {
+                    if (link.thumbnail != null) {
+                        ShellArt(link.thumbnail, Modifier.size(40.dp), sizePx = 128)
+                    } else {
+                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).background(c.surface3), contentAlignment = Alignment.Center) {
+                            Glyph(Glyphs.Album, c.ink2, 16.dp)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
                 Text(
                     name,
                     style = Shell.type.body.copy(fontWeight = FontWeight.Bold),
@@ -840,7 +1053,41 @@ internal class ListenLabels(
     private val minutesOnly: String,
     private val percent: String,
     private val playCounts: Map<Int, String>,
+    val thisMonth: String,
+    val lastMonth: String,
+    val thisYear: String,
+    val pickMonth: String,
+    val pickMonthTitle: String,
+    /** January to December. */
+    val monthNames: List<String>,
+    val onThisDay: String,
+    val labelledNone: String,
+    val artistNotFound: String,
+    private val monthYear: String,
+    private val yourYear: String,
+    private val onThisDayYear: String,
+    private val labelledNote: String,
+    private val yearsAgo: Map<Int, String>,
 ) {
+    fun monthName(month: Int): String = monthNames.getOrNull(month - 1) ?: month.toString()
+
+    /** "October 2026". */
+    fun monthLabel(
+        year: Int,
+        month: Int,
+    ): String = monthYear.replace(SLOT_A, monthName(month)).replace(SLOT_B, year.toString())
+
+    /** "Your 2025". */
+    fun yourYear(year: Int): String = yourYear.replace(SLOT_A, year.toString())
+
+    /** "2023 · 3 years ago". */
+    fun onThisDayYear(
+        year: Int,
+        yearsAgo: Int,
+    ): String = onThisDayYear.replace(SLOT_A, year.toString()).replace(SLOT_B, this.yearsAgo[yearsAgo] ?: yearsAgo.toString())
+
+    fun labelledNote(plays: Int): String = labelledNote.replace(SLOT_A, plays.toString())
+
     /** Listening time as hours and minutes, or minutes alone under an hour. */
     fun duration(ms: Long): String {
         val minutes = ms / 60_000L

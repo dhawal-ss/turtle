@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.CheckGlyph
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
@@ -151,7 +152,7 @@ fun ShellPodcastPage(slot: PodcastPageSlot) = ShellTheme {
     val top = slot.contentPadding.calculateTopPadding() + statusTop + (if (showBar) 56.dp else 0.dp)
     val itemModifier = Modifier.widthIn(max = ShowContentMaxWidth).fillMaxWidth()
 
-    Box(slot.modifier.fillMaxSize().background(ground)) {
+    Box(slot.modifier.fillMaxSize().background(ground).tvPage()) {
         Box(
             Modifier.fillMaxWidth().height(top + 420.dp)
                 .graphicsLayer { translationY = if (listState.firstVisibleItemIndex > 0) -size.height else -listState.firstVisibleItemScrollOffset.toFloat() }

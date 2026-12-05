@@ -46,6 +46,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,8 +77,11 @@ import app.turtleplayer.bridge.HomeRowsPick
 import app.turtleplayer.bridge.HomeYouTubeRows
 import app.turtleplayer.bridge.NotInterested
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.PlayPlace
 import app.turtleplayer.taste.Served
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.HoverPlayButton
@@ -92,9 +96,11 @@ import app.turtleplayer.ui.components.ShortcutTile
 import app.turtleplayer.ui.components.cardHover
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.tvRingRoom
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_inf_tune
 import app.turtleplayer.ui.generated.resources.shell_inf_more_genres
+import app.turtleplayer.ui.generated.resources.shell_inf_seed_from
 import app.turtleplayer.ui.generated.resources.shell_inf_opening
 import app.turtleplayer.ui.generated.resources.shell_liked_songs
 import app.turtleplayer.ui.generated.resources.shell_home_jump_back_in
@@ -104,7 +110,6 @@ import app.turtleplayer.ui.generated.resources.shell_inf_blend_new
 import app.turtleplayer.ui.generated.resources.shell_inf_resteered
 import app.turtleplayer.ui.generated.resources.shell_and_more
 import app.turtleplayer.ui.generated.resources.shell_filter_all
-import app.turtleplayer.ui.generated.resources.shell_filter_mixes
 import app.turtleplayer.ui.generated.resources.shell_filter_music
 import app.turtleplayer.ui.generated.resources.shell_sp_filter_audiobooks
 import app.turtleplayer.ui.generated.resources.shell_sp_filter_podcasts
@@ -157,10 +162,17 @@ private const val MIX_GRID_COLUMNS = 5
 private const val SHELVES_WAIT_MS = 4_000L
 private const val NOTICE_MS = 2800L
 
-private enum class HomeFilter { ALL, MUSIC, MIXES, PODCASTS, AUDIOBOOKS }
+private enum class HomeFilter { ALL, MUSIC, PODCASTS, AUDIOBOOKS }
 
 /** One of our mixes with what its card needs, worked out once per shelf list rather than per frame. */
-private class MixEntry(val shelf: HomeShelf, val songs: List<SongItem>, val names: String, val tint: Color)
+private class MixEntry(
+    val shelf: HomeShelf,
+    val songs: List<SongItem>,
+    val names: String,
+    val tint: Color,
+    /** Set for a Right now mix: its card says why instead of naming artists. */
+    val dayPart: DayPart?,
+)
 
 /** Home's Jump back in row key, for play attribution (not a Turtle "turtle:" shelf: its songs carry no engine origin). */
 private const val JUMP_BACK_IN_KEY = "turtle_jump_back_in"
@@ -197,7 +209,8 @@ private class HomeLists(
                             .distinct()
                             .take(3)
                             .joinToString(", ")
-                    MixEntry(shelf, songs, names, MIX_TINTS[i % MIX_TINTS.size])
+                    // Abouts are published before the shelves, so a new shelf's is already there.
+                    MixEntry(shelf, songs, names, MIX_TINTS[i % MIX_TINTS.size], TurtleBridge.mixAbout(shelf.key)?.dayPart)
                 }
             val artUrls =
                 ((layout.mixes + layout.moreLike).flatMap { it.items } + s.quickPicks)
@@ -302,9 +315,11 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
     val mode = ShellHomeRows.mode
     // All and Music show YouTube's rows, so both page in more as you near the end: each page brings
     // more rows to score. Random chip feeds load only under the All setting; Off pages nothing.
+    // A TV shows the first page and stops: Home there is a place to start something, not a feed to scroll.
+    val tv = isTv()
     LoadMoreNearEnd(
         slot,
-        enabled = (current == HomeFilter.ALL.ordinal || current == HomeFilter.MUSIC.ordinal) && mode != HomeYouTubeRows.OFF,
+        enabled = (current == HomeFilter.ALL.ordinal || current == HomeFilter.MUSIC.ordinal) && mode != HomeYouTubeRows.OFF && !tv,
         allowChipFeeds = mode == HomeYouTubeRows.ALL,
     )
     // Tapping Home again closes an open mix first. Otherwise Android's upstream scrolls Home to the top
@@ -316,7 +331,7 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
     // A mix's details page, open over Home's list (which keeps its scroll in upstream's list state).
     val openMix = ShellMixDetails.current
 
-    BoxWithConstraints(slot.modifier.fillMaxSize().background(ground)) {
+    BoxWithConstraints(slot.modifier.fillMaxSize().background(ground).tvPage(topBar = true)) {
         if (desktop && openMix == null) {
             val list = slot.listState
             // Scroll position and the glow color are read in the layer and draw phases, so neither
@@ -383,22 +398,22 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
             modifier = Modifier.fillMaxSize().padding(horizontal = if (desktop) 8.dp else 0.dp),
         ) {
             item(key = "chips") {
-                Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // Five chips overflow a phone's width, so they scroll; the palette button stays put.
+                Row(Modifier.fillMaxWidth().padding(end = if (desktop) 16.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // The chips can overflow a phone's width, so they scroll. On desktop the palette button
+                    // stays put beside them; on a phone it sits in the top bar (themeTopBarAction).
                     Row(
-                        Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp),
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = if (desktop) 8.dp else 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ShellChip(stringResource(Res.string.shell_filter_all), current == HomeFilter.ALL.ordinal, { filter = HomeFilter.ALL.ordinal })
                         ShellChip(stringResource(Res.string.shell_filter_music), current == HomeFilter.MUSIC.ordinal, { filter = HomeFilter.MUSIC.ordinal })
-                        ShellChip(stringResource(Res.string.shell_filter_mixes), current == HomeFilter.MIXES.ordinal, { filter = HomeFilter.MIXES.ordinal })
                         if (!Settings.shared.hidePodcasts) {
                             ShellChip(stringResource(Res.string.shell_sp_filter_podcasts), current == HomeFilter.PODCASTS.ordinal, { filter = HomeFilter.PODCASTS.ordinal })
                         }
                         ShellChip(stringResource(Res.string.shell_sp_filter_audiobooks), current == HomeFilter.AUDIOBOOKS.ordinal, { filter = HomeFilter.AUDIOBOOKS.ordinal })
                     }
-                    GlyphButton(Glyphs.Palette, stringResource(Res.string.shell_theme_open), { ShellAppearance.open = true }, c.ink2, size = 36.dp, iconSize = 20.dp)
+                    if (desktop) GlyphButton(Glyphs.Palette, stringResource(Res.string.shell_theme_open), { ShellAppearance.open = true }, c.ink2, size = 36.dp, iconSize = 20.dp)
                 }
                 Spacer(Modifier.height(14.dp))
             }
@@ -478,7 +493,7 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
             val picks = TurtleBridge.artistPicks
             if (!shelvesReady) {
                 item(key = "made_for_you_loading") { PlaceholderMixes(wide, mixGrid) }
-            } else if (lists.mixes.isEmpty() && picks != null && picks.offer) {
+            } else if (lists.mixes.isEmpty() && picks != null && picks.offer && !tv) {
                 item(key = "artist_picks") {
                     ArtistPicksCard(
                         onPick = { ShellArtistPicks.open(shelves.flatMap { it.items } + ui.quickPicks) },
@@ -625,9 +640,15 @@ private fun InfinityCard(
         Column(Modifier.weight(1f, fill = !desktop).then(if (desktop) Modifier.widthIn(max = 640.dp) else Modifier)) {
             IndexLabel(stringResource(Res.string.shell_infinity_label))
             Text(stringResource(Res.string.shell_infinity_tagline), style = if (wide) Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.5f, lineHeight = Shell.type.display.lineHeight * 1.5f) else Shell.type.headline, color = c.ink)
+            // While a seeded mix plays, it says what it started from instead of the picks.
+            val seed = genres.seed?.takeIf { playing }
             Text(
-                if (picked.isEmpty()) stringResource(Res.string.shell_infinity_subtitle) else picked.joinToString(" · ") + if (genres.genres.size > 4) " · " + stringResource(Res.string.shell_inf_more_genres, genres.genres.size - 4) else "",
-                style = Shell.type.bodySmall, color = if (picked.isEmpty()) c.ink2 else c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                when {
+                    seed != null -> stringResource(Res.string.shell_inf_seed_from, seed.title)
+                    picked.isEmpty() -> stringResource(Res.string.shell_infinity_subtitle)
+                    else -> picked.joinToString(" · ") + if (genres.genres.size > 4) " · " + stringResource(Res.string.shell_inf_more_genres, genres.genres.size - 4) else ""
+                },
+                style = Shell.type.bodySmall, color = if (seed == null && picked.isEmpty()) c.ink2 else c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(stringResource(Res.string.shell_inf_tune), style = Shell.type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.padding(top = 6.dp))
         }
@@ -645,21 +666,23 @@ private fun InfinityCard(
 private fun MixTile(mix: MixEntry, modifier: Modifier) {
     val playback = LocalPlaybackController.current
     var menu by remember { mutableStateOf(false) }
+    val snapshot = { MixSnapshot(mix.shelf.key, mix.shelf.title, mix.shelf.label, mix.tint, mix.songs, TurtleBridge.mixAbout(mix.shelf.key)) }
     Box(modifier) {
         MixCard(
             title = mix.shelf.title,
-            subtitle = if (mix.names.isBlank()) mix.shelf.label.orEmpty() else stringResource(Res.string.shell_and_more, mix.names),
+            subtitle =
+                mix.dayPart?.let { stringResource(rightNowWhy(it)) }
+                    ?: if (mix.names.isBlank()) mix.shelf.label.orEmpty() else stringResource(Res.string.shell_and_more, mix.names),
             artUrl = mix.songs.firstOrNull()?.displayThumbnailUrl,
             tint = mix.tint,
             // The art and title open the mix; Play plays it (as the details page's Play does).
-            onOpen = {
-                ShellMixDetails.open(MixSnapshot(mix.shelf.key, mix.shelf.title, mix.shelf.label, mix.tint, mix.songs, TurtleBridge.mixAbout(mix.shelf.key)))
-            },
+            onOpen = { ShellMixDetails.open(snapshot()) },
             onPlay = {
                 if (mix.songs.isNotEmpty()) {
                     ShellHomeFeedback.play(PlayPlace.HOME_TURTLE, mix.shelf.key, mix.songs) {
                         ShellQueue.play(playback, mix.songs, mix.shelf.title, sourceId = mix.shelf.key)
-                        ShellQueue.markSource(mix.shelf.key, mix.songs)
+                        // "Playing from" then opens the mix's details page.
+                        ShellQueue.markSource(mix.shelf.key, mix.songs, QueueSource.Mix(snapshot()))
                     }
                 }
             },
@@ -720,8 +743,8 @@ private fun ItemRow(
                     }
                 Column(
                     Modifier.hoverable(hover)
-                        .shellPressable(open, label = item.title, onLongClick = longClick)
-                        .cardHover(hovered).width(art),
+                        .shellPressable(open, label = item.title, onLongClick = longClick, onRightClick = longClick)
+                        .tvRingRoom().cardHover(hovered).width(art),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box {
@@ -834,9 +857,13 @@ private fun HomeNotice(message: String?, modifier: Modifier) {
     }
 }
 
-/** Placeholder pulse: alpha 0.5 ↔ 1 over 900 ms. Read it in a graphicsLayer so only drawing updates. */
+/**
+ * Placeholder pulse: alpha 0.5 ↔ 1 over 900 ms, held at 0.75 under reduced motion. Read it in a
+ * graphicsLayer so only drawing updates.
+ */
 @Composable
 internal fun rememberShellPulse(): State<Float> {
+    if (Shell.reducedMotion) return remember { mutableFloatStateOf(0.75f) }
     val transition = rememberInfiniteTransition()
     return transition.animateFloat(0.5f, 1f, infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse))
 }
@@ -868,11 +895,14 @@ internal fun SettleRiseIn(rise: RiseIn, listState: LazyListState) {
     }
 }
 
-/** Fade in and rise 10 dp, 300 ms Emphasized, [index] × 40 ms after the first item; once per [key]. */
+/**
+ * Fade in and rise 10 dp, 300 ms Emphasized, [index] × 40 ms after the first item; once per [key].
+ * In place under reduced motion.
+ */
 @Composable
 internal fun Modifier.riseIn(rise: RiseIn, key: Any, index: Int): Modifier {
     val animate = remember(rise, key) { rise.seen.add(key) && !rise.settled }
-    if (!animate) return this
+    if (!animate || Shell.reducedMotion) return this
     val progress = remember(rise, key) { Animatable(0f) }
     LaunchedEffect(progress) {
         val delayMs = index.coerceIn(0, RISE_MAX_STAGGERED) * ShellMotion.STAGGER_MS

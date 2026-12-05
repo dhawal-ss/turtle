@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shell playlist and album header download toggle (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_col_download">Download</string>
+    <string name="shell_col_download_done">Downloaded. Open options to remove</string>
+    <plurals name="shell_col_download_progress">
+        <item quantity="one">%1$d of %2$d downloaded</item>
+        <item quantity="other">%1$d of %2$d downloaded</item>
+    </plurals>
+</resources>

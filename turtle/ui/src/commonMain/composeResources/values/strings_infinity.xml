@@ -8,11 +8,13 @@
     <string name="shell_inf_update">Update the mix</string>
     <string name="shell_inf_clear">Clear picks</string>
     <string name="shell_inf_none_picked">Nothing picked: the mix follows your listening.</string>
-    <string name="shell_inf_tuned">Tuned by %1$d likes and %2$d passes</string>
+    <!-- %1$s is shell_inf_tuned_likes ("1 like"), %2$s is shell_inf_tuned_passes ("2 passes"). -->
+    <string name="shell_inf_tuned">Tuned by %1$s and %2$s</string>
     <string name="shell_inf_leaning">Leaning toward %1$s</string>
     <string name="shell_inf_tune">Tune the mix</string>
     <string name="shell_inf_why_familiar">FROM YOUR FAVOURITES</string>
     <string name="shell_inf_why_genre">NEW · %1$s</string>
+    <!-- Written in capitals here; %1$s is the song's title and keeps its own casing. -->
     <string name="shell_inf_why_more_like">BECAUSE YOU LIKED %1$s</string>
     <string name="shell_inf_why_for_you">NEW FOR YOU</string>
     <!-- The dial sets a target blend; the mix gets as close as the listening history allows. -->
@@ -23,8 +25,11 @@
         <item quantity="other">You have %1$d favourites so far, so most picks will be new until you like or finish more songs.</item>
     </plurals>
     <string name="shell_inf_blend_sparse_none">No favourites yet, so picks will be new until you like or finish some songs.</string>
-    <!-- How the last Infinity Mix batch came out, shown while it plays. -->
-    <string name="shell_inf_blend_actual">Up next: %1$d of %2$d favourites</string>
+    <!-- How the last Infinity Mix batch came out, shown while it plays. The form is chosen by %1$d, the favourites among %2$d upcoming songs. -->
+    <plurals name="shell_inf_blend_actual">
+        <item quantity="one">Up next: %1$d of %2$d favourites</item>
+        <item quantity="other">Up next: %1$d of %2$d favourites</item>
+    </plurals>
     <string name="shell_inf_resteered">Up next re-mixed</string>
     <string name="shell_genre_pop">Pop</string>
     <string name="shell_genre_hiphop">Hip-hop</string>

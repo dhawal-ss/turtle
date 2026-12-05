@@ -66,7 +66,6 @@ import app.turtleplayer.ui.generated.resources.shell_lib_clear_search
 import app.turtleplayer.ui.generated.resources.shell_pick_add
 import app.turtleplayer.ui.generated.resources.shell_pick_added
 import app.turtleplayer.ui.generated.resources.shell_pick_already
-import app.turtleplayer.ui.generated.resources.shell_pick_count
 import app.turtleplayer.ui.generated.resources.shell_pick_create
 import app.turtleplayer.ui.generated.resources.shell_pick_failed
 import app.turtleplayer.ui.generated.resources.shell_pick_filter
@@ -104,7 +103,7 @@ private fun PickerContent(slot: PlaylistPickerSlot) {
         Text(stringResource(Res.string.shell_pick_title), style = Shell.type.headline.copy(fontSize = Shell.type.headline.fontSize * 0.85f), color = c.ink, modifier = Modifier.weight(1f))
         if (song != null) ShellArt(song.thumbnail, Modifier.size(40.dp), shape = RoundedCornerShape(4.dp))
     }
-    if (slot.songs.size > 1) IndexLabel(stringResource(Res.string.shell_pick_count, slot.songs.size), Modifier.padding(horizontal = 8.dp))
+    if (slot.songs.size > 1) IndexLabel(pluralSongs(slot.songs.size), Modifier.padding(horizontal = 8.dp))
     // New playlist first, as in Spotify.
     PickerRow(
         title = stringResource(Res.string.shell_pick_create),

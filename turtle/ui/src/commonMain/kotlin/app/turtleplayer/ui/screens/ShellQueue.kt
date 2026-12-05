@@ -4,6 +4,7 @@ import app.turtleplayer.ui.components.whileStarted
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.PlaybackController
@@ -31,6 +32,7 @@ object ShellQueue {
         val first = songs.getOrNull(startIndex) ?: return
         anchor = Anchor(first.id, title, sourceId)
         source = null
+        ShellPodcastVideo.beforePlay(controller, first)
         controller.playQueue(songs, startIndex, queueTitle = title)
     }
 
@@ -95,13 +97,32 @@ object ShellQueue {
     /** The id of the library item the Shell-started queue came from, while it is still playing. */
     fun activeSourceId(state: PlaybackUiState): String? = active(state)?.sourceId
 
-    private class Source(val id: String, val songIds: Set<String>)
+    private class Source(val id: String, val songIds: Set<String>, val link: QueueSource?)
 
     private var source by mutableStateOf<Source?>(null)
 
-    /** Remembers that a playlist or album page started (or shuffled) [songs], for its play/pause button. */
-    fun markSource(id: String, songs: List<SongItem>) {
-        source = Source(id, songs.mapTo(HashSet()) { it.id })
+    /**
+     * Remembers that a playlist or album page started (or shuffled) [songs], for its play/pause button,
+     * and with [link], what "Playing from" opens.
+     */
+    internal fun markSource(id: String, songs: List<SongItem>, link: QueueSource? = null) {
+        source = Source(id, songs.mapTo(HashSet()) { it.id }, link)
+    }
+
+    /** What the marked source opens, while the song playing is one of its songs (as [isSourceActive]). */
+    internal fun activeLink(state: PlaybackUiState): QueueSource? = source?.takeIf { s -> state.currentSong?.id in s.songIds }?.link
+
+    /**
+     * [link] when "Playing from" names it: null when a Shell queue under another name is playing
+     * ([anchorTitle]) or upstream's [queueTitle] names something else, so the text and what it opens
+     * always agree.
+     */
+    internal fun playingFromLink(queueTitle: String?, anchorTitle: String?, link: QueueSource?): QueueSource? {
+        if (link == null) return null
+        if (anchorTitle != null && anchorTitle != link.title) return null
+        val upstream = queueTitle?.takeIf { it.isNotBlank() }
+        if (upstream != null && !upstream.equals(link.title, ignoreCase = true)) return null
+        return link
     }
 
     /**
@@ -115,6 +136,21 @@ object ShellQueue {
         val ids = songs.mapTo(HashSet()) { it.id }
         val head = state.queue.take(songs.size)
         return head.isNotEmpty() && head.count { it.id in ids } * 10 >= head.size * 9
+    }
+}
+
+/** Where a queue Shell marked came from, so "Playing from" can open it. */
+internal sealed interface QueueSource {
+    val title: String
+
+    data class Playlist(val item: PlaylistItem) : QueueSource {
+        override val title: String get() = item.title
+    }
+
+    data class Album(val id: String, override val title: String) : QueueSource
+
+    class Mix(val snapshot: MixSnapshot) : QueueSource {
+        override val title: String get() = snapshot.title
     }
 }
 

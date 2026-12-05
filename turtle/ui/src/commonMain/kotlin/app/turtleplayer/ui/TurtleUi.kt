@@ -34,6 +34,7 @@ object TurtleUi {
         }
         app.turtleplayer.ui.theme.ShellPalettes.restore()
         ShellHomeRows.restore()
+        app.turtleplayer.ui.components.ShellTv.restore()
         TurtleUiSlots.home = { ShellHome(it) }
         TurtleUiSlots.search = { ShellSearch(it) }
         TurtleUiSlots.miniPlayer = { ShellMiniPlayer(it) }
@@ -60,6 +61,8 @@ object TurtleUi {
         TurtleUiSlots.menuSurface = { app.turtleplayer.ui.screens.ShellMenuSurface(it) }
         TurtleUiSlots.podcastPage = { app.turtleplayer.ui.screens.ShellPodcastPage(it) }
         TurtleUiSlots.statisticsPage = { app.turtleplayer.ui.screens.ShellListeningPage(it) }
+        TurtleUiSlots.homeTopBarAction = app.turtleplayer.ui.screens.themeTopBarAction()
+        TurtleUiSlots.floatingActionsHidden = { app.turtleplayer.ui.components.ShellTv.active }
     }
 
     /** Shell's scheme for the whole app; reading [ShellThemes.active] recomposes the app when the theme changes. */

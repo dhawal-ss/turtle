@@ -1,6 +1,7 @@
 package app.turtleplayer.ui.screens
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -95,25 +96,79 @@ internal class RouteAnchor<R>(val topLevel: R, stack: List<R>) {
     fun alive(top: R, stack: List<R>): Boolean = top != topLevel || visible(top, stack) || inSubtree(top, stack)
 }
 
-/** Explore while it is open: where it opened, and its scroll and entrance state, kept across pages opened from it. */
+/**
+ * Explore while it is open: where it opened, and its scroll and entrance state, kept across pages opened
+ * from it. The See all page shown inside it and that page's scroll live here too, so Back from an album
+ * opened on See all shows See all again where it was.
+ */
 internal class ExploreEntry(
     val anchor: RouteAnchor<Any>,
     val list: LazyListState = LazyListState(),
     val rise: RiseIn = RiseIn(settled = false),
-)
+) {
+    /** The section whose See all page covers Explore's main page, or null for the main page. */
+    var seeAll by mutableStateOf<ExploreShelf?>(null)
+        private set
+
+    /** The See all page's scroll; a new one for each page opened, so it starts at the top. */
+    var seeAllGrid by mutableStateOf(LazyGridState())
+        private set
+
+    fun showAll(shelf: ExploreShelf) {
+        seeAllGrid = LazyGridState()
+        seeAll = shelf
+    }
+
+    fun closeSeeAll() {
+        seeAll = null
+    }
+
+    /** The categories opened over Explore on a TV, the one showing last; empty for Explore itself. */
+    var categories by mutableStateOf<List<ExploreCategory>>(emptyList())
+        private set
+
+    /** Explore's page on a TV. Kept here: Explore leaves the screen under a page it opens, and comes back to the same control. */
+    val page = app.turtleplayer.ui.components.TvPage()
+
+    /** The tile a TV comes back to when the category it opened closes. */
+    val back = app.turtleplayer.ui.components.TvReturn()
+
+    /** Opens [item]'s page; [from] names the control Back should land on, if the caller has one. */
+    fun openCategory(item: com.metrolist.shared.model.BrowseItem, from: String? = null) {
+        (categories.lastOrNull()?.back ?: back).id = from
+        categories = categories + ExploreCategory(item)
+    }
+
+    /** Steps out of the category showing, to the one under it or to Explore. */
+    fun closeCategory() {
+        categories.lastOrNull()?.close()
+        categories = categories.dropLast(1)
+    }
+
+    fun closeCategories() {
+        categories.forEach { it.close() }
+        categories = emptyList()
+        back.id = null
+    }
+}
 
 /** Desktop Explore's navigation state: opened over a route, followed as navigation changes. */
 internal class ExploreNav {
     var entry by mutableStateOf<ExploreEntry?>(null)
         private set
 
-    /** Opens Explore over [top]/[stack]. Reopening keeps the scroll position of the entry still alive. */
+    /**
+     * Opens Explore over [top]/[stack]. Reopening keeps the scroll position of the entry still alive, but
+     * not its See all page: the sidebar or tab always lands on Explore's main page.
+     */
     fun open(top: Any, stack: List<Any>) {
         val old = entry
+        old?.closeCategories()
         entry = if (old != null) ExploreEntry(RouteAnchor(top, stack), old.list, old.rise) else ExploreEntry(RouteAnchor(top, stack))
     }
 
     fun close() {
+        entry?.closeCategories()
         entry = null
     }
 
@@ -125,6 +180,6 @@ internal class ExploreNav {
 
     /** Drops Explore once navigation has left it for good; call on every navigation change. */
     fun follow(top: Any, stack: List<Any>) {
-        if (entry?.anchor?.alive(top, stack) == false) entry = null
+        if (entry?.anchor?.alive(top, stack) == false) close()
     }
 }

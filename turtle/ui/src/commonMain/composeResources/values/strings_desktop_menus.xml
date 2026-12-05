@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A row's hover "⋯" button. %1$s is the song, album, artist or playlist name. -->
+    <string name="shell_item_more">More options for %1$s</string>
+    <!-- Your Library's hover Play over a row's art. %1$s is the playlist, album or artist name. -->
+    <string name="shell_lib_play_item">Play %1$s</string>
+    <!-- Your Library row menu: opens the playlist, album or artist. -->
+    <string name="shell_lib_open">Open</string>
+    <!-- Snackbar when a library playlist, album or artist could not be loaded to play. -->
+    <string name="shell_lib_load_failed">Couldn’t load %1$s</string>
+</resources>

@@ -62,6 +62,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -109,6 +110,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
@@ -127,6 +130,10 @@ import app.turtleplayer.ui.generated.resources.shell_lib_empty
 import app.turtleplayer.ui.generated.resources.shell_lib_error
 import app.turtleplayer.ui.generated.resources.shell_lib_error_hint
 import app.turtleplayer.ui.generated.resources.shell_lib_kind_album
+import app.turtleplayer.ui.generated.resources.shell_lib_load_failed
+import app.turtleplayer.ui.generated.resources.shell_np_queue_plays_next
+import app.turtleplayer.ui.generated.resources.shell_np_queued
+import com.metrolist.shared.ui.playback.LocalPlaybackController
 import app.turtleplayer.ui.generated.resources.shell_lib_kind_episode
 import app.turtleplayer.ui.generated.resources.shell_lib_kind_playlist
 import app.turtleplayer.ui.generated.resources.shell_lib_kind_podcast
@@ -236,6 +243,9 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
     val latest by rememberUpdatedState(slot)
     val haptics = rememberMetrolistHaptics()
     val density = LocalDensity.current
+    val controller = LocalPlaybackController.current
+    val nextText = stringResource(Res.string.shell_np_queue_plays_next)
+    val queuedText = stringResource(Res.string.shell_np_queued)
 
     // Filtering and sorting, as upstream: sorting is stored per filter; unavailable sorts fall back.
     val hidePodcasts = Settings.shared.hidePodcasts
@@ -379,7 +389,7 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
     val rise = rememberShellLibRise(slot.scrollState, ready)
     val playableSongs = { shown.filterIsInstance<SongItem>() + songs }
 
-    Box(slot.modifier.fillMaxSize().background(ground)) {
+    Box(slot.modifier.fillMaxSize().background(ground).tvPage()) {
         LazyVerticalGrid(
             columns = columns,
             state = slot.scrollState,
@@ -446,6 +456,16 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
                     val dragging = reorder.key == key
                     val lift by animateFloatAsState(if (dragging) 1f else 0f, ShellMotion.emphasized())
                     val current = item is SongItem && item.id == slot.currentSongId
+                    // Desktop hover Play: albums through upstream, playlists and artists loaded in place.
+                    val playCollection: (() -> Unit)? =
+                        if ((item is PlaylistItem || item is ArtistItem) && SidebarAction.PLAY in sidebarActions(item, infinity = false)) {
+                            val title = item.displayTitle
+                            val failText = stringResource(Res.string.shell_lib_load_failed, title)
+                            val start: () -> Unit = { ShellLibraryActions.run(controller, item, title, SidebarAction.PLAY, failText, nextText, queuedText) }
+                            start
+                        } else {
+                            null
+                        }
                     Box(
                         (if (dragging) Modifier.zIndex(1f) else Modifier.shellLibAnimated(this))
                             .shellLibRise(rise, key, autos.size + index)
@@ -495,7 +515,7 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
                                     },
                                 liked = item is SongItem && SongLikeState.isLiked(item.id),
                                 unavailable = item is SongItem && item.unplayable,
-                                onPlay = (item as? AlbumItem)?.let { album -> slot.onPlayAlbum?.let { play -> { play(album) } } },
+                                onPlay = (item as? AlbumItem)?.let { album -> slot.onPlayAlbum?.let { play -> { play(album) } } } ?: playCollection,
                                 handle =
                                     if (reorderEnabled && shown.size > 1) {
                                         {
@@ -597,10 +617,12 @@ private fun ShellLibTop(
 ) {
     val c = Shell.colors
     val text = slot.text
+    // A TV picks from the library and plays: the filters stay, finding by typing and sorting do not.
+    val tv = isTv()
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(Res.string.shell_lib_title), style = Shell.type.headline, color = c.ink, modifier = Modifier.weight(1f))
-            if (slot.onSearchQueryChange != null) {
+            if (slot.onSearchQueryChange != null && !tv) {
                 ShellLibIconButton(
                     glyph = if (slot.isSearchOpen) Glyphs.Close else Glyphs.Search,
                     label = if (slot.isSearchOpen) stringResource(Res.string.shell_lib_close_search) else text.search,
@@ -621,7 +643,7 @@ private fun ShellLibTop(
                 ShellLibSearchField(slot.searchQuery, onQueryChange, text.searchPlaceholder, Modifier.padding(top = 12.dp))
             }
         }
-        ShellLibSortRow(text, active, filterType, sorting, sortType, slot.isGridView, slot.onGridViewChange)
+        if (tv) Spacer(Modifier.height(16.dp)) else ShellLibSortRow(text, active, filterType, sorting, sortType, slot.isGridView, slot.onGridViewChange)
     }
 }
 
@@ -982,7 +1004,12 @@ private class ShellLibStrings(
 @Composable
 private fun ShellLibSkeleton(grid: Boolean) {
     val c = Shell.colors
-    val pulse by rememberInfiniteTransition().animateFloat(0.45f, 1f, infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse))
+    // Held at 0.75 under reduced motion.
+    val pulse by if (Shell.reducedMotion) {
+        remember { mutableFloatStateOf(0.75f) }
+    } else {
+        rememberInfiniteTransition().animateFloat(0.45f, 1f, infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse))
+    }
     val faded = Modifier.graphicsLayer { alpha = pulse }
     if (grid) {
         Column(Modifier.fillMaxWidth().then(faded)) {

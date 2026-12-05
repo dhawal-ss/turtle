@@ -157,6 +157,7 @@ fun ShellMenuHeader(slot: MenuHeaderSlot) = ShellTheme {
                 .height(1.dp).background(c.hairline),
         )
         HomeNotInterestedRow(slot.title, slot.popup)
+        LearnMenuRow(slot.title, slot.popup)
         if (!popup) Spacer(Modifier.height(4.dp))
     }
 }

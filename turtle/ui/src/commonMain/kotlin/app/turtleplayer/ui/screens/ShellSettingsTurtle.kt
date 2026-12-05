@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,20 +41,39 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.bridge.HomeYouTubeRows
+import app.turtleplayer.bridge.InfinityCategories
 import app.turtleplayer.bridge.InfinityGenres
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.bridge.TurtleDataSetAside
+import app.turtleplayer.bridge.TurtleRelease
+import app.turtleplayer.bridge.turtleBackupFileName
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
+import app.turtleplayer.ui.components.ShellTv
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_data_backup
+import app.turtleplayer.ui.generated.resources.shell_data_backup_action
+import app.turtleplayer.ui.generated.resources.shell_data_backup_body
+import app.turtleplayer.ui.generated.resources.shell_data_backup_body_empty
+import app.turtleplayer.ui.generated.resources.shell_data_group
+import app.turtleplayer.ui.generated.resources.shell_data_plays
+import app.turtleplayer.ui.generated.resources.shell_data_restore
+import app.turtleplayer.ui.generated.resources.shell_data_restore_action
+import app.turtleplayer.ui.generated.resources.shell_data_restore_body
+import app.turtleplayer.ui.generated.resources.shell_data_set_aside
+import app.turtleplayer.ui.generated.resources.shell_data_set_aside_dismiss
+import app.turtleplayer.ui.generated.resources.shell_data_set_aside_short
+import app.turtleplayer.ui.generated.resources.shell_data_sub
+import app.turtleplayer.ui.generated.resources.shell_data_title
+import app.turtleplayer.ui.generated.resources.shell_data_working
 import app.turtleplayer.ui.generated.resources.shell_inf_fresh
 import app.turtleplayer.ui.generated.resources.shell_inf_fresh_body
 import app.turtleplayer.ui.generated.resources.shell_inf_genres
 import app.turtleplayer.ui.generated.resources.shell_inf_moods
 import app.turtleplayer.ui.generated.resources.shell_inf_sheet_body
-import app.turtleplayer.ui.generated.resources.shell_inf_tuned
 import app.turtleplayer.ui.generated.resources.shell_infinity_title
 import app.turtleplayer.ui.generated.resources.shell_set_about
 import app.turtleplayer.ui.generated.resources.shell_set_about_sub
@@ -78,6 +98,12 @@ import app.turtleplayer.ui.generated.resources.shell_set_creator_role
 import app.turtleplayer.ui.generated.resources.shell_set_credits
 import app.turtleplayer.ui.generated.resources.shell_set_devtools_on
 import app.turtleplayer.ui.generated.resources.shell_set_display
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log_action
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log_body
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log_confirm
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log_done
+import app.turtleplayer.ui.generated.resources.shell_set_drive_log_failed
 import app.turtleplayer.ui.generated.resources.shell_set_gpl
 import app.turtleplayer.ui.generated.resources.shell_set_gpl_link
 import app.turtleplayer.ui.generated.resources.shell_set_github_handle
@@ -89,6 +115,8 @@ import app.turtleplayer.ui.generated.resources.shell_set_group_turtle
 import app.turtleplayer.ui.generated.resources.shell_set_hidden
 import app.turtleplayer.ui.generated.resources.shell_set_hidden_sub
 import app.turtleplayer.ui.generated.resources.shell_set_home_youtube
+import app.turtleplayer.ui.generated.resources.shell_set_tv_layout
+import app.turtleplayer.ui.generated.resources.shell_set_tv_layout_body
 import app.turtleplayer.ui.generated.resources.shell_set_home_youtube_all
 import app.turtleplayer.ui.generated.resources.shell_set_home_youtube_body
 import app.turtleplayer.ui.generated.resources.shell_set_home_youtube_matched
@@ -104,6 +132,9 @@ import app.turtleplayer.ui.generated.resources.shell_set_palette
 import app.turtleplayer.ui.generated.resources.shell_set_playback
 import app.turtleplayer.ui.generated.resources.shell_set_pause_history_body
 import app.turtleplayer.ui.generated.resources.shell_set_playback_sub
+import app.turtleplayer.ui.generated.resources.shell_set_privacy_policy
+import app.turtleplayer.ui.generated.resources.shell_set_privacy_policy_body
+import app.turtleplayer.ui.generated.resources.shell_set_privacy_policy_link
 import app.turtleplayer.ui.generated.resources.shell_set_recs
 import app.turtleplayer.ui.generated.resources.shell_set_recs_dial
 import app.turtleplayer.ui.generated.resources.shell_set_recs_dial_body
@@ -127,6 +158,8 @@ import app.turtleplayer.ui.generated.resources.shell_set_repair_skips_on
 import app.turtleplayer.ui.generated.resources.shell_set_spoken
 import app.turtleplayer.ui.generated.resources.shell_set_spoken_speed_body
 import app.turtleplayer.ui.generated.resources.shell_set_spoken_sub
+import app.turtleplayer.ui.generated.resources.shell_set_not_learned
+import app.turtleplayer.ui.generated.resources.shell_set_not_learned_body
 import app.turtleplayer.ui.generated.resources.shell_set_taste_history
 import app.turtleplayer.ui.generated.resources.shell_set_taste_reset
 import app.turtleplayer.ui.generated.resources.shell_set_taste_reset_body
@@ -141,6 +174,9 @@ import app.turtleplayer.ui.generated.resources.shell_set_window
 import app.turtleplayer.ui.generated.resources.shell_sp_speed
 import app.turtleplayer.ui.generated.resources.shell_sp_speed_value
 import app.turtleplayer.ui.generated.resources.shell_steer_title
+import app.turtleplayer.ui.generated.resources.shell_taste_body
+import app.turtleplayer.ui.generated.resources.shell_taste_sub
+import app.turtleplayer.ui.generated.resources.shell_taste_title
 import app.turtleplayer.ui.generated.resources.shell_theme_body
 import app.turtleplayer.ui.generated.resources.shell_theme_title
 import app.turtleplayer.ui.theme.Shell
@@ -172,8 +208,10 @@ import com.metrolist.shared.ui.settings.SettingsTone
 import com.metrolist.shared.ui.settings.SettingsUiRegistry
 import com.metrolist.shared.ui.settings.SharedSettingsHost
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import com.metrolist.shared.generated.resources.Res as SharedRes
 
@@ -182,12 +220,13 @@ import com.metrolist.shared.generated.resources.Res as SharedRes
  * Upstream's registry still owns every setting that changes behaviour; this file reshapes it before
  * Shell draws it: Metrolist-only and Shell-overridden settings are left out (see the KEEP lists below,
  * each checked against the code that reads the setting), the kept ones are regrouped under plain
- * names, and Turtle's own pages come first: Theme, Infinity Mix, Recommendations and Spoken
- * word, plus About Turtle with the GPL notice and the Metrolist credits.
+ * names, and Turtle's own pages come first: Theme, Infinity Mix, Recommendations, Your taste
+ * (on MINI_PLAYER_STYLE) and Spoken word, plus About Turtle with the GPL notice and the Metrolist
+ * credits.
  *
  * SettingsPageId is upstream's enum, so Turtle pages reuse ids of upstream pages Turtle hides
- * (APPEARANCE, PLAYER_STYLE, PLAYER_ARTWORK, MINI_PLAYER_STYLE, FONTS, UPDATES, ABOUT, DISCORD); no
- * upstream page with those ids is shown. Search only sees this reshaped registry, so it never finds
+ * (APPEARANCE, PLAYER_STYLE, PLAYER_ARTWORK, MINI_PLAYER_STYLE for Turtle data, FONTS, UPDATES, ABOUT,
+ * DISCORD); no upstream page with those ids is shown. Search only sees this reshaped registry, so it never finds
  * a hidden setting. The Integrations screen (its own registry, without PLAYER) passes through as is.
  */
 
@@ -325,7 +364,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
 
     val tuned =
         if (infinity.likes + infinity.passes > 0) {
-            stringResource(Res.string.shell_inf_tuned, infinity.likes, infinity.passes)
+            infinityTunedLine(infinity.likes, infinity.passes)
         } else {
             stringResource(Res.string.shell_set_tuning_none)
         }
@@ -390,8 +429,8 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
     val repairBody =
         when {
             olderSkips == null -> stringResource(Res.string.shell_set_repair_skips_body)
-            repair.repairOlderSkips -> stringResource(Res.string.shell_set_repair_skips_on, olderSkips)
-            else -> stringResource(Res.string.shell_set_repair_skips_off, olderSkips)
+            repair.repairOlderSkips -> pluralStringResource(Res.plurals.shell_set_repair_skips_on, olderSkips, olderSkips)
+            else -> pluralStringResource(Res.plurals.shell_set_repair_skips_off, olderSkips, olderSkips)
         }
     val undoReset = repair.reset
     val resetTitle = stringResource(if (undoReset) Res.string.shell_set_taste_undo else Res.string.shell_set_taste_reset)
@@ -400,8 +439,13 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
     // Starting artists: the same sheet Home's card opens, prefilled with the saved picks to edit.
     LaunchedEffect(Unit) { TurtleBridge.loadArtistPicks() }
     ArtistPicksSheetHost()
-    val picked = TurtleBridge.artistPicks?.picked.orEmpty()
+    // Turtle data: the backup pickers and the restore confirmation (ShellTurtleData.kt).
+    LaunchedEffect(Unit) { ShellTurtleData.load() }
+    val dataPickers = TurtleDataHost()
+    val picked =TurtleBridge.artistPicks?.picked.orEmpty()
     val picksBody = if (picked.isEmpty()) stringResource(Res.string.shell_set_picks_none) else picked.joinToString(", ") { it.title }
+    val tasteTitle = stringResource(Res.string.shell_taste_title)
+    val tasteSub = stringResource(Res.string.shell_taste_sub)
     val recommendations =
         turtlePage(
             SettingsPageId.PLAYER_ARTWORK,
@@ -424,6 +468,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                         },
                     ),
                 ),
+                group("taste", "", listOf(navigationItem("recsTaste", tasteTitle, SettingsPageId.MINI_PLAYER_STYLE, tasteSub))),
                 group(
                     "dial",
                     stringResource(Res.string.shell_set_recs_dial),
@@ -445,6 +490,29 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                             onChoiceSelected = { id -> ShellHomeRows.choose(HomeYouTubeRows.fromPref(id)) },
                         ),
                     ),
+                ),
+                // A real TV shows its layout by itself and desktop has its own, so neither offers the switch.
+                *(
+                    if (ShellPlatform.desktop || com.metrolist.shared.ui.LocalIsTv.current) {
+                        emptyArray()
+                    } else {
+                        arrayOf(
+                            group(
+                                "tvLayout",
+                                "",
+                                listOf(
+                                    SettingsItemRegistration(
+                                        id = "tvLayout",
+                                        title = stringResource(Res.string.shell_set_tv_layout),
+                                        description = stringResource(Res.string.shell_set_tv_layout_body),
+                                        control = SettingsControl.SWITCH,
+                                        checked = ShellTv.forced,
+                                        onCheckedChange = { on -> ShellTv.choose(on) },
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
                 ),
                 group(
                     "artistPicks",
@@ -477,6 +545,10 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                             valueLabel = resetTitle,
                             confirmationMessage = resetConfirm,
                         ) { settingsScope.launch { if (undoReset) TurtleBridge.undoTasteReset() else TurtleBridge.resetTaste() } },
+                        // What taste leaves out, with the plays each covers; counted by loadTasteRepair above.
+                        customItem("notLearned", stringResource(Res.string.shell_set_not_learned), stringResource(Res.string.shell_set_not_learned_body)) {
+                            NotLearnedList()
+                        },
                     ),
                 ),
                 group(
@@ -502,6 +574,29 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
                             stringResource(Res.string.shell_set_hidden_sub),
                         ),
                     ),
+                ),
+            ),
+        )
+
+    // Your taste: the corners Turtle learned, from Recommendations and Turtle's root group. MINI_PLAYER_STYLE
+    // is free in Turtle's registry since the DJ page went.
+    val tasteLabels = rememberTasteLabels()
+    val tastePage =
+        turtlePage(
+            SettingsPageId.MINI_PLAYER_STYLE,
+            tasteTitle,
+            tasteSub,
+            Glyphs.ThumbUp,
+            listOf(
+                group(
+                    "taste",
+                    "",
+                    listOf(
+                        customItem("tasteClusters", tasteTitle, tasteSub) {
+                            TasteClusters(tasteLabels, Modifier.fillMaxWidth().padding(16.dp), showHeading = false)
+                        },
+                    ),
+                    description = stringResource(Res.string.shell_taste_body),
                 ),
             ),
         )
@@ -622,22 +717,53 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
         } else {
             null
         }
+    // The drive log's size, live, rounded so Settings recomposes only when the shown size changes;
+    // null (no row) where no log is kept, as on desktop.
+    val driveLogShown by remember { TurtleBridge.driveLogBytes.map { it?.let(::driveLogSize) } }
+        .collectAsState(TurtleBridge.driveLogBytes.value?.let(::driveLogSize))
+    val driveLogTitle = stringResource(Res.string.shell_set_drive_log)
+    val driveLogConfirm = stringResource(Res.string.shell_set_drive_log_confirm)
+    val driveLogAction = stringResource(Res.string.shell_set_drive_log_action)
+    val driveLogDone = stringResource(Res.string.shell_set_drive_log_done)
+    val driveLogFailed = stringResource(Res.string.shell_set_drive_log_failed)
+    val clearDriveLog =
+        driveLogShown?.let { size ->
+            actionItem(
+                id = "clearDriveLog",
+                title = driveLogTitle,
+                description = stringResource(Res.string.shell_set_drive_log_body, driveLogSizeText(size)),
+                valueLabel = driveLogAction,
+                confirmationMessage = driveLogConfirm,
+            ) { settingsScope.launch { ShellSnackbar.show(if (TurtleBridge.clearDriveLog()) driveLogDone else driveLogFailed) } }
+        }
+    val historyExtras = listOfNotNull(clearListening, clearDriveLog)
+    // Turtle's own policy, first on the Privacy page (the first-run links are still upstream's).
+    val privacyPolicy =
+        group(
+            "policy",
+            stringResource(Res.string.shell_set_privacy_policy),
+            listOf(
+                actionItem("privacyPolicy", stringResource(Res.string.shell_set_privacy_policy_link), stringResource(Res.string.shell_set_privacy_policy_body)) {
+                    runCatching { uriHandler.openUri(TurtleRelease.PRIVACY_POLICY) }
+                },
+            ),
+        )
     val privacy =
         raw[SettingsPageId.PRIVACY]?.let { page ->
             page.copy(
                 icon = Glyphs.Lock,
                 groups =
-                    page.groups
+                    listOf(privacyPolicy) + page.groups
                         .map { g ->
                             val items = g.items.map { it.turtleDescribed() }
                             // Right under "Pause listening history", or last when upstream drops that row.
-                            val extra = clearListening?.takeIf { g.id == "history" }
+                            val extras = if (g.id == "history") historyExtras else emptyList()
                             g.copy(
                                 items =
                                     when {
-                                        extra == null -> items
-                                        items.none { it.id == "pauseListenHistory" } -> items + extra
-                                        else -> items.flatMap { if (it.id == "pauseListenHistory") listOf(it, extra) else listOf(it) }
+                                        extras.isEmpty() -> items
+                                        items.none { it.id == "pauseListenHistory" } -> items + extras
+                                        else -> items.flatMap { if (it.id == "pauseListenHistory") listOf(it) + extras else listOf(it) }
                                     },
                             )
                         }.filter { it.items.isNotEmpty() },
@@ -645,6 +771,59 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
         }
     val storage = raw[SettingsPageId.STORAGE]?.copy(icon = Glyphs.Download)
     val backup = raw[SettingsPageId.BACKUP_RESTORE]?.copy(icon = Glyphs.History)
+    // Turtle's own database, which upstream's backup does not hold. MINI_PLAYER_STYLE has been free since
+    // Turtle DJ was removed, and adding an id of our own would be an upstream edit.
+    val dataSummary = ShellTurtleData.summary
+    val dataSetAside = ShellTurtleData.setAside
+    val dataBusy = ShellTurtleData.busy
+    val dataPlays = dataSummary?.plays ?: 0L
+    val dataFirstDay = dataSummary?.firstPlayDay
+    val dataBackupBody =
+        if (dataPlays > 0 && dataFirstDay != null) {
+            stringResource(
+                Res.string.shell_data_backup_body,
+                pluralStringResource(Res.plurals.shell_data_plays, ShellTurtleData.quantity(dataPlays), dataPlays),
+                dataFirstDay,
+            )
+        } else {
+            stringResource(Res.string.shell_data_backup_body_empty)
+        }
+    val setAsideShort = stringResource(Res.string.shell_data_set_aside_short)
+    val turtleData =
+        if (TurtleBridge.turtleDataAvailable) {
+            turtlePage(
+                SettingsPageId.MINI_PLAYER_STYLE,
+                stringResource(Res.string.shell_data_title),
+                if (dataSetAside != null) setAsideShort else stringResource(Res.string.shell_data_sub),
+                Glyphs.Stats,
+                listOfNotNull(
+                    dataSetAside?.let { aside ->
+                        group("setAside", "", listOf(customItem("turtleDataSetAside", setAsideShort) { SetAsideNote(aside) }))
+                    },
+                    group(
+                        "turtleBackup",
+                        stringResource(Res.string.shell_data_group),
+                        listOf(
+                            actionItem(
+                                id = "turtleDataBackup",
+                                title = stringResource(Res.string.shell_data_backup),
+                                description = dataBackupBody,
+                                valueLabel = stringResource(if (dataBusy) Res.string.shell_data_working else Res.string.shell_data_backup_action),
+                            ) { if (!ShellTurtleData.busy) dataPickers.create(turtleBackupFileName()) },
+                            // No confirmation here: it comes once the file is read, and shows what it holds.
+                            actionItem(
+                                id = "turtleDataRestore",
+                                title = stringResource(Res.string.shell_data_restore),
+                                description = stringResource(Res.string.shell_data_restore_body),
+                                valueLabel = stringResource(Res.string.shell_data_restore_action),
+                            ) { if (!ShellTurtleData.busy) dataPickers.open() },
+                        ),
+                    ),
+                ),
+            )
+        } else {
+            null
+        }
     val equalizerPage = raw[SettingsPageId.EQUALIZER]?.copy(title = equalizerTitle)
 
     val integrations =
@@ -753,25 +932,38 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
         )
 
     val pages =
-        listOfNotNull(theme, infinityPage, recommendations, hiddenPage, spoken, playback, lyrics, content, storage, backup, privacy, integrations, advanced, about) +
+        listOfNotNull(theme, infinityPage, recommendations, tastePage, hiddenPage, spoken, playback, lyrics, content, storage, backup, turtleData, privacy, integrations, advanced, about) +
             KEEP_SUBPAGES.mapNotNull { id -> if (id == SettingsPageId.EQUALIZER) equalizerPage else raw[id] }
     val rootGroups =
         listOf(
             SettingsRootGroupRegistration(
                 stringResource(Res.string.shell_set_group_turtle),
-                listOf(SettingsPageId.APPEARANCE, SettingsPageId.PLAYER_STYLE, SettingsPageId.PLAYER_ARTWORK, SettingsPageId.MINI_PLAYER_STYLE, SettingsPageId.FONTS),
+                listOf(SettingsPageId.APPEARANCE, SettingsPageId.PLAYER_STYLE, SettingsPageId.PLAYER_ARTWORK, SettingsPageId.FONTS),
             ),
             SettingsRootGroupRegistration(
                 stringResource(Res.string.shell_set_group_listening),
                 listOfNotNull(playback?.id, lyrics?.id, content?.id),
             ),
-            SettingsRootGroupRegistration(stringResource(Res.string.shell_set_group_library), listOfNotNull(storage?.id, backup?.id)),
+            SettingsRootGroupRegistration(stringResource(Res.string.shell_set_group_library), listOfNotNull(storage?.id, backup?.id, turtleData?.id)),
             SettingsRootGroupRegistration(stringResource(Res.string.shell_set_group_privacy), listOfNotNull(privacy?.id, integrations?.id)),
             SettingsRootGroupRegistration(stringResource(Res.string.shell_set_group_app), listOf(SettingsPageId.UPDATES, SettingsPageId.ABOUT)),
         ).filter { it.pages.isNotEmpty() }
     val openers: Map<SettingsPageId, () -> Unit> =
         if (navigator != null) mapOf(SettingsPageId.DISCORD to { navigator.navigate(Screen.Integrations) }) else emptyMap()
-    return TurtleSettingsModel(SettingsUiRegistry(pages, rootGroups), openers)
+    // A TV lists the handful a couch needs: the look, what Home offers, sound, language, and what this is.
+    // The other pages stay in the registry, so a row that links to one still opens it.
+    val shown =
+        if (app.turtleplayer.ui.components.isTv()) {
+            listOf(
+                SettingsRootGroupRegistration(
+                    stringResource(Res.string.shell_set_group_turtle),
+                    listOfNotNull(SettingsPageId.APPEARANCE, SettingsPageId.PLAYER_ARTWORK, playback?.id, content?.id, SettingsPageId.ABOUT),
+                ),
+            )
+        } else {
+            rootGroups
+        }
+    return TurtleSettingsModel(SettingsUiRegistry(pages, shown), openers)
 }
 
 // ---- Custom items ----------------------------------------------------------------------------
@@ -802,16 +994,23 @@ private fun InfinityChips(mood: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val toggle = { id: String ->
+            val next = if (id in picks) picks - id else picks + id
+            picks = next
+            // YouTube categories picked in the Infinity sheet are kept, after Turtle's own chips.
+            val ordered = orderedInfinityPicks(InfinityGenres.all.map { it.id }, next, state.genres)
+            settingsScope.launch {
+                TurtleBridge.setInfinityGenres(ordered)
+                ShellInfinity.resteer(controller)
+            }
+        }
         InfinityGenres.all.filter { it.mood == mood }.forEach { genre ->
-            val on = genre.id in picks
-            SettingsGenreChip(genreName(genre.id), on) {
-                val next = if (on) picks - genre.id else picks + genre.id
-                picks = next
-                val ordered = InfinityGenres.all.map { it.id }.filter { it in next }
-                settingsScope.launch {
-                    TurtleBridge.setInfinityGenres(ordered)
-                    ShellInfinity.resteer(controller)
-                }
+            SettingsGenreChip(genreName(genre.id), genre.id in picks) { toggle(genre.id) }
+        }
+        // The listener's YouTube picks show with the genres, so they can be taken out here too.
+        if (!mood) {
+            state.genres.filter { InfinityCategories.isCategory(it) }.forEach { id ->
+                SettingsGenreChip(genreName(id), id in picks) { toggle(id) }
             }
         }
     }
@@ -857,6 +1056,39 @@ private fun ExplainList(rows: List<Triple<ImageVector, String, String>>) {
                     Text(body, style = Shell.type.bodySmall, color = c.ink2)
                 }
             }
+        }
+    }
+}
+
+/** The note on a damaged turtle.db that was set aside, until the listener dismisses it. */
+@Composable
+private fun SetAsideNote(aside: TurtleDataSetAside) {
+    val c = Shell.colors
+    val dismiss = stringResource(Res.string.shell_data_set_aside_dismiss)
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(c.surface3), contentAlignment = Alignment.Center) {
+                Glyph(Glyphs.Info, c.accent, 18.dp)
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                stringResource(Res.string.shell_data_set_aside, aside.day, aside.fileName),
+                style = Shell.type.body,
+                color = c.ink2,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .align(Alignment.End)
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .shellPressable({ ShellTurtleData.dismissSetAside() }, label = dismiss, focusShape = CircleShape)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(dismiss, style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
         }
     }
 }

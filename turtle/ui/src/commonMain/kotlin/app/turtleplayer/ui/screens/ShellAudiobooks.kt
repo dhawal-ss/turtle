@@ -69,6 +69,10 @@ import app.turtleplayer.ui.generated.resources.shell_sp_cat_history
 import app.turtleplayer.ui.generated.resources.shell_sp_cat_kids
 import app.turtleplayer.ui.generated.resources.shell_sp_cat_mystery
 import app.turtleplayer.ui.generated.resources.shell_sp_cat_popular
+import app.turtleplayer.ui.generated.resources.shell_sp_cat_business
+import app.turtleplayer.ui.generated.resources.shell_sp_cat_horror
+import app.turtleplayer.ui.generated.resources.shell_sp_cat_philosophy
+import app.turtleplayer.ui.generated.resources.shell_sp_cat_romance
 import app.turtleplayer.ui.generated.resources.shell_sp_cat_scifi
 import app.turtleplayer.ui.generated.resources.shell_sp_cat_self_help
 import app.turtleplayer.ui.generated.resources.shell_sp_continue
@@ -96,7 +100,11 @@ private val BOOK_CATEGORIES: List<Pair<AudiobookCategory, StringResource>> = lis
     AudiobookCategory.FICTION to Res.string.shell_sp_cat_fiction,
     AudiobookCategory.MYSTERY to Res.string.shell_sp_cat_mystery,
     AudiobookCategory.SCIFI to Res.string.shell_sp_cat_scifi,
+    AudiobookCategory.ROMANCE to Res.string.shell_sp_cat_romance,
+    AudiobookCategory.HORROR to Res.string.shell_sp_cat_horror,
     AudiobookCategory.SELF_HELP to Res.string.shell_sp_cat_self_help,
+    AudiobookCategory.BUSINESS to Res.string.shell_sp_cat_business,
+    AudiobookCategory.PHILOSOPHY to Res.string.shell_sp_cat_philosophy,
     AudiobookCategory.BIOGRAPHY to Res.string.shell_sp_cat_biography,
     AudiobookCategory.HISTORY to Res.string.shell_sp_cat_history,
     AudiobookCategory.KIDS to Res.string.shell_sp_cat_kids,
@@ -283,7 +291,7 @@ private fun BookProgressCard(p: BookProgress, playback: PlaybackController, onFa
 }
 
 @Composable
-private fun BookGridPlaceholder(columns: Int) {
+internal fun BookGridPlaceholder(columns: Int) {
     val c = Shell.colors
     val pulse = rememberShellPulse()
     val label = stringResource(Res.string.shell_sp_loading)

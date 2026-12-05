@@ -6,4 +6,14 @@
     <string name="shell_lyrics_not_synced">Not synced</string>
     <string name="shell_lyrics_back_to_current">Back to current line</string>
     <string name="shell_lyrics_loading">Loading lyrics</string>
+    <!-- Read along: an audiobook's or podcast's captions in the lyrics pane. -->
+    <string name="shell_read_along">Read along</string>
+    <string name="shell_read_none">No text for this one</string>
+    <string name="shell_read_none_hint">Read along shows the captions of the upload on YouTube, and this one has none.</string>
+    <string name="shell_read_failed">The text didn't load</string>
+    <string name="shell_read_failed_hint">Check the connection and try again. A very long recording can be too large to load.</string>
+    <string name="shell_read_retry">Try again</string>
+    <!-- Above a book's own text in Read along. "Project Gutenberg" is the library's name. -->
+    <string name="shell_read_source">Text from Project Gutenberg</string>
+    <string name="shell_read_source_still">Text from Project Gutenberg. It opens near your place and doesn't follow the reading, because this upload has no captions.</string>
 </resources>

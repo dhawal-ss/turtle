@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Weekly Discovery's page: songs earlier weeks showed, never played, and left out this week -->
+    <plurals name="shell_mix_about_weekly_held_back">
+        <item quantity="one">Leaves out %1$d song you saw in earlier weeks and didn’t play</item>
+        <item quantity="other">Leaves out %1$d songs you saw in earlier weeks and didn’t play</item>
+    </plurals>
+</resources>

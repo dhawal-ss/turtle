@@ -3,11 +3,15 @@ package app.turtleplayer.ui.screens
 import androidx.compose.ui.graphics.Color
 import app.turtleplayer.bridge.MixAbout
 import app.turtleplayer.bridge.MixSeedTie
+import app.turtleplayer.taste.DayPart
 import app.turtleplayer.taste.ShelfCadence
 import app.turtleplayer.taste.ShelfKind
+import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_mix_about_weekly_held_back
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.getString
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -165,5 +169,50 @@ class MixSnapshotTest {
             assertEquals("Refreshes daily", getString(aboutRefresh(about(ShelfKind.DAILY_MIX, 0, 30))))
             assertEquals("Refreshes on Mondays", getString(aboutRefresh(MixAbout(ShelfKind.WEEKLY_DISCOVERY, ShelfCadence.WEEKLY, null, emptyList()))))
             assertEquals("Updates as you listen", getString(aboutRefresh(MixAbout(ShelfKind.ON_REPEAT, null, null, emptyList()))))
+        }
+
+    @Test
+    fun weeklyDiscoverySaysHowManyUnplayedSongsItLeftOut() =
+        runBlocking {
+            val weekly = MixAbout(ShelfKind.WEEKLY_DISCOVERY, ShelfCadence.WEEKLY, null, emptyList(), known = 0, total = 25, heldBack = 12)
+            assertEquals(12, aboutHeldBack(weekly))
+            assertNull(aboutHeldBack(weekly.copy(heldBack = 0)), "nothing left out, nothing said")
+            assertNull(aboutHeldBack(weekly.copy(kind = ShelfKind.DAILY_MIX)), "only Weekly Discovery remembers")
+            // The page recounts over the songs it lists; the number left out stays as the engine said.
+            assertEquals(12, weekly.over(listOf(song("a"), song("b"))).heldBack)
+            assertEquals(
+                "Leaves out 12 songs you saw in earlier weeks and didn’t play",
+                getPluralString(Res.plurals.shell_mix_about_weekly_held_back, 12, 12),
+            )
+            assertEquals(
+                "Leaves out 1 song you saw in earlier weeks and didn’t play",
+                getPluralString(Res.plurals.shell_mix_about_weekly_held_back, 1, 1),
+            )
+        }
+
+    @Test
+    fun theRightNowCardSaysWhichTimeOfWeekItIsFor() =
+        runBlocking {
+            val expected =
+                mapOf(
+                    DayPart(0, false) to "What you play on weekday nights",
+                    DayPart(1, false) to "What you play on weekday mornings",
+                    DayPart(2, false) to "What you play on weekday afternoons",
+                    DayPart(3, false) to "What you play on weekday evenings",
+                    DayPart(0, true) to "What you play on weekend nights",
+                    DayPart(1, true) to "What you play on weekend mornings",
+                    DayPart(2, true) to "What you play on weekend afternoons",
+                    DayPart(3, true) to "What you play on weekend evenings",
+                )
+            for ((part, line) in expected) assertEquals(line, getString(rightNowWhy(part)), "$part")
+        }
+
+    @Test
+    fun rightNowDetailsSayWhyAndThatItChangesWithTheTimeOfDay() =
+        runBlocking {
+            val about = MixAbout(ShelfKind.RIGHT_NOW, null, null, listOf("Drake"), known = 18, total = 24, dayPart = DayPart(1, false))
+            assertEquals("Artists you play more at this time of day than at other times.", said(about))
+            assertEquals("Changes with the time of day", getString(aboutRefresh(about)))
+            assertEquals("Changes with the time of day", getString(aboutRefresh(MixAbout(ShelfKind.RIGHT_NOW, null, null, emptyList()))))
         }
 }

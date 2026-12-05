@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shell_inf_from_here">Infinity from here</string>
+    <string name="shell_inf_from_artist">Infinity Mix from this artist</string>
+    <string name="shell_inf_from_playlist">Infinity Mix from this playlist</string>
+    <string name="shell_inf_from_album">Infinity Mix from this album</string>
+    <string name="shell_inf_seed_from">From %1$s</string>
+    <string name="shell_inf_why_seed">NEW · FROM %1$s</string>
+    <string name="shell_inf_why_seed_start">WHERE THIS MIX STARTED</string>
+    <string name="shell_inf_seed_drop">Back to your whole mix</string>
+    <string name="shell_inf_seed_failed">Couldn't start a mix from %1$s. Check your connection and try again.</string>
+    <string name="shell_inf_your_picks">YOUR PICKS</string>
+    <string name="shell_search_mood_mix">Start an Infinity Mix</string>
+    <string name="shell_search_mood_mix_body">From “%1$s”. It never ends, and every like or skip tunes it.</string>
+</resources>

@@ -11,7 +11,10 @@
     <string name="shell_np_share">Share</string>
     <string name="shell_np_sleep_timer">Sleep timer</string>
     <string name="shell_np_sleep_on">Sleep timer is on</string>
-    <string name="shell_np_minutes">%1$d minutes</string>
+    <plurals name="shell_np_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string name="shell_np_sleep_end_of_song">End of this song</string>
     <string name="shell_np_sleep_cancel">Turn off sleep timer</string>
     <string name="shell_np_now_playing">Now playing</string>
@@ -26,7 +29,11 @@
     <string name="shell_np_never_song">Never play this song</string>
     <string name="shell_np_never_artist">Never play %1$s</string>
     <string name="shell_np_never_done">Blocked. Undo it in Settings, Privacy.</string>
-    <string name="shell_np_queue_left">%1$d&#160;SONGS · %2$s</string>
+    <!-- Shown in capitals. %2$s is the time left, such as "3 min" or "1 h 5 min". -->
+    <plurals name="shell_np_queue_left">
+        <item quantity="one">%1$d&#160;song · %2$s</item>
+        <item quantity="other">%1$d&#160;songs · %2$s</item>
+    </plurals>
     <string name="shell_np_queue_clear">Clear queue</string>
     <string name="shell_np_queue_removed">Removed from queue</string>
     <string name="shell_np_queue_cleared">Queue cleared</string>

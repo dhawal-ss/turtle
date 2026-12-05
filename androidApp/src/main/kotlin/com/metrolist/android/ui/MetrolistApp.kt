@@ -1108,7 +1108,7 @@ fun MetrolistApp(
                     }
                     // Nav entries retain this State; keep its identity stable while updating the inputs.
                     // Read the sheet offset lazily so animation frames do not recompose the app root.
-                    val floatingActionsBottomInset = remember { derivedStateOf { calculateFloatingActionsBottomInset() } }
+                    val floatingActionsBottomInset = remember { derivedStateOf { if (com.metrolist.shared.turtle.TurtleUiSlots.floatingActionsHidden?.invoke() == true) 10_000.dp else calculateFloatingActionsBottomInset() } } // Turtle: HOOKS.md #74
                     var focusPlayPauseOnPlayerExpand by remember { mutableStateOf(false) }
                     var pendingOpenPlayer by rememberSaveable { mutableStateOf(false) }
                     val miniPlayerFocusRequester = remember { FocusRequester() }
@@ -1519,6 +1519,7 @@ fun MetrolistApp(
                                                         emptyList()
                                                     }
                                                 val topBarActions: @Composable RowScope.() -> Unit = {
+                                                    com.metrolist.shared.turtle.TurtleUiSlots.homeTopBarAction?.takeIf { navigationState.topLevelRoute == Screen.Home }?.let { a -> TopBarIconButton(floating = useFloatingTopBar, onClick = a.onClick, modifier = a.modifier()) { Icon(a.icon, contentDescription = a.label(), modifier = Modifier.size(24.dp)) } } // Turtle: HOOKS.md #73
                                                     if (navigationState.topLevelRoute == Screen.Home && Screen.History !in railScreens) {
                                                         TopBarIconButton(
                                                             floating = useFloatingTopBar,

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The listening page's calendar periods, "On this day" and the honest skip note -->
+    <string name="shell_listen_this_month">This month</string>
+    <string name="shell_listen_last_month">Last month</string>
+    <string name="shell_listen_this_year">This year</string>
+    <string name="shell_listen_pick_month">Pick a month</string>
+    <string name="shell_listen_pick_month_title">Your months</string>
+    <!-- A month and its year, e.g. "October 2026". -->
+    <string name="shell_listen_month_year">%1$s %2$d</string>
+    <!-- A year's heading, e.g. "Your 2025". -->
+    <string name="shell_listen_your_year">Your %1$d</string>
+    <string name="shell_listen_month_1">January</string>
+    <string name="shell_listen_month_2">February</string>
+    <string name="shell_listen_month_3">March</string>
+    <string name="shell_listen_month_4">April</string>
+    <string name="shell_listen_month_5">May</string>
+    <string name="shell_listen_month_6">June</string>
+    <string name="shell_listen_month_7">July</string>
+    <string name="shell_listen_month_8">August</string>
+    <string name="shell_listen_month_9">September</string>
+    <string name="shell_listen_month_10">October</string>
+    <string name="shell_listen_month_11">November</string>
+    <string name="shell_listen_month_12">December</string>
+    <string name="shell_listen_on_this_day">On this day</string>
+    <!-- A year and how long ago it was, e.g. "2023 · 3 years ago". -->
+    <string name="shell_listen_on_this_day_year">%1$d · %2$s</string>
+    <plurals name="shell_listen_years_ago">
+        <item quantity="one">%1$d year ago</item>
+        <item quantity="other">%1$d years ago</item>
+    </plurals>
+    <string name="shell_listen_labelled_note">Heard to the end and Skipped cover the %1$d plays recorded on this device. Imported plays don't say.</string>
+    <string name="shell_listen_labelled_none">Imported plays don't say whether a song was skipped, so this period has no skip figures.</string>
+    <string name="shell_listen_artist_not_found">Couldn't find this artist on YouTube Music</string>
+</resources>

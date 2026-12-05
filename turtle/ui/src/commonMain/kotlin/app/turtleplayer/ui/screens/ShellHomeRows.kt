@@ -25,6 +25,14 @@ internal object ShellHomeRows {
         }
     }
 
+    /** Reads the saved choice again, replacing the one in memory (after Turtle's data was restored). */
+    fun reload() {
+        scope.launch {
+            val saved = runCatching { TurtleBridge.uiPref(HomeYouTubeRows.PREF_KEY) }.getOrNull()
+            mode = HomeYouTubeRows.fromPref(saved)
+        }
+    }
+
     fun choose(m: HomeYouTubeRows) {
         mode = m
         scope.launch { runCatching { TurtleBridge.setUiPref(HomeYouTubeRows.PREF_KEY, m.prefValue) } }

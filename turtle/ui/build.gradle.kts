@@ -1,6 +1,7 @@
 // :turtle-ui — Shell, Turtle Player's design system and screens (Compose Multiplatform).
 // Depends on :turtle-bridge for our engines and on upstream :shared for models and playback.
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.time.Duration
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -28,11 +29,15 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_21)
     }
 
+    // iPhone and iPad: see :turtle-bridge.
+    iosArm64()
+    iosSimulatorArm64()
+
     jvmToolchain(25)
 
     sourceSets {
         // Pure state logic behind Shell's layouts (desktop panel, Explore anchoring, mix snapshots).
-        // Runs locally (./gradlew :turtle-ui:desktopTest); CI runs only the engines.
+        // Runs locally (./gradlew :turtle-ui:desktopTest); CI (turtle-verify.yml) runs them on every push.
         getByName("desktopTest").dependencies {
             implementation(kotlin("test"))
             // Headless screenshot harness (src/desktopTest/.../shot): Compose's UI test runner on Skia,
@@ -42,6 +47,10 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:${libs.versions.kotlinxCoroutines.get()}")
             // In-memory Settings (MapSettings), so tests never write the machine's own preferences.
             implementation(libs.multiplatform.settings.test)
+        }
+        androidMain.dependencies {
+            // TvSignInActivity, the phone's half of signing a TV in: setContent and the permission launcher.
+            implementation(libs.activity)
         }
         commonMain.dependencies {
             implementation(project(":shared"))
@@ -57,3 +66,7 @@ kotlin {
         }
     }
 }
+
+// A deadlocked screenshot test must fail the run, not hold it (one held a run for 100 minutes on
+// 4 Dec 2026). The whole suite takes a few minutes.
+tasks.withType<Test>().configureEach { timeout.set(Duration.ofMinutes(20)) }

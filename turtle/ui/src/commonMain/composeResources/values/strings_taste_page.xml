@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Your taste: the taste clusters ("corners") Turtle learned, each steerable. -->
+    <string name="shell_taste_title">Your taste</string>
+    <string name="shell_taste_sub">The corners of your listening Turtle learned, and how to steer them</string>
+    <string name="shell_taste_body">Turtle groups the songs you keep coming back to by which artists go together, all on this device. Steer a corner and Made for you, radio and Infinity follow at once.</string>
+    <string name="shell_taste_listening_note">From all your listening, not only this period.</string>
+    <!-- A corner's share of the listener's taste. Read as it is written, so the percent sign is not doubled. -->
+    <string name="shell_taste_share">%1$d% of your taste</string>
+    <string name="shell_taste_more">More of this</string>
+    <string name="shell_taste_less">Less of this</string>
+    <!-- Screen reader labels of the two chips; %1$s is the corner's artists. -->
+    <string name="shell_taste_more_desc">More of %1$s</string>
+    <string name="shell_taste_less_desc">Less of %1$s</string>
+    <string name="shell_taste_more_on">Picked more often, and its Daily Mix comes first.</string>
+    <string name="shell_taste_less_on">Left out of Daily Mixes, radio and Infinity.</string>
+    <string name="shell_taste_remixing">Re-mixing…</string>
+    <!-- %1$d finished plays so far, of the %2$d taste needs; the form follows %2$d. -->
+    <plurals name="shell_taste_learning">
+        <item quantity="one">Still learning: %1$d of %2$d finished play so far. These corners sharpen as you listen.</item>
+        <item quantity="other">Still learning: %1$d of %2$d finished plays so far. These corners sharpen as you listen.</item>
+    </plurals>
+    <plurals name="shell_taste_few_plays">
+        <item quantity="one">Not enough listening yet. Turtle has %1$d of the %2$d finished play it needs to find your corners.</item>
+        <item quantity="other">Not enough listening yet. Turtle has %1$d of the %2$d finished plays it needs to find your corners.</item>
+    </plurals>
+    <string name="shell_taste_no_links">Turtle hasn't linked enough of your artists yet. It learns which artists go together from radio and from songs you play back to back, on this device.</string>
+    <!-- Confirmations after a steer; %1$s is the corner's artists. -->
+    <string name="shell_taste_done_more">More of %1$s. Made for you re-mixed.</string>
+    <string name="shell_taste_done_more_up_next">More of %1$s. Made for you and Up next re-mixed.</string>
+    <string name="shell_taste_done_less">Less of %1$s. Made for you re-mixed.</string>
+    <string name="shell_taste_done_less_up_next">Less of %1$s. Made for you and Up next re-mixed.</string>
+    <string name="shell_taste_done_clear">%1$s is back to normal. Made for you re-mixed.</string>
+    <string name="shell_taste_done_clear_up_next">%1$s is back to normal. Made for you and Up next re-mixed.</string>
+    <string name="shell_taste_failed">Couldn't steer your taste. Try again.</string>
+    <!-- The Hidden page's group of corners marked Less of this, and a corner's title when none was saved. -->
+    <string name="shell_set_hidden_taste">Taste corners</string>
+    <string name="shell_set_hidden_taste_fallback">A taste corner</string>
+</resources>

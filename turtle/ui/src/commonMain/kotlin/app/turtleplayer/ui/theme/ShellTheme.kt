@@ -2,7 +2,10 @@ package app.turtleplayer.ui.theme
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -11,6 +14,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +24,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
 import com.metrolist.shared.turtle.TurtleUiSlots
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import app.turtleplayer.ui.components.ShellTv
+import app.turtleplayer.ui.components.TvBringIntoView
+import app.turtleplayer.ui.components.isTv
+import app.turtleplayer.bridge.TurtleSystemMotion
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
@@ -82,10 +93,32 @@ object ShellMotion {
     const val STAGGER_MS = 40
     const val TINT_MS = 600
 
-    fun <T> emphasized(delay: Int = 0) = tween<T>(EMPHASIZED_MS, delay, Emphasized)
-    fun <T> spring(delay: Int = 0) = tween<T>(SPRING_MS, delay, Spring)
-    fun <T> exit() = tween<T>(EXIT_MS, 0, Exit)
+    /** Follows the OS reduce-motion setting ([FollowSystemMotion]); every builder below then snaps. */
+    var reduced: Boolean by mutableStateOf(false)
+        internal set
+
+    fun <T> emphasized(delay: Int = 0): FiniteAnimationSpec<T> = if (reduced) snap() else tween(EMPHASIZED_MS, delay, Emphasized)
+    fun <T> spring(delay: Int = 0): FiniteAnimationSpec<T> = if (reduced) snap() else tween(SPRING_MS, delay, Spring)
+    fun <T> exit(): FiniteAnimationSpec<T> = if (reduced) snap() else tween(EXIT_MS, 0, Exit)
 }
+
+/** Where the OS reduce-motion setting comes from: the bridge in the app, a fake in headless UI tests. */
+internal object ShellSystemMotion {
+    var read: suspend () -> Boolean = { TurtleSystemMotion.reduced() }
+}
+
+/**
+ * Reads the OS reduce-motion setting into [ShellMotion.reduced] each time the window gains focus,
+ * so a change made in system settings shows as soon as the listener switches back.
+ */
+@Composable
+internal fun FollowSystemMotion() {
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (focused) ShellMotion.reduced = ShellSystemMotion.read() }
+}
+
+/** True while the OS asks for reduced motion: Shell's infinite and entrance animations stand still. */
+val LocalShellReducedMotion = compositionLocalOf { false }
 
 object ShellShapes {
     val Art = RoundedCornerShape(6.dp)
@@ -102,6 +135,7 @@ private val LocalShellType = staticCompositionLocalOf<ShellType> { error("ShellT
 object Shell {
     val colors: ShellColors @Composable get() = LocalShellColors.current
     val type: ShellType @Composable get() = LocalShellType.current
+    val reducedMotion: Boolean @Composable get() = LocalShellReducedMotion.current
 }
 
 @Composable
@@ -132,13 +166,27 @@ private fun shellType(): ShellType {
  * Shell's theme. Also provides a matching Material 3 dark scheme so upstream components drawn
  * inside our screens (menus, dialogs, sheets) blend in.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ShellTheme(colors: ShellColors = ShellThemes.active, content: @Composable () -> Unit) {
     val scheme = remember(colors) { shellMaterialScheme(colors, ShellPlatform.desktop) }
-    CompositionLocalProvider(LocalShellColors provides colors, LocalShellType provides shellType()) {
-        MaterialTheme(colorScheme = scheme, content = content)
+    CompositionLocalProvider(LocalShellColors provides colors, LocalShellType provides shellType(), LocalShellReducedMotion provides ShellMotion.reduced) {
+        MaterialTheme(colorScheme = scheme) {
+            val tv = isTv()
+            SideEffect { ShellTv.active = tv }
+            if (tv) {
+                // Lists follow focus by Shell's rule on a TV, not Android TV's 30% pivot (see TvBringIntoView).
+                val margin = with(LocalDensity.current) { TV_FOCUS_MARGIN.toPx() }
+                CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { TvBringIntoView(margin) }, content = content)
+            } else {
+                content()
+            }
+        }
     }
 }
+
+/** Room a TV list keeps between the focused control and its edge: a little over one song row. */
+private val TV_FOCUS_MARGIN = 72.dp
 
 /**
  * The active theme. Today only Shell's default; this is the seam where user themes (Spicetify-style

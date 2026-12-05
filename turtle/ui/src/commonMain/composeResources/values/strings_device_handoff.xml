@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Devices sheet and panel: the listener's own phones and computers, through Device Connect -->
+    <string name="shell_np_your_devices">Your devices</string>
+    <string name="shell_np_your_devices_on">On</string>
+    <string name="shell_np_your_devices_off_hint">Move playback to your phone or computer. Turn on Device Connect here and on the other device.</string>
+</resources>

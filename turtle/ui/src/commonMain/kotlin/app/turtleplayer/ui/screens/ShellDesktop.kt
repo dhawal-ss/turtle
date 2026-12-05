@@ -7,6 +7,7 @@ import app.turtleplayer.ui.generated.resources.shell_np_sleep_timer
 import app.turtleplayer.ui.generated.resources.shell_more
 import app.turtleplayer.ui.generated.resources.shell_devices
 import app.turtleplayer.ui.generated.resources.shell_lyrics
+import app.turtleplayer.ui.generated.resources.shell_read_along
 import app.turtleplayer.ui.generated.resources.shell_queue
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -84,7 +85,21 @@ import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.ShellArt
 import app.turtleplayer.ui.components.ShellChip
+import app.turtleplayer.ui.components.PlayPauseButton
+import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.ShellSnackbarHost
+import androidx.compose.material3.DropdownMenu
+import app.turtleplayer.ui.generated.resources.shell_home_infinity_empty
+import app.turtleplayer.ui.generated.resources.shell_lib_load_failed
+import app.turtleplayer.ui.generated.resources.shell_lib_open
+import app.turtleplayer.ui.generated.resources.shell_lib_play_item
+import app.turtleplayer.ui.generated.resources.shell_np_add_to_queue
+import app.turtleplayer.ui.generated.resources.shell_np_play_next
+import app.turtleplayer.ui.generated.resources.shell_np_queue_plays_next
+import app.turtleplayer.ui.generated.resources.shell_np_queued
+import app.turtleplayer.ui.generated.resources.shell_pause
+import app.turtleplayer.ui.generated.resources.shell_play
+import app.turtleplayer.ui.generated.resources.shell_shuffle
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.ShellToast
 import app.turtleplayer.ui.components.shellPressable
@@ -161,6 +176,9 @@ object ShellDesktop {
     /** The right panel at either width: docked beside the page, or over it in narrow windows. */
     internal val panelState = DesktopPanelState()
 
+    /** Upstream's Device Connect panel (hook #28's onToggleDevices); set while Shell's player bar is composed. */
+    internal var ownDevices by mutableStateOf<(() -> Unit)?>(null)
+
     /** The queue's scroll position, kept while the panel moves between docked and overlay. */
     internal val queueList = LazyListState()
 
@@ -218,6 +236,9 @@ internal fun ShellDesktopLayout(slot: NavigationSlot, library: DesktopLibrarySlo
         LaunchedEffect(narrow) { panelState.resized(narrow) }
         val hasSong = (state.currentSong ?: ShellDesktop.restoredSong) != null
         val showNowPlaying = !narrow && panelState.dockedOpen && hasSong
+        // Narrow windows: the queue, lyrics or devices panel over the page (and over Explore).
+        val compactOpen = narrow && panelState.overlayOpen && hasSong
+        val exploreFocus = rememberOverlayFocus(exploreVisible)
         Row(Modifier.fillMaxSize()) {
             if (slot.navigationVisible) {
                 DesktopSidebar(
@@ -227,13 +248,13 @@ internal fun ShellDesktopLayout(slot: NavigationSlot, library: DesktopLibrarySlo
                 )
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                Box(Modifier.fillMaxSize().hiddenUnderBrowse(exploreVisible)) {
+                Box(Modifier.fillMaxSize().hiddenUnderBrowse(exploreVisible || compactOpen, exploreFocus)) {
                     CompositionLocalProvider(LocalShellGround provides c.panel) { SlotContent(slot) }
                 }
                 // Explore sits over the page (inside upstream's 8 dp gutters) so the page underneath keeps its state.
-                ExploreOverlay(exploreVisible)
+                ExploreOverlay(exploreVisible, exploreFocus, covered = compactOpen)
                 // Narrow windows: queue, lyrics and devices open over the page instead of beside it.
-                CompactPanelOverlay(library, visible = narrow && panelState.overlayOpen && hasSong, narrow = narrow)
+                CompactPanelOverlay(library, visible = compactOpen, narrow = narrow)
                 // Snackbars (queue undo, likes) rise over the bottom of the page, above the player bar.
                 ShellSnackbarHost(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
             }
@@ -370,6 +391,8 @@ private class LibraryRow(
     val badge: ImageVector? = null,
     val badgeTint: Color? = null,
     val badgeBackground: Color? = null,
+    /** The library item it plays and queues; null for Infinity. */
+    val item: YTItem? = null,
     val onClick: () -> Unit,
 )
 
@@ -402,19 +425,19 @@ private fun LibraryCard(
 
     val filter = ShellDesktop.libraryFilter
     val items = library.items()
-    // What is playing, by id: two playlists with the same name never both light up.
-    val playingKey = when {
-        !state.isPlaying -> null
+    // What is playing, by id: two playlists with the same name never both light up. Active also
+    // covers a paused queue, so its row's Play resumes it instead of starting over.
+    val activeKey = when {
         ShellQueue.activeTitle(state) == infinityTitle -> "infinity"
         else -> ShellQueue.activeSourceId(state)
     }
+    val playingKey = activeKey.takeIf { state.isPlaying }
     // Rebuilt only when the library, filter, palette or language changes, not on every playback tick.
     val rows = remember(items, filter, library, c, likedTitle, infinityTitle, playlistKind, artistKind, albumKind, infinityMeta, pairFormat) {
         buildList {
             if (filter == LibraryFilter.ALL || filter == LibraryFilter.PLAYLISTS) {
-                add(LibraryRow("liked", likedTitle, playlistKind, null, false, Glyphs.Heart, c.onAccent, c.accent) {
-                    library.open(PlaylistItem(id = BuiltinPlaylist.LIKED.id, title = likedTitle, thumbnail = null))
-                })
+                val liked = PlaylistItem(id = BuiltinPlaylist.LIKED.id, title = likedTitle, thumbnail = null)
+                add(LibraryRow("liked", likedTitle, playlistKind, null, false, Glyphs.Heart, c.onAccent, c.accent, item = liked) { library.open(liked) })
                 add(
                     LibraryRow("infinity", infinityTitle, infinityMeta, null, false, Glyphs.Infinity, c.accent, c.surface2) {
                         // Like Spotify's sidebar, a click opens it: the Infinity sheet (genres, moods, steer, Start).
@@ -434,7 +457,7 @@ private fun LibraryCard(
                         else -> playlistKind
                     }
                     val art = (item as? PlaylistItem)?.customThumbnail ?: item.thumbnail
-                    add(LibraryRow(item.id, item.title, meta, art, item is ArtistItem) { library.open(item) })
+                    add(LibraryRow(item.id, item.title, meta, art, item is ArtistItem, item = item) { library.open(item) })
                 }
         }
     }
@@ -483,7 +506,11 @@ private fun LibraryCard(
             LibrarySearchField()
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) {
-            items(shown, key = { it.key }) { row -> LibraryRowView(row, collapsed, playing = row.key == playingKey, Modifier.animateItem()) }
+            items(shown, key = { it.key }) { row ->
+                // A Liked queue started here carries Liked's playlist id, not the row's key.
+                fun isRow(key: String?) = key != null && (row.key == key || row.item?.id == key)
+                LibraryRowView(row, collapsed, playing = isRow(playingKey), active = isRow(activeKey), Modifier.animateItem())
+            }
             if (!collapsed && query.isEmpty() && rows.none { it.key != "liked" && it.key != "infinity" }) {
                 item(key = "empty") {
                     Text(stringResource(Res.string.shell_library_empty), style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp))
@@ -506,33 +533,83 @@ private fun SmallIconButton(glyph: ImageVector, label: String, onClick: () -> Un
 }
 
 @Composable
-private fun LibraryRowView(row: LibraryRow, collapsed: Boolean, playing: Boolean, modifier: Modifier) {
+private fun LibraryRowView(row: LibraryRow, collapsed: Boolean, playing: Boolean, active: Boolean, modifier: Modifier) {
     val c = Shell.colors
+    val controller = LocalPlaybackController.current
     val (source, hovered) = rememberHover()
     val bg by animateColorAsState(if (hovered) c.surface2 else Color.Transparent, ShellMotion.emphasized())
-    Row(
-        modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
-            .shellPressable(row.onClick, label = row.title).padding(horizontal = if (collapsed) 0.dp else 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.Start,
-    ) {
-        val shape = if (row.round) CircleShape else RoundedCornerShape(4.dp)
-        if (row.badge != null) {
-            Box(Modifier.size(48.dp).clip(shape).background(row.badgeBackground ?: c.surface2), contentAlignment = Alignment.Center) {
-                Glyph(row.badge, row.badgeTint ?: c.ink, 24.dp)
-            }
-        } else {
-            ShellArt(row.art, Modifier.size(48.dp), shape = shape)
+    val infinity = row.key == "infinity"
+    val actions = remember(row.item, infinity) { sidebarActions(row.item, infinity) }
+    var menu by remember { mutableStateOf(false) }
+    val openMenu: (() -> Unit)? = if (actions.size > 1) ({ menu = true }) else null
+    val failText = stringResource(Res.string.shell_lib_load_failed, row.title)
+    val nextText = stringResource(Res.string.shell_np_queue_plays_next)
+    val queuedText = stringResource(Res.string.shell_np_queued)
+    val emptyText = stringResource(Res.string.shell_home_infinity_empty)
+    val loadingKey = ShellLibraryActions.loadingKey
+    val busy = if (infinity) ShellInfinity.opening else loadingKey != null && loadingKey == row.item?.id
+    fun start(action: SidebarAction) {
+        val item = row.item
+        when {
+            action == SidebarAction.OPEN -> row.onClick()
+            infinity -> ShellActions.playInfinity(controller, row.title) { ShellSnackbar.show(emptyText) }
+            item != null -> ShellLibraryActions.run(controller, item, row.title, action, failText, nextText, queuedText)
         }
-        if (!collapsed) {
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(row.title, style = Shell.type.body, color = if (playing) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(row.meta, style = Shell.type.bodySmall, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    // The hover Play resumes or pauses this row's own queue; otherwise it starts it.
+    val play = { if (active) controller.togglePlayPause() else start(SidebarAction.PLAY) }
+    Box(modifier) {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
+                .shellPressable(row.onClick, label = row.title, onLongClick = openMenu, onRightClick = openMenu)
+                .padding(horizontal = if (collapsed) 0.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.Start,
+        ) {
+            val shape = if (row.round) CircleShape else RoundedCornerShape(4.dp)
+            Box(Modifier.size(48.dp)) {
+                if (row.badge != null) {
+                    Box(Modifier.size(48.dp).clip(shape).background(row.badgeBackground ?: c.surface2), contentAlignment = Alignment.Center) {
+                        Glyph(row.badge, row.badgeTint ?: c.ink, 24.dp)
+                    }
+                } else {
+                    ShellArt(row.art, Modifier.size(48.dp), shape = shape)
+                }
+                // Spotify's sidebar: Play over the art on hover, Pause on the row that is playing.
+                if (SidebarAction.PLAY in actions && (hovered || busy)) {
+                    Box(Modifier.size(48.dp).clip(shape).background(Color.Black.copy(alpha = 0.5f))) {
+                        PlayPauseButton(
+                            playing = playing, onClick = play, size = 48.dp, background = Color.Transparent, contentColor = Color.White,
+                            playLabel = stringResource(Res.string.shell_lib_play_item, row.title), pauseLabel = stringResource(Res.string.shell_pause),
+                            busy = busy,
+                        )
+                    }
+                }
             }
-            if (playing) {
-                Spacer(Modifier.width(8.dp))
-                Equalizer(height = 12.dp)
+            if (!collapsed) {
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(row.title, style = Shell.type.body, color = if (playing) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(row.meta, style = Shell.type.bodySmall, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (playing) {
+                    Spacer(Modifier.width(8.dp))
+                    Equalizer(height = 12.dp)
+                }
+            }
+        }
+        if (openMenu != null) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                actions.forEach { action ->
+                    val (glyph, label) = when (action) {
+                        SidebarAction.PLAY -> Glyphs.Play to Res.string.shell_play
+                        SidebarAction.SHUFFLE -> Glyphs.Shuffle to Res.string.shell_shuffle
+                        SidebarAction.PLAY_NEXT -> Glyphs.Next to Res.string.shell_np_play_next
+                        SidebarAction.ADD_TO_QUEUE -> Glyphs.Queue to Res.string.shell_np_add_to_queue
+                        SidebarAction.OPEN -> Glyphs.ArrowRight to Res.string.shell_lib_open
+                    }
+                    QueueMenuItem(glyph, stringResource(label)) { menu = false; start(action) }
+                }
             }
         }
     }
@@ -617,7 +694,7 @@ private fun RightPanel(library: DesktopLibrarySlot, modifier: Modifier, queueSta
                 val title = when (mode) {
                     DesktopPanel.NOW_PLAYING -> ShellQueue.activeTitle(state) ?: song.title
                     DesktopPanel.QUEUE -> stringResource(Res.string.shell_queue)
-                    DesktopPanel.LYRICS -> stringResource(Res.string.shell_lyrics)
+                    DesktopPanel.LYRICS -> stringResource(if (ShellReadAlong.applies(song)) Res.string.shell_read_along else Res.string.shell_lyrics)
                     DesktopPanel.DEVICES -> stringResource(Res.string.shell_devices)
                     DesktopPanel.MORE -> stringResource(Res.string.shell_more)
                     DesktopPanel.SLEEP -> stringResource(Res.string.shell_np_sleep_timer)
@@ -633,7 +710,9 @@ private fun RightPanel(library: DesktopLibrarySlot, modifier: Modifier, queueSta
                 if (m == DesktopPanel.NOW_PLAYING || (services == null && m != DesktopPanel.DEVICES)) {
                     NowPlayingContent(song, state, tint)
                 } else if (m == DesktopPanel.DEVICES) {
-                    Column(pad.verticalScroll(rememberScrollState())) { ShellDevices(state, controller) }
+                    // Shell's panel closes first, so upstream's side sheet takes the right edge.
+                    val ownDevices = ShellDesktop.ownDevices?.let { open -> { ShellDesktop.panelState.close(); open() } }
+                    Column(pad.verticalScroll(rememberScrollState())) { ShellDevices(state, controller, onOwnDevices = ownDevices) }
                 } else if (services != null) {
                     when (m) {
                         DesktopPanel.QUEUE -> ShellQueueList(state, controller, services, pad, PaddingValues(bottom = 16.dp), listState = queueState ?: rememberLazyListState())
@@ -679,7 +758,9 @@ private fun NowPlayingContent(song: SongItem, state: com.metrolist.shared.ui.pla
                     Column {
                         Text(s.title, style = Shell.type.body.copy(fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(s.artists.joinToString(", ") { it.name }, style = Shell.type.body, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        InfinityWhyLabel(s.id, Modifier.padding(top = 6.dp))
+                        // A seeded mix says what it started from.
+                        if (ShellQueue.activeTitle(state) == stringResource(Res.string.shell_infinity_title)) InfinitySeedLine(Modifier.padding(top = 4.dp))
+                        TurtleWhyLabel(s.id, Modifier.padding(top = 6.dp))
                     }
                 }
             }
@@ -769,16 +850,23 @@ private fun LibrarySearchField() {
 /**
  * Explore fades in over the page; a separate function so it is not scoped to the layout's Row. Its
  * list state and entrance animation live in the Explore entry, so coming Back to it from a page it
- * opened restores its scroll without replaying the entrance.
+ * opened restores its scroll without replaying the entrance. [covered]: under the narrow-window
+ * panel, so hidden from screen readers and keyboard focus.
  */
 @Composable
-private fun ExploreOverlay(visible: Boolean) {
+private fun ExploreOverlay(visible: Boolean, focus: OverlayFocus, covered: Boolean) {
     val entry = ShellDesktop.explore.entry    // The last entry, so the exit animation keeps its content.
     val last = remember { arrayOfNulls<ExploreEntry>(1) }
     if (entry != null) last[0] = entry
     NavigationBackHandler(enabled = visible) { ShellDesktop.explore.close() }
     AnimatedVisibility(visible, enter = fadeIn(ShellMotion.emphasized()), exit = fadeOut(ShellMotion.exit())) {
         val shown = last[0] ?: return@AnimatedVisibility
-        ShellTheme { ShellExplorePage(ShellDesktop.home, shown.list, shown.rise, Modifier.fillMaxSize().padding(8.dp).clip(PanelShape)) }
+        ShellTheme {
+            ShellExplorePage(
+                ShellDesktop.home, shown,
+                Modifier.fillMaxSize().hiddenUnderBrowse(covered).overlayFocus(focus).padding(8.dp).clip(PanelShape),
+                active = visible,
+            )
+        }
     }
 }

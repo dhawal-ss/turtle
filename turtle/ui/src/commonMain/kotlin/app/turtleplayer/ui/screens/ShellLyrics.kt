@@ -35,6 +35,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,11 +62,18 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.ui.components.IndexLabel
+import app.turtleplayer.ui.components.ShellChip
+import app.turtleplayer.ui.generated.resources.shell_read_failed
+import app.turtleplayer.ui.generated.resources.shell_read_failed_hint
+import app.turtleplayer.ui.generated.resources.shell_read_none
+import app.turtleplayer.ui.generated.resources.shell_read_none_hint
+import app.turtleplayer.ui.generated.resources.shell_read_retry
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.shell_lyrics_back_to_current
@@ -113,18 +121,24 @@ internal fun ShellLyricsView(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     compact: Boolean = false,
+    empty: LyricsEmptyState = LyricsEmptyState.Lyrics,
+    onRetry: () -> Unit = {},
+    /** Book-length text (read along): set in a reading size, not the size of a song's line. */
+    reading: Boolean = false,
+    /** For text with no timing: how far in to open it (0 to 1), by length. Null opens at the top with the "not synced" label. */
+    opensAt: Float? = null,
 ) {
-    val metrics = lyricsMetrics(compact)
+    val metrics = lyricsMetrics(compact, reading)
     when {
         entries.isEmpty() && loading -> LyricsSkeleton(metrics, modifier.padding(contentPadding))
-        entries.isEmpty() -> LyricsEmpty(modifier.padding(contentPadding))
+        entries.isEmpty() -> LyricsEmpty(modifier.padding(contentPadding), empty, onRetry)
         else -> {
             val lines = remember(entries) { entries.map(::lineModel) }
             val synced = remember(entries) { LyricsUtils.hasPlaybackTiming(entries) }
             if (synced) {
                 SyncedLyrics(entries, lines, metrics, position, offsetMs, onSeek, modifier, contentPadding)
             } else {
-                UnsyncedLyrics(lines, metrics, modifier, contentPadding)
+                UnsyncedLyrics(lines, metrics, modifier, contentPadding, opensAt)
             }
         }
     }
@@ -230,16 +244,19 @@ private class LyricsMetrics(
  * default settings keep Shell's own sizes.
  */
 @Composable
-private fun lyricsMetrics(compact: Boolean): LyricsMetrics {
+private fun lyricsMetrics(compact: Boolean, reading: Boolean = false): LyricsMetrics {
     val type = Shell.type
     val settings = Settings.shared
     val textSize = settings.lyricsTextSize
     val lineSpacing = settings.lyricsLineSpacing
-    return remember(type, compact, textSize, lineSpacing) {
+    return remember(type, compact, reading, textSize, lineSpacing) {
         val size = textSize / settings.defaultValue(settings::lyricsTextSize)
         val spacing = lineSpacing / settings.defaultValue(settings::lyricsLineSpacing)
         val line =
-            if (compact) {
+            if (reading) {
+                // A passage is a paragraph: body weight, with room between the lines.
+                type.body.copy(fontSize = (if (compact) 15.sp else 19.sp) * size, lineHeight = (if (compact) 23.sp else 29.sp) * size, fontWeight = FontWeight.Medium)
+            } else if (compact) {
                 type.headline.copy(fontSize = 18.sp * size, lineHeight = 23.sp * size)
             } else {
                 type.headline.copy(fontSize = type.headline.fontSize * 0.9f * size, lineHeight = type.headline.lineHeight * 0.9f * size)
@@ -249,7 +266,7 @@ private fun lyricsMetrics(compact: Boolean): LyricsMetrics {
             line = line,
             sub = sub,
             background = sub.copy(fontStyle = FontStyle.Italic),
-            gap = (if (compact) 7.dp else 10.dp) * spacing,
+            gap = (if (reading) 14.dp else if (compact) 7.dp else 10.dp) * spacing,
             skeletonBar = (if (compact) 16.dp else 22.dp) * size,
         )
     }
@@ -505,11 +522,15 @@ private fun xAt(layout: TextLayoutResult, char: Float, length: Int): Float {
 // Unsynced, loading, empty
 
 @Composable
-private fun UnsyncedLyrics(lines: List<LineModel>, metrics: LyricsMetrics, modifier: Modifier, contentPadding: PaddingValues) {
+private fun UnsyncedLyrics(lines: List<LineModel>, metrics: LyricsMetrics, modifier: Modifier, contentPadding: PaddingValues, opensAt: Float? = null) {
     val c = Shell.colors
-    LazyColumn(modifier = modifier.fillMaxSize(), contentPadding = contentPadding) {
-        item(key = "label") {
-            IndexLabel(stringResource(Res.string.shell_lyrics_not_synced), Modifier.padding(bottom = 12.dp))
+    // Read once: the place the text opens at, not a position it follows.
+    val listState = remember(lines) { LazyListState(firstVisibleItemIndex = if (opensAt == null) 0 else lineAt(lines.map { it.text.length }, opensAt)) }
+    LazyColumn(state = listState, modifier = modifier.fillMaxSize(), contentPadding = contentPadding) {
+        if (opensAt == null) {
+            item(key = "label") {
+                IndexLabel(stringResource(Res.string.shell_lyrics_not_synced), Modifier.padding(bottom = 12.dp))
+            }
         }
         items(lines.size, key = { it }) { index ->
             val line = lines[index]
@@ -529,27 +550,44 @@ private fun UnsyncedLyrics(lines: List<LineModel>, metrics: LyricsMetrics, modif
     }
 }
 
+/** The line [fraction] of the way through lines of these [lengths], measured in characters. */
+internal fun lineAt(lengths: List<Int>, fraction: Float): Int {
+    val goal = lengths.sumOf { it.toLong() } * fraction.coerceIn(0f, 1f).toDouble()
+    var seen = 0L
+    lengths.forEachIndexed { index, length ->
+        seen += length
+        if (seen > goal) return index
+    }
+    return (lengths.size - 1).coerceAtLeast(0)
+}
+
 private val SkeletonWidths = floatArrayOf(0.92f, 0.7f, 0.84f, 0.56f, 0.78f, 0.64f)
 
 @Composable
 private fun LyricsSkeleton(metrics: LyricsMetrics, modifier: Modifier) {
     val label = stringResource(Res.string.shell_lyrics_loading)
-    val pulse = rememberInfiniteTransition()
+    // Under reduced motion the bars hold at 0.75 and no transition runs.
+    val pulse = if (Shell.reducedMotion) null else rememberInfiniteTransition()
+    val held = remember { mutableFloatStateOf(0.75f) }
     Column(
         modifier.fillMaxWidth().semantics { contentDescription = label },
         verticalArrangement = Arrangement.spacedBy(metrics.gap * 1.6f),
     ) {
         SkeletonWidths.forEachIndexed { i, width ->
-            val a by pulse.animateFloat(
-                initialValue = 0.5f,
-                targetValue = 1f,
-                animationSpec =
-                    infiniteRepeatable(
-                        tween(900, easing = ShellMotion.Emphasized),
-                        RepeatMode.Reverse,
-                        StartOffset(i * ShellMotion.STAGGER_MS * 3),
-                    ),
-            )
+            val a by if (pulse == null) {
+                held
+            } else {
+                pulse.animateFloat(
+                    initialValue = 0.5f,
+                    targetValue = 1f,
+                    animationSpec =
+                        infiniteRepeatable(
+                            tween(900, easing = ShellMotion.Emphasized),
+                            RepeatMode.Reverse,
+                            StartOffset(i * ShellMotion.STAGGER_MS * 3),
+                        ),
+                )
+            }
             Box(
                 Modifier
                     .fillMaxWidth(width)
@@ -562,22 +600,33 @@ private fun LyricsSkeleton(metrics: LyricsMetrics, modifier: Modifier) {
     }
 }
 
+/** What the pane says when it has nothing to show: no lyrics for a song, or no text to read along with. */
+internal enum class LyricsEmptyState { Lyrics, NoText, TextFailed }
+
 @Composable
-private fun LyricsEmpty(modifier: Modifier) {
+private fun LyricsEmpty(modifier: Modifier, state: LyricsEmptyState, onRetry: () -> Unit) {
+    val (title, hint) = when (state) {
+        LyricsEmptyState.Lyrics -> Res.string.shell_lyrics_none to Res.string.shell_lyrics_none_hint
+        LyricsEmptyState.NoText -> Res.string.shell_read_none to Res.string.shell_read_none_hint
+        LyricsEmptyState.TextFailed -> Res.string.shell_read_failed to Res.string.shell_read_failed_hint
+    }
     Box(modifier.fillMaxSize().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                stringResource(Res.string.shell_lyrics_none),
+                stringResource(title),
                 style = Shell.type.title.copy(fontSize = 16.sp, lineHeight = 20.sp),
                 color = Shell.colors.ink,
                 textAlign = TextAlign.Center,
             )
             Text(
-                stringResource(Res.string.shell_lyrics_none_hint),
+                stringResource(hint),
                 style = Shell.type.bodySmall,
                 color = Shell.colors.ink2,
                 textAlign = TextAlign.Center,
             )
+            if (state == LyricsEmptyState.TextFailed) {
+                ShellChip(stringResource(Res.string.shell_read_retry), null, onRetry, Modifier.padding(top = 8.dp))
+            }
         }
     }
 }

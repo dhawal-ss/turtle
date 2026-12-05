@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Why Turtle added a song outside the Infinity Mix, under its title in Up next and on Now Playing.
+         Sentence case: the label shows in capitals, and the same text titles the Hidden page entry. -->
+    <string name="shell_why_added_like">Added by Turtle · like %1$s</string>
+    <string name="shell_why_added">Added by Turtle</string>
+    <string name="shell_why_radio_from">Radio from %1$s</string>
+    <string name="shell_why_new_radio_from">New to you · radio from %1$s</string>
+    <string name="shell_why_radio">From the radio</string>
+    <string name="shell_why_new_radio">New to you · from the radio</string>
+    <string name="shell_why_replayed">Because you replayed %1$s</string>
+    <string name="shell_why_liked">Because you liked %1$s</string>
+    <string name="shell_why_played">Because you played %1$s</string>
+    <string name="shell_why_similar">Like %1$s</string>
+    <string name="shell_why_fans_of">Fans of %1$s play this</string>
+    <string name="shell_why_taste_with">From your taste · %1$s</string>
+    <string name="shell_why_taste">From your taste</string>
+    <string name="shell_why_fresh_from">New from %1$s</string>
+    <string name="shell_why_rediscover">Not played in %1$d days</string>
+    <string name="shell_why_picked">You picked %1$s</string>
+    <string name="shell_why_not_for_reason">Not for this reason</string>
+    <plurals name="shell_why_done">
+        <item quantity="one">Turtle won’t add songs for this reason · %1$d removed from your queue</item>
+        <item quantity="other">Turtle won’t add songs for this reason · %1$d removed from your queue</item>
+    </plurals>
+    <string name="shell_why_done_none">Turtle won’t add songs for this reason</string>
+</resources>

@@ -3,7 +3,6 @@
     <!-- Shell UI (Turtle Player). Base English only; translations go in values-XX/. -->
     <string name="shell_filter_all">All</string>
     <string name="shell_filter_music">Music</string>
-    <string name="shell_filter_mixes">Mixes</string>
     <string name="shell_infinity_title">Infinity Mix</string>
     <string name="shell_infinity_label">INFINITY MIX · ∞</string>
     <string name="shell_infinity_tagline">Never stops.</string>
@@ -15,6 +14,8 @@
     <string name="shell_search_title">Search</string>
     <string name="shell_search_hint">What do you want to listen to?</string>
     <string name="shell_clear_search">Clear search</string>
+    <!-- Search bar button (Android) that opens song recognition: listens through the microphone and names the song playing nearby. -->
+    <string name="shell_search_identify">Identify a song playing nearby</string>
     <string name="shell_vibes_title">Start a mix from a vibe</string>
     <string name="shell_browse_all">Browse all</string>
     <string name="shell_recent_searches">Recent searches</string>
@@ -108,4 +109,37 @@
     <string name="shell_dismiss">Dismiss</string>
     <string name="shell_mute">Mute</string>
     <string name="shell_unmute">Unmute</string>
+    <string name="shell_tv_signin_index">Sign in / with your phone</string>
+    <string name="shell_tv_signin_title">Scan to sign in</string>
+    <string name="shell_tv_signin_step1">Point the camera on your phone at the code and open the link.</string>
+    <string name="shell_tv_signin_step2">Tap Open Turtle. The phone has to be signed in to Turtle and on the same network as this TV.</string>
+    <string name="shell_tv_signin_step3">Check the phone shows this number, then confirm there.</string>
+    <string name="shell_tv_signin_address">This TV is at %1$s</string>
+    <string name="shell_tv_signin_qr">Sign-in code</string>
+    <string name="shell_tv_signin_remote">Use the remote instead</string>
+    <string name="shell_tv_signin_preparing">Getting a code ready</string>
+    <string name="shell_tv_signin_no_network">This TV is not on a home network. Connect it to Wi-Fi or Ethernet and try again, or use the remote.</string>
+    <string name="shell_tv_signin_retry">Try again</string>
+    <string name="shell_tv_signin_checking">Signing in</string>
+    <string name="shell_tv_signin_done">Signed in</string>
+    <string name="shell_tv_signin_done_as">Signed in as %1$s</string>
+    <string name="shell_tv_signin_refused">YouTube did not accept that sign-in. Check the phone is still signed in to Turtle, then scan again.</string>
+    <string name="shell_tv_signin_expired">This code has run out.</string>
+    <string name="shell_tv_signin_new_code">New code</string>
+    <string name="shell_phone_tv_index">TV sign-in</string>
+    <string name="shell_phone_tv_title">Sign in your TV</string>
+    <string name="shell_phone_tv_body">Turtle on the TV at %1$s will be signed in as %2$s.</string>
+    <string name="shell_phone_tv_check">Go on only if the TV shows this number</string>
+    <string name="shell_phone_tv_confirm">Sign in the TV</string>
+    <string name="shell_phone_tv_cancel">Cancel</string>
+    <string name="shell_phone_tv_close">Close</string>
+    <string name="shell_phone_tv_signed_out">Sign in to Turtle on this phone first, then scan the code on the TV again.</string>
+    <string name="shell_phone_tv_bad_link">This is not a sign-in code from Turtle on a TV. Scan the code on the TV again.</string>
+    <string name="shell_phone_tv_permission">Turtle needs permission to reach devices on this network before it can talk to the TV.</string>
+    <string name="shell_phone_tv_allow">Allow</string>
+    <string name="shell_phone_tv_sending">Sending to the TV</string>
+    <string name="shell_phone_tv_sent">Your TV is signed in.</string>
+    <string name="shell_phone_tv_rejected">The TV could not use this sign-in. Sign in to Turtle again on this phone, then scan a new code.</string>
+    <string name="shell_phone_tv_stale">That code is no longer on the TV. Scan the one showing now.</string>
+    <string name="shell_phone_tv_unreachable">The TV did not answer. Check the phone and the TV are on the same Wi-Fi and the code is still on screen.</string>
 </resources>

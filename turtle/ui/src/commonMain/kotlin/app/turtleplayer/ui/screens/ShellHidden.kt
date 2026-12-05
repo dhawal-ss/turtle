@@ -34,6 +34,8 @@ import app.turtleplayer.ui.generated.resources.shell_set_hidden_artists
 import app.turtleplayer.ui.generated.resources.shell_set_hidden_empty
 import app.turtleplayer.ui.generated.resources.shell_set_hidden_mixes
 import app.turtleplayer.ui.generated.resources.shell_set_hidden_songs
+import app.turtleplayer.ui.generated.resources.shell_set_hidden_taste
+import app.turtleplayer.ui.generated.resources.shell_set_hidden_taste_fallback
 import app.turtleplayer.ui.generated.resources.shell_set_hidden_undo
 import app.turtleplayer.ui.theme.Shell
 import kotlinx.coroutines.MainScope
@@ -62,6 +64,7 @@ internal fun HiddenList() {
             HiddenKind.SONG to stringResource(Res.string.shell_set_hidden_songs),
             HiddenKind.ARTIST to stringResource(Res.string.shell_set_hidden_artists),
             HiddenKind.MIX to stringResource(Res.string.shell_set_hidden_mixes),
+            HiddenKind.CLUSTER to stringResource(Res.string.shell_set_hidden_taste),
         )
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         groups.forEach { (kind, title) ->
@@ -96,7 +99,9 @@ private fun HiddenRow(entry: HiddenEntry) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(entry.title, style = Shell.type.body, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // A taste corner saved without its artists has no title of its own.
+            val title = entry.title.ifBlank { stringResource(Res.string.shell_set_hidden_taste_fallback) }
+            Text(title, style = Shell.type.body, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             entry.artist?.let { Text(it, style = Shell.type.bodySmall, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         Spacer(Modifier.width(12.dp))

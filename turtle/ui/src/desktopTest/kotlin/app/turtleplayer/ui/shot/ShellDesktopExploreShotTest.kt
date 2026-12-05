@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.ui.screens.ShellBrowse
 import com.metrolist.shared.model.AlbumItem
@@ -183,6 +184,55 @@ class ShellDesktopExploreShotTest {
         assertEquals(3, rowTexts.size, "a song row shows other text than title, artist and duration: $rowTexts")
         assertTrue(Regex("""\d+:\d\d""").matches(rowTexts[2]), "third text is not a duration: ${rowTexts[2]}")
         assertTrue(popular.distinctColors() > 20, "explore-popular looks blank")
+    }
+
+    /**
+     * Desktop's mouse menus (ux-shell-03): a right-click on an Explore card or a Popular pick opens
+     * upstream's item menu (Home's onItemLongClick) and neither opens nor plays it; a pick's "⋯"
+     * More opens the same menu.
+     */
+    @Test
+    fun rightClickAndMoreOpenTheItemMenu() = shellShots(1400.dp, 900.dp) {
+        val shell = ShellDesktopFixture()
+        val menus = mutableListOf<YTItem>()
+        val home = FakeHome(state = exploreState(), menu = { menus += it })
+        onUi { ShellBrowse.home = home.slot }
+        render { shell.Content() }
+        clickTab("Explore")
+        val list = exploreList()
+        val state = ShellBrowse.nav.entry!!.list
+
+        // Wheel down until [title] is placed near the top of the list.
+        fun scrollTo(title: String) {
+            fun top() = ui.onAllNodes(hasText(title)).fetchSemanticsNodes().map { it.boundsInRoot }.firstOrNull { it.height > 0f }?.top
+            var wheel = 0
+            while (state.canScrollForward && (top() ?: Float.MAX_VALUE) > list.fetchSemanticsNode().boundsInRoot.top + 120f) {
+                check(wheel++ < 240) { "$title never scrolled into view" }
+                list.performMouseInput { moveTo(center); scroll(1f) }
+                idle()
+            }
+        }
+
+        scrollTo("New Release 0")
+        text("New Release 0").performMouseInput { rightClick(center) }
+        idle()
+        assertEquals(listOf("new-0"), menus.map { it.id }, "right-click on a New releases card did not open its menu")
+        assertTrue(home.opened.isEmpty(), "right-click opened the card: ${home.opened}")
+
+        scrollTo(POPULAR_HEADER)
+        val pick = text(PopularTitles[0])
+        pick.performMouseInput { rightClick(center) }
+        idle()
+        assertEquals("song-200", menus.last().id, "right-click on a Popular pick did not open its menu")
+        assertFalse(shell.controller.calls.any { it.startsWith("play:") }, "right-click played the pick: ${shell.controller.calls}")
+
+        // Hovering the pick shows its More, which opens the same menu.
+        pick.performMouseInput { moveTo(center) }
+        idle()
+        clickLabel("More options for ${PopularTitles[0]}")
+        assertEquals(3, menus.size)
+        assertEquals("song-200", menus.last().id)
+        assertFalse(shell.controller.calls.any { it.startsWith("play:") }, "More played the pick: ${shell.controller.calls}")
     }
 
     /** Moves the mouse onto the frame gap under the page, so nothing on the page is hovered. */

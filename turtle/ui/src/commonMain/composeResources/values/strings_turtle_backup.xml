@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Library > Turtle data: backing up and restoring turtle.db, and the note on a damaged one -->
+    <string name="shell_data_title">Turtle data</string>
+    <string name="shell_data_sub">Back up and restore your plays, taste and Turtle settings</string>
+    <string name="shell_data_group">Backup</string>
+    <!-- A count of plays, used inside the sentences below. -->
+    <plurals name="shell_data_plays">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+    <string name="shell_data_backup">Back up Turtle data</string>
+    <!-- %1$s: a count of plays ("12340 plays"); %2$s: the day of the first play. -->
+    <string name="shell_data_backup_body">%1$s since %2$s, with your votes, mutes, Infinity tuning and Turtle settings, saved to a file you choose. Nothing leaves this device unless you move the file.</string>
+    <string name="shell_data_backup_body_empty">No plays yet. Your votes, mutes, Infinity tuning and Turtle settings are saved to a file you choose.</string>
+    <string name="shell_data_backup_action">Back up</string>
+    <!-- %1$s: a count of plays; %2$s: the file name. -->
+    <string name="shell_data_backup_done">Backed up %1$s to %2$s</string>
+    <string name="shell_data_backup_failed">Couldn't back up Turtle data</string>
+    <string name="shell_data_restore">Restore from a backup</string>
+    <string name="shell_data_restore_body">Replaces Turtle's plays, taste and settings on this device with a backup. Your current data is kept as turtle.db.before-restore until your next restore.</string>
+    <string name="shell_data_restore_action">Restore</string>
+    <string name="shell_data_restore_confirm_title">Restore this backup?</string>
+    <!-- %1$s and %5$s: counts of plays; %2$s to %4$s: days. -->
+    <string name="shell_data_restore_confirm_body">It holds %1$s from %2$s to %3$s, backed up on %4$s. Restoring replaces the %5$s on this device.</string>
+    <!-- %1$s and %2$s: counts of plays. -->
+    <string name="shell_data_restore_confirm_body_short">It holds %1$s. Restoring replaces the %2$s on this device.</string>
+    <!-- %1$s: a count of plays. -->
+    <string name="shell_data_restore_done">Restored %1$s. Home, Infinity and your listening now use them.</string>
+    <string name="shell_data_restore_failed">Couldn't restore. Turtle's data on this device is unchanged.</string>
+    <string name="shell_data_not_turtle">That file isn't a Turtle backup</string>
+    <string name="shell_data_damaged_backup">That backup is damaged and can't be restored</string>
+    <string name="shell_data_too_new">That backup is from a newer Turtle. Update Turtle, then restore it.</string>
+    <string name="shell_data_working">Working…</string>
+    <!-- %1$s: the day; %2$s: the file name it was renamed to. -->
+    <string name="shell_data_set_aside">Turtle's data file was damaged on %1$s and was set aside as %2$s. Turtle started fresh. Restore a backup to bring your history back.</string>
+    <string name="shell_data_set_aside_short">Data was damaged and set aside</string>
+    <string name="shell_data_set_aside_dismiss">Dismiss</string>
+    <string name="shell_data_save_title">Save Turtle backup</string>
+    <string name="shell_data_open_title">Choose a Turtle backup</string>
+</resources>

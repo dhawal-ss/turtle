@@ -1,0 +1,31 @@
+# Shell's startup profile. AGP reads every file in this folder (the KMP library plugin has no
+# src/androidMain/baseline-prof.txt), packages it into the AAR and merges it with the app's
+# (androidApp/src/main/baseline-prof.txt, upstream's), so Turtle's code is compiled ahead of time
+# at install without a hook line. Upstream's profile names only com.metrolist classes; without
+# these rules Shell's Home, mini player and Now Playing ran interpreted on every cold start.
+#
+# H: hot (run often), S: run during startup, P: run after startup. Rules are source-level wildcards
+# that AGP expands and R8 rewrites for the release DEX.
+
+# Cold start: Koin module, runtime, theme, navigation and the first Home frame.
+HSPLapp/turtleplayer/ui/TurtleUi**->**(**)**
+HSPLapp/turtleplayer/ui/theme/**->**(**)**
+HSPLapp/turtleplayer/ui/components/**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellNavigation**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellHome**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellHomeRows**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellHomeFeedback**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellPlayer**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellNowPlayingLayout**->**(**)**
+HSPLapp/turtleplayer/ui/screens/ShellInfinity**->**(**)**
+HSPLapp/turtleplayer/bridge/**->**(**)**
+HSPLapp/turtleplayer/core/**->**(**)**
+
+# Every tap after the first frame: the other tabs, sheets, queue and lyrics redraw while visible.
+HPLapp/turtleplayer/ui/screens/**->**(**)**
+
+# Engines: ranking for the Infinity Mix, radio, Smart Shuffle and Home runs on background threads
+# under a time budget, and search re-ranks per keystroke. Interpreted, they eat into that budget.
+HSPLapp/turtleplayer/events/**->**(**)**
+HSPLapp/turtleplayer/taste/**->**(**)**
+HSPLapp/turtleplayer/search/**->**(**)**
