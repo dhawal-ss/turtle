@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Starts the simulator build of Turtle (build-ios.sh --simulator) on an iPhone and an iPad, and
-# fails unless it is still running half a minute later. For each it keeps a picture of the screen
+# fails unless it is still running half a minute later with no error of Turtle's own in what it
+# printed. For each it keeps a picture of the screen
 # and what the app printed, in OUT. This is the only place Turtle runs on iOS before someone
 # installs the IPA on a device, so it answers one question: does the app start with Turtle loaded.
 # It presses nothing. Usage: ios-smoke.sh APP BUNDLE_ID OUT   (needs macOS with Xcode and jq)
@@ -47,6 +48,12 @@ for kind in iPhone iPad; do
   fi
   echo "ios-smoke: what the app printed (last 80 lines)"
   tail -n 80 "$log" 2>/dev/null || true
+  # Turtle logs a background task that died as an error and carries on without it, so the app
+  # stays up with a part of it gone (the like watcher, on the first run that started).
+  if grep -q '\[Turtle\] ERROR' "$log" 2>/dev/null; then
+    echo "::error::Turtle logged an error while starting on the $kind simulator: $(grep -m 1 -A 1 '\[Turtle\] ERROR' "$log" | tr '\n' ' ' | cut -c1-300)"
+    failed=1
+  fi
   xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
   xcrun simctl shutdown "$udid" || true
   echo "::endgroup::"

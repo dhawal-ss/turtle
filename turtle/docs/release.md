@@ -47,7 +47,8 @@ How the values reach the apps:
      Contents, Pull requests and Workflows set to read and write (or a GitHub App token with the same
      permissions). Only `turtle-upstream-sync.yml` uses it: the default token cannot push upstream's
      workflow files to `upstream-mirror`, and a PR it opens runs no checks. Until it is set, the sync
-     fails with an error naming it, and releases fail the upstream freshness check (below).
+     does nothing and says so in a warning on the run, and releases fail the upstream freshness
+     check (below).
 4. **Pin the certificate before the first tag.** From the offline key, run
    `keytool -list -v -keystore turtle-release.jks -alias turtle` and copy the value of the `SHA256:`
    line (colons, spaces and case don't matter: the workflow strips them) into
