@@ -33,6 +33,18 @@ replace() {
   FROM="$2" TO="$3" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$file"
 }
 
+# Every bundle inside the app (the widget) must carry Turtle's id, name and version, never Metrolist's.
+check_widget() {
+  local plugin
+  for plugin in "$1"/PlugIns/*.appex; do
+    [[ -d "$plugin" ]] || continue
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plugin/Info.plist")" == "$bundle_id".* ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plugin/Info.plist")" == "$app_name" ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plugin/Info.plist")" == "$version" ]]
+    echo "build-ios: $(basename "$plugin") is $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plugin/Info.plist")"
+  done
+}
+
 rm -rf "$work"
 mkdir -p "$work" "$dist"
 cp -R "$root/iosApp" "$work/iosApp"
@@ -60,6 +72,14 @@ replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_NAME = Metrolist' 
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id"
 replace "$work/iosApp/Configuration/Info.plist" '<string>Metrolist</string>' "<string>$app_name</string>"
 replace "$work/iosApp/Configuration/Info.plist" '<string>METROLIST_VERSION</string>' "<string>$version</string>"
+# Upstream's Now Playing widget (since the 5 Dec 2026 merge) is a second bundle inside the app. Xcode
+# refuses it unless its id starts with the app's, and the app hands it the playing song through a
+# shared group, which must be Turtle's own and not Metrolist's.
+widget="$work/iosApp/MetrolistWidget"
+replace "$widget/MetrolistWidget.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp.widget' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id.widget"
+replace "$work/iosApp/Configuration/Config.xcconfig" 'METROLIST_APP_GROUP_ID = group.com.metrolist.MetrolistApp' "METROLIST_APP_GROUP_ID = group.$bundle_id"
+replace "$widget/Info.plist" '<string>Metrolist</string>' "<string>$app_name</string>"
+replace "$widget/Info.plist" '<string>METROLIST_VERSION</string>' "<string>$version</string>"
 
 if [[ "$mode" == "simulator" ]]; then
   # Signed to run locally ("-"), which needs no account. Built without signing, the app has no
@@ -83,6 +103,7 @@ if [[ "$mode" == "simulator" ]]; then
   [[ -n "$app" && -d "$app" ]] || { echo "build-ios: the build left no .app" >&2; exit 1; }
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == "$bundle_id" ]]
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" == "$version" ]]
+  check_widget "$app"
   codesign -d --entitlements - "$app" 2>&1 | head -n 40 || true
   rm -rf "$dist/$app_name.app"
   cp -R "$app" "$dist/$app_name.app"
@@ -116,6 +137,7 @@ info="$app/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes' "$info")" == *turtle-tv* ]]
 [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$info")" ]]
 lipo "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")" -verify_arch arm64
+check_widget "$app"
 
 rm -rf "$work/Payload" "$dist/$app_name.ipa"
 mkdir -p "$work/Payload"

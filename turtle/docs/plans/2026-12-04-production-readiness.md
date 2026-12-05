@@ -598,8 +598,9 @@ What it changed for Turtle:
 
 - **The build needs Java 25.0.5.1 or newer** (upstream's root build file refuses older ones) and
   Gradle 9.9.2. CI installs the newest Java 25 itself. The engines still build on Java 21.
-- **Hooks: 87 of 90.** Upstream folded `XdgUtils`' four fallbacks into one function, so #67 went from
-  four lines to one. 14 upstream files conflicted; each kept its hook as one line.
+- **Hooks: 87 of 90 after the merge, 89 since #77 and #78** (below). Upstream folded `XdgUtils`' four
+  fallbacks into one function, so #67 went from four lines to one. 14 upstream files conflicted;
+  each kept its hook as one line.
 - **Icons.** Upstream added eight alternate icon sets drawn with Metrolist's mark.
   `turtle/scripts/TurtleIcons.java` now draws all 16 alternates with Turtle's mark and removes the
   artwork they shipped with. `FORK.md` lists this as a merge step.
@@ -622,11 +623,24 @@ data folder and showed Shell's Home. The iOS build script's patches apply in a d
 Not checked: the iOS compile of the merged tree (the Mac runs it after a push), packaged desktop
 builds, a signed-in session, the phone and the TV.
 
+What the first push to GitHub found, and the fixes (all the same day):
+
+- **Desktop FFmpeg.** Upstream's desktop build stops in CI unless its `desktop-ffmpeg` action ran
+  first. Turtle verify's desktop job and the Windows, macOS and Linux test builds failed on it. The
+  action now runs in every Turtle job with a desktop Gradle task (`release.md`, "Desktop FFmpeg").
+  The Windows jobs also deleted the whole `dist` folder, the FFmpeg jar with it; they now delete
+  only the old zip.
+- **The iOS widget.** Upstream's new Now Playing widget is a second bundle inside the iOS app, and
+  Xcode refuses it when its id does not start with the app's. `build-ios.sh` now gives the widget
+  Turtle's id, name, version and an app group of Turtle's own, and checks them in the built app.
+- **Android's own theme (#77, #78).** The Android app has a theme file of its own, apart from the
+  one desktop and iOS share, and it had no Turtle hook. First run and every upstream Android page,
+  sheet and dialog took the wallpaper's colours and the system font. Two hook lines, with the
+  owner's yes, give it Shell's palette and type. Seen on the emulator: the six first-run steps,
+  the account sheet and upstream's Car lights page.
+
 Left for later, none of it new breakage:
 
-- Android's first-run screens use the Android app's own theme, which has no Turtle hook, so they
-  show the wallpaper's colours and the system font rather than Turtle's. Fixing it needs up to two
-  hook lines (87 to 89), which is the owner's call.
 - Upstream's new album filter for Liked and Library is not passed to Shell's Library.
 - Upstream labels the gradient icon "Gradient dark"; Turtle's is the lime ground.
 
@@ -705,8 +719,9 @@ Only the owner can unblock these three (from the audit's decisions):
 
 1. **Release secrets.** Add `TURTLE_SYNC_TOKEN` and commit `turtle/release/signing-cert.sha256`
    from the offline key. Without them there is no upstream sync and no v0.1.0.
-2. **The hook budget.** Three remain (87 of 90 after the 5 Dec upstream merge, which gave back
-   three; before it the last 2 had gone to the iOS mini player and radio ranking). The iOS app
+2. **The hook budget.** One remains (89 of 90: the 5 Dec upstream merge gave back three, and two
+   went to the Android app's own theme the same day; before the merge the last 2 had gone to the
+   iOS mini player and radio ranking). The iOS app
    itself cost 0, by building from a changed copy of upstream's Xcode
    project. Linux and Android Auto still need lines. The audit's
    recommendation is to move code into owned overlays first, then raise the cap to about 125 for
