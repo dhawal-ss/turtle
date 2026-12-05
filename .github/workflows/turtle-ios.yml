@@ -12,20 +12,22 @@ on:
       - 'turtle/**'
       - 'shared/src/commonMain/kotlin/com/metrolist/shared/turtle/**'
       - '.github/workflows/turtle-ios.yml'
+      # Notes change no app, and the app build below takes hours.
+      - '!turtle/**/*.md'
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: turtle-ios-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   compile:
     name: Compile Turtle for iOS
     runs-on: macos-latest
     timeout-minutes: 90
+    # A newer push replaces this job; the app build below has its own rule.
+    concurrency:
+      group: turtle-ios-compile-${{ github.ref }}
+      cancel-in-progress: true
     env:
       GRADLE_OPTS: >-
         -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
@@ -71,12 +73,24 @@ jobs:
   # The app for a real iPhone or iPad. Linking the release framework is the heavy step: on the
   # 7 GB Apple Silicon runner above the Kotlin/Native compiler ran out of memory after 49 minutes.
   # GitHub's Intel Mac has 14 GB, and builds for arm64 devices all the same. (Upstream uses a
-  # larger paid runner for this step.)
+  # larger paid runner for this step, where it takes 18 minutes with its caches warm.)
+  #
+  # It is slow there, and slowest the first time: upstream's gradle.properties turns on release
+  # caches (kotlin.native.binary.enableReleaseBinaryCache), so the compiler first builds an
+  # optimised cache of every library into ~/.konan. The first try ran 139 minutes in this step,
+  # printed nothing, was stopped by the job's time limit, and so saved none of it. Hence: the step
+  # has its own limit inside the job's, ~/.konan is saved whatever the outcome so the next run
+  # carries on from there, a heartbeat says what the step is doing, and a newer push waits for a
+  # running build instead of stopping it.
   ipa:
     name: Build the unsigned iOS app
     needs: compile
     runs-on: macos-15-intel
-    timeout-minutes: 150
+    # GitHub stops a hosted job at 6 hours.
+    timeout-minutes: 355
+    concurrency:
+      group: turtle-ios-ipa-${{ github.ref }}
+      cancel-in-progress: false
     env:
       GRADLE_OPTS: >-
         -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=75.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=40.0"
@@ -97,18 +111,38 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           sysctl -n hw.memsize hw.ncpu
-      - name: Cache Kotlin Native
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
+      - name: Restore Kotlin Native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
           restore-keys: |
+            turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
             turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-
       # Linking first keeps the compiler's errors out of Xcode's log.
       - name: Link Turtle's framework for devices
+        timeout-minutes: 300
         env:
           CONFIGURATION: Release
-        run: ./gradlew :turtle-ui:linkReleaseFrameworkIosArm64 --no-daemon --console=plain --no-configuration-cache -Pmetrolist.sourceRevision=
+        run: |
+          set -euo pipefail
+          bash turtle/scripts/ci-heartbeat.sh &
+          ./gradlew :turtle-ui:linkReleaseFrameworkIosArm64 --no-daemon --console=plain --no-configuration-cache -Pmetrolist.sourceRevision=
+      # Saved under the number of library caches built so far: a run that built more saves a new
+      # copy, and a run that built none finds its key taken and saves nothing.
+      - name: Count library caches
+        id: konan
+        if: always()
+        run: |
+          du -sh "$HOME/.konan" || true
+          find "$HOME/.konan" -maxdepth 5 -type d -path '*/klib/cache/*' || true
+          echo "caches=$(find "$HOME/.konan" -type d -name '*-cache' | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - name: Save Kotlin Native
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
       - name: Build the unsigned app
         run: bash turtle/scripts/build-ios.sh
       - name: Keep the app
