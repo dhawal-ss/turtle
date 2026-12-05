@@ -51,13 +51,14 @@ jobs:
           key: turtle-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: |
             turtle-konan-${{ runner.os }}-${{ runner.arch }}-
-      - name: Engines on the simulator
-        run: ./gradlew -p turtle/engines iosSimulatorArm64Test --no-daemon --console=plain
       - name: Bridge and Shell for the simulator
         run: |
           set -euo pipefail
           ./gradlew :turtle-bridge:compileKotlinIosSimulatorArm64 :turtle-ui:compileKotlinIosSimulatorArm64 \
             --no-daemon --console=plain --continue -Pmetrolist.sourceRevision=
+      - name: Engines on the simulator
+        if: always()
+        run: ./gradlew -p turtle/engines iosSimulatorArm64Test --no-daemon --console=plain --continue
       - name: Engine test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

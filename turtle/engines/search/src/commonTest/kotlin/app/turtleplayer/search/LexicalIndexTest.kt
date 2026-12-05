@@ -204,6 +204,9 @@ class LexicalIndexTest {
             if (t > worst) worst = t
         }
         println("50k tracks: build $buildTime, ${idx.artistCount} artists / ${idx.albumCount} albums, parse+search mean ${total / queries.size}, worst $worst")
-        assertTrue(worst.inWholeMilliseconds < 200, "worst query took $worst")
+        worstQueryBudgetMs?.let { budget -> assertTrue(worst.inWholeMilliseconds < budget, "worst query took $worst") }
     }
 }
+
+/** The slowest a single query may be on this platform's test build; null where that build is no measure of speed. */
+internal expect val worstQueryBudgetMs: Long?
