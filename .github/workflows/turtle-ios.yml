@@ -121,18 +121,21 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           echo "kotlin.internal.native.enableReleaseBinaryCache=true" >> "$HOME/.gradle/gradle.properties"
-      - name: Xcode, SDK and memory
+      # This runner's default Xcode is older than upstream's iOS code needs (the iOS 26 SDK), so the
+      # newest one installed is selected, before Gradle, since Kotlin/Native reads it too. The
+      # library caches below are kept per Xcode version: they are built against it.
+      - name: Newest Xcode, SDK and memory
+        id: xcode
         run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+          bash turtle/scripts/select-xcode.sh
           sysctl -n hw.memsize hw.ncpu
       - name: Restore Kotlin Native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-
           restore-keys: |
-            turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+            turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-
       # Linking first keeps the compiler's errors out of Xcode's log. It passes no source revision
       # of its own: Xcode's Gradle step below takes the commit from GITHUB_SHA, and with another
       # value here it compiled and linked everything a second time (24 minutes, 5 Dec).
@@ -158,7 +161,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
+          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
       - name: Build the unsigned app
         run: bash turtle/scripts/build-ios.sh
       # Read from the log, with nothing to download: sizes, what the app declares, and that

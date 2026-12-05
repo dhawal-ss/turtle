@@ -256,7 +256,14 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
 - The app is upstream's Xcode project with Turtle's framework: `turtle/scripts/build-ios.sh` copies
   `iosApp/` into `build/` and, in the copy, points it at the framework `:turtle-ui` builds and sets
   the name (Turtle), the id (`app.turtleplayer`) and the version from `branding.properties`. No
-  hook line is spent on it. The engines, the bridge and Shell compile for iOS on GitHub's Mac
+  hook line is spent on it. Since the 5 Dec 2026 upstream merge the app carries upstream's Now
+  Playing widget, a second bundle inside it; the script gives it Turtle's id
+  (`app.turtleplayer.widget`), name, version and an app group of Turtle's own
+  (`group.app.turtleplayer`), and checks them in the built app. A sideloading tool has to sign
+  the widget too and register that group, or the widget stays empty; this is untried. Upstream's
+  iOS code also needs the iOS 26 SDK now, and the Intel Mac's default Xcode is older, so the app
+  jobs run `turtle/scripts/select-xcode.sh` first, which picks the newest released Xcode on the
+  runner and stops if none is new enough. The engines, the bridge and Shell compile for iOS on GitHub's Mac
   (`turtle-ios.yml`), and the engines pass their tests on the simulator. On 5 Dec 2026 the same
   workflow built the unsigned `Turtle.ipa` for the first time (34 MB), on GitHub's 14 GB Intel
   Mac. Upstream's whole-program release link does not fit there, so the job turns on the Kotlin
