@@ -89,7 +89,7 @@ class CoListeningTest {
         for (a in world.artists) graph.observeRadio(world.tracksOf(a).first().playable(), radioPage(world.tracksOf(a).first(), random))
         val data = graph.export()
         val degree = HashMap<ArtistKey, Int>()
-        for (e in data.edges) { degree.merge(e.a, 1, Int::plus); degree.merge(e.b, 1, Int::plus) }
+        for (e in data.edges) for (artist in listOf(e.a, e.b)) degree[artist] = (degree[artist] ?: 0) + 1
         assertTrue(degree.size <= 20, "artists ${degree.size}")
         assertTrue(degree.values.all { it <= 5 })
         assertTrue(data.tracks.groupBy { it.artistKey }.values.all { it.size <= 2 })
