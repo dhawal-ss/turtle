@@ -75,25 +75,43 @@ jobs:
   # GitHub's Intel Mac has 14 GB, and builds for arm64 devices all the same. (Upstream uses a
   # larger paid runner for this step, where it takes 18 minutes with its caches warm.)
   #
-  # It is slow there, and slowest the first time: upstream's gradle.properties turns on release
-  # caches (kotlin.native.binary.enableReleaseBinaryCache), so the compiler first builds an
-  # optimised cache of every library into ~/.konan. The first try ran 139 minutes in this step,
-  # printed nothing, was stopped by the job's time limit, and so saved none of it. Hence: the step
-  # has its own limit inside the job's, ~/.konan is saved whatever the outcome so the next run
-  # carries on from there, a heartbeat says what the step is doing, and a newer push waits for a
-  # running build instead of stopping it.
+  # What the heartbeat showed on that Mac (5 Dec): the link is one whole-program pass over the app
+  # and every library, and it ran out of Java heap (10.5 GB) after 52 minutes, in the call-graph
+  # step that follows devirtualization. No library caches were built: upstream's gradle.properties
+  # sets the compiler's option (kotlin.native.binary.enableReleaseBinaryCache), but the Gradle
+  # plugin only hands the compiler its cache folders for a release link when its own property,
+  # kotlin.internal.native.enableReleaseBinaryCache, is set, and nothing sets that.
+  #
+  # So two ways are tried side by side, and the one that works stays:
+  # - library-caches sets the plugin's property, so each library is compiled on its own into
+  #   ~/.konan and the last pass covers only the project's modules. An internal switch.
+  # - whole-program keeps upstream's way with a larger heap.
+  # Both use compact object headers (JDK 25), which shrink a heap of small objects such as a
+  # compiler's. ~/.konan is saved whatever the outcome so a run carries on from the last, the
+  # heartbeat says what the step is doing, and a newer push waits for a running build instead of
+  # stopping it.
   ipa:
-    name: Build the unsigned iOS app
+    name: Build the unsigned iOS app (${{ matrix.link }})
     needs: compile
     runs-on: macos-15-intel
     # GitHub stops a hosted job at 6 hours.
     timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - link: library-caches
+            heap: "75.0"
+            release-cache: "true"
+          - link: whole-program
+            heap: "85.0"
+            release-cache: "false"
     concurrency:
-      group: turtle-ios-ipa-${{ github.ref }}
+      group: turtle-ios-ipa-${{ matrix.link }}-${{ github.ref }}
       cancel-in-progress: false
     env:
       GRADLE_OPTS: >-
-        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=75.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=40.0"
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=${{ matrix.heap }} -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=40.0"
       ORG_GRADLE_PROJECT_org.gradle.workers.max: "2"
     steps:
       - name: Check out repository
@@ -104,8 +122,15 @@ jobs:
       - name: Prepare CI Gradle
         uses: ./.github/actions/prepare-ci-gradle
         with:
-          cache-scope: turtle-ios-ipa
+          cache-scope: turtle-ios-ipa-${{ matrix.link }}
           persist-configuration-cache: 'false'
+      # In the user's Gradle properties so that Xcode's own Gradle step (build-ios.sh) links the
+      # same way and finds the framework up to date.
+      - name: Choose how the release link works
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "kotlin.internal.native.enableReleaseBinaryCache=${{ matrix.release-cache }}" >> "$HOME/.gradle/gradle.properties"
+          cat "$HOME/.gradle/gradle.properties"
       - name: Xcode, SDK and memory
         run: |
           xcodebuild -version
@@ -115,10 +140,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+          key: turtle-konan-ipa-${{ matrix.link }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
           restore-keys: |
-            turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
-            turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-
+            turtle-konan-ipa-${{ matrix.link }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
       # Linking first keeps the compiler's errors out of Xcode's log.
       - name: Link Turtle's framework for devices
         timeout-minutes: 300
@@ -135,20 +159,20 @@ jobs:
         if: always()
         run: |
           du -sh "$HOME/.konan" || true
-          find "$HOME/.konan" -maxdepth 5 -type d -path '*/klib/cache/*' || true
+          find "$HOME/.konan" -maxdepth 4 -type d -path '*/klib/cache/*' || true
           echo "caches=$(find "$HOME/.konan" -type d -name '*-cache' | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
       - name: Save Kotlin Native
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.konan
-          key: turtle-konan-ipa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
+          key: turtle-konan-ipa-${{ matrix.link }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
       - name: Build the unsigned app
         run: bash turtle/scripts/build-ios.sh
       - name: Keep the app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: turtle-ios-unsigned-ipa
+          name: turtle-ios-unsigned-ipa-${{ matrix.link }}
           path: dist/Turtle.ipa
           if-no-files-found: error
           retention-days: 7

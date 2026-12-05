@@ -241,9 +241,9 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
   hook line is spent on it. The engines, the bridge and Shell compile for iOS on GitHub's Mac
   (`turtle-ios.yml`), and the engines pass their tests on the simulator. As of 5 Dec 2026 the app
   itself has not been built or run: the first device link ran out of memory on the 7 GB runner,
-  and the second, on the 14 GB one, was still linking when it reached its time limit. The job now
-  keeps its library caches between runs and allows the link five hours. Nothing has run on a
-  simulator, an iPhone or an iPad.
+  and on the 14 GB one it ran out again after 52 minutes: the release link is one whole-program
+  pass. The job now tries two ways to fit it (per-library release caches, and a larger heap); see
+  the comments in `turtle-ios.yml`. Nothing has run on a simulator, an iPhone or an iPad.
 - Turtle ships no IPA today. For a release, add an `ios` job to `turtle-release.yml` that runs
   `build-ios.sh`, and publish a Turtle-branded AltStore/SideStore source in place of the Metrolist
   one that `scripts/generate_altstore_source.py` writes.
