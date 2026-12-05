@@ -3,6 +3,8 @@
 # prints nothing for hours, and a run that ends at its time limit otherwise leaves no trace of how
 # far it got or what held it. Each line says how many library caches exist and the newest one,
 # memory pressure and swap, the Java processes' memory and CPU, and where the compiler is.
+# Every sixth line is also a notice on the run, which can be read while the job is still going
+# (a job's log cannot); GitHub shows ten notices a step, enough for five hours.
 # Start it in the background (`bash turtle/scripts/ci-heartbeat.sh &`); it never fails the step.
 # macOS only (sysctl vm.swapusage, memory_pressure).
 set -u
@@ -22,5 +24,8 @@ while sleep "$interval"; do
       | grep -o 'backend\.konan\.[A-Za-z.]*' | awk '!seen[$0]++' | head -n 3 | tr '\n' ' ' || true)"
     [[ -n "$phase" ]] && break
   done
-  echo "heartbeat ${minutes}m: ${count} library caches (newest ${newest:-none}); memory free ${free:-?}, swap used ${swap:-?}; java ${java}; compiler in ${phase:-?}"
+  line="heartbeat ${minutes}m: ${count} library caches (newest ${newest:-none}); memory free ${free:-?}, swap used ${swap:-?}; java ${java}; compiler in ${phase:-?}"
+  echo "$line"
+  beats=$(( ${beats:-0} + 1 ))
+  if (( beats % 6 == 0 )); then echo "::notice title=iOS app build::${line}"; fi
 done
