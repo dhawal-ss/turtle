@@ -533,7 +533,15 @@ Still to do:
    an empty source revision and Xcode's Gradle step took the commit's), which is fixed.
    A third job builds a debug app for the simulator and starts it on an iPhone and an iPad
    (`turtle/scripts/ios-smoke.sh`): it fails unless the app is still running after 30 seconds
-   and keeps a picture of each screen. Not yet seen to run.
+   and keeps a picture of each screen. It has run (5 Dec, commit 971d689eb): on an iPhone 17 Pro
+   and an iPad Pro 13-inch simulator Turtle starts, stays running, starts its runtime and shows
+   its own first screen ("Welcome to Turtle", step 1 of 3, on Shell's near-black with the lime
+   button), read from the pictures as text by `turtle/scripts/ios-screen-text.swift`. The first
+   run quit at launch because an unsigned simulator app cannot use the keychain upstream's
+   settings need, so the simulator build is signed to run locally; the second logged a failed
+   like-watcher at start on the iPhone (a Compose state read too early), now retried
+   (`SettledSnapshotFlow`), and the job fails on any `[Turtle] ERROR` line. Nothing past the
+   first screen has been driven, and no real iPhone or iPad has run it.
    (An earlier note here said the first link was slow because it was building library caches;
    the heartbeat showed that was wrong.)
 6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
@@ -582,6 +590,45 @@ bridge's first compile found a JVM-only Koin call in shared code (`GlobalContext
 `KoinPlatform`) and a socket function Kotlin's iOS bindings lack (`inet_pton`). Crash reports on
 iOS follow the owner's earlier decision for Android and desktop: upstream's opt-in reporting is
 unchanged, so a listener who turns it on reports to upstream's project.
+
+## Upstream merged (5 December)
+
+`main` now holds upstream Metrolist up to `77b33c2f1`, 940 commits, merged locally as `2367d81a0`.
+What it changed for Turtle:
+
+- **The build needs Java 25.0.5.1 or newer** (upstream's root build file refuses older ones) and
+  Gradle 9.9.2. CI installs the newest Java 25 itself. The engines still build on Java 21.
+- **Hooks: 87 of 90.** Upstream folded `XdgUtils`' four fallbacks into one function, so #67 went from
+  four lines to one. 14 upstream files conflicted; each kept its hook as one line.
+- **Icons.** Upstream added eight alternate icon sets drawn with Metrolist's mark.
+  `turtle/scripts/TurtleIcons.java` now draws all 16 alternates with Turtle's mark and removes the
+  artwork they shipped with. `FORK.md` lists this as a merge step.
+- **A new off-device request, refused.** Upstream's song Details sheet asks
+  `returnyoutubedislikeapi.com` for like and dislike counts, with no setting. Turtle's rule is that
+  anything sent off the device is opt-in, so `RefusedHosts` (bridge, 0 hooks) stops the request in
+  the shared HTTP client. The counts are not shown.
+- **New Android permissions**, for upstream's car lights (Bluetooth scan; location on Android 11
+  and older) and prompt-free update install (also root or Shizuku). Both features are off by
+  default. `privacy.md` describes them.
+- **Portable mode** (upstream's `portable.txt` beside the launcher): Turtle's desktop data migration
+  is skipped there, so a portable copy takes nothing from the computer's own folders.
+
+Checked on the merged tree, on Windows with Java 25.0.5.1: the engines' checks, the bridge's 438
+and Shell's 280 desktop tests, the desktop app's compile and the Android debug build. On an Android
+15 emulator the debug build went through first run, showed Shell's Home, and played a song with the
+radio ranked by Turtle ("ranked 49 of 49 candidates"). The Windows desktop app started on an empty
+data folder and showed Shell's Home. The iOS build script's patches apply in a dry run.
+
+Not checked: the iOS compile of the merged tree (the Mac runs it after a push), packaged desktop
+builds, a signed-in session, the phone and the TV.
+
+Left for later, none of it new breakage:
+
+- Android's first-run screens use the Android app's own theme, which has no Turtle hook, so they
+  show the wallpaper's colours and the system font rather than Turtle's. Fixing it needs up to two
+  hook lines (87 to 89), which is the owner's call.
+- Upstream's new album filter for Liked and Library is not passed to Shell's Library.
+- Upstream labels the gradient icon "Gradient dark"; Turtle's is the lime ground.
 
 ## Feature parity
 
@@ -658,8 +705,9 @@ Only the owner can unblock these three (from the audit's decisions):
 
 1. **Release secrets.** Add `TURTLE_SYNC_TOKEN` and commit `turtle/release/signing-cert.sha256`
    from the offline key. Without them there is no upstream sync and no v0.1.0.
-2. **The hook budget.** None remain (90 of 90 used; the last 2 went to the iOS mini player and radio
-   ranking on 5 Dec). The iOS app itself cost 0, by building from a changed copy of upstream's Xcode
+2. **The hook budget.** Three remain (87 of 90 after the 5 Dec upstream merge, which gave back
+   three; before it the last 2 had gone to the iOS mini player and radio ranking). The iOS app
+   itself cost 0, by building from a changed copy of upstream's Xcode
    project. Linux and Android Auto still need lines. The audit's
    recommendation is to move code into owned overlays first, then raise the cap to about 125 for
    platform reach and trust only.
@@ -672,7 +720,8 @@ Engineering, in order, with 0 hook lines unless stated:
 2. Commit it in reviewable slices, one per feature, and run Turtle verify.
 3. Tag v0.1.0 for Android and Windows once the secrets exist: a signed APK and zip, then IzzyOnDroid
    and Obtainium.
-4. Merge upstream (638 commits behind on 30 Nov), which carries YouTube playback fixes.
+4. ~~Merge upstream~~ Done on 5 Dec (940 commits; see "Upstream merged"). Not pushed until the owner
+   says so.
 5. A Macrobenchmark cold-start test in CI. Cold start is 372 ms with a compiled profile and 480 ms
    without; the target is 300 ms, and the Shell rules alone will not get there.
 6. The one-tap lyrics translation and romanisation chip.

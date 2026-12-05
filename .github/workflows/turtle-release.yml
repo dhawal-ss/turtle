@@ -1,4 +1,5 @@
-# Turtle's own release: builds a signed Android APK and the Windows portable zip from a v<version> tag
+# Turtle's own release: builds a signed Android APK, the Windows portable zip and the unsigned iOS
+# app (for sideloading) from a v<version> tag
 # and attaches them, with SHA256SUMS, to a DRAFT release in this repository. A maintainer reviews the
 # draft and publishes it by hand. Procedure, secrets and rollback: turtle/docs/release.md.
 #
@@ -355,9 +356,93 @@ jobs:
           path: release-assets/*.zip
           retention-days: 7
 
+  # The unsigned IPA for iPhone and iPad, which the listener signs with a sideloading tool
+  # (turtle/docs/release.md). Built as turtle-ios.yml builds it; that file says why each library is
+  # linked on its own. The link and Xcode's own Gradle step must see the same build inputs or
+  # everything links twice, so both get the same keys. The draft does not wait on this job's
+  # success: without it the release is made with no IPA and says so.
+  ios:
+    name: Unsigned iOS app
+    needs: [prepare, engines, bridge]
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GRADLE_OPTS: >-
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=75.0 -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=40.0"
+      ORG_GRADLE_PROJECT_org.gradle.workers.max: "2"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-release-ios
+          persist-configuration-cache: 'false'
+
+      - name: Link each library on its own
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "kotlin.internal.native.enableReleaseBinaryCache=true" >> "$HOME/.gradle/gradle.properties"
+
+      # The library caches turtle-ios.yml saved on main; without them the link takes about
+      # twenty minutes longer. A release saves none of its own.
+      - name: Restore Kotlin Native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
+        with:
+          path: ~/.konan
+          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+          restore-keys: |
+            turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}-
+
+      - name: Link Turtle's framework for devices
+        timeout-minutes: 100
+        shell: bash
+        env:
+          CONFIGURATION: Release
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
+          LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+        run: |
+          set -euo pipefail
+          bash turtle/scripts/ci-heartbeat.sh &
+          ./gradlew :turtle-ui:linkReleaseFrameworkIosArm64 --no-daemon --console=plain --no-configuration-cache
+
+      # build-ios.sh stops unless the app's id and version are branding.properties', which the
+      # prepare job has already matched to the tag.
+      - name: Build the unsigned app
+        shell: bash
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
+          LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+        run: |
+          set -euo pipefail
+          bash turtle/scripts/build-ios.sh
+          mkdir -p release-assets
+          cp dist/Turtle.ipa "release-assets/Turtle-ios-$VERSION.ipa"
+          ls -l release-assets
+
+      - name: Keep the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
+        with:
+          name: turtle-ios
+          path: release-assets/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Draft release
-    needs: [prepare, android, windows]
+    needs: [prepare, android, windows, ios]
+    # The Android and Windows apps are the release; the iOS app joins it when its job passed.
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -378,6 +463,11 @@ jobs:
           mkdir -p release-assets
           cp artifacts/turtle-android/androidApp-release.apk release-assets/
           cp artifacts/turtle-windows/*.zip release-assets/
+          if compgen -G "artifacts/turtle-ios/*.ipa" > /dev/null; then
+            cp artifacts/turtle-ios/*.ipa release-assets/
+          else
+            echo "::warning::The iOS app did not build, so this draft has no Turtle .ipa. Re-run the iOS job and attach its file (and add its line to SHA256SUMS) before publishing, or publish without it."
+          fi
           cp artifacts/turtle-release-notes/release-notes.md .
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           cat release-assets/SHA256SUMS
