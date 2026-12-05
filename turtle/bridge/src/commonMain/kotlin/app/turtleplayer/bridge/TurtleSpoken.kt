@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import org.koin.core.context.GlobalContext
+import org.koin.mp.KoinPlatform
 import kotlin.concurrent.Volatile
 
 /**
@@ -512,7 +512,7 @@ object TurtleSpoken {
 
     private fun now(): Long = Clock.System.nowMs()
 
-    private fun database(): MusicDatabase? = GlobalContext.getOrNull()?.getOrNull<MusicDatabase>()
+    private fun database(): MusicDatabase? = KoinPlatform.getKoinOrNull()?.getOrNull<MusicDatabase>()
 
     /** Runs [block], turning failures (not cancellation) into null. */
     private suspend fun <T> soft(block: suspend () -> T): T? =

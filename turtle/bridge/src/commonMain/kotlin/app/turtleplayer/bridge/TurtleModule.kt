@@ -64,11 +64,11 @@ import kotlinx.datetime.isoDayNumber
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
-import org.koin.core.context.GlobalContext
 import org.koin.core.error.NoDefinitionFoundException
 import org.koin.core.module.Module
 import org.koin.core.scope.Scope
 import org.koin.dsl.module
+import org.koin.mp.KoinPlatform
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -243,7 +243,7 @@ object TurtleBridge {
      * global context before it finishes loading modules, so "Koin exists" is not "we exist".
      */
     private fun runtimeOrThrow(): TurtleRuntime {
-        val koin = GlobalContext.getOrNull() ?: throw NotReady()
+        val koin = KoinPlatform.getKoinOrNull() ?: throw NotReady()
         return try {
             koin.get<TurtleRuntime>().also { it.start() }
         } catch (_: NoDefinitionFoundException) {
@@ -497,7 +497,7 @@ object TurtleBridge {
     val artistPicks: ArtistPicksState?
         get() =
             try {
-                GlobalContext.getOrNull()?.getOrNull<TurtleRuntime>()?.artistPicks?.state
+                KoinPlatform.getKoinOrNull()?.getOrNull<TurtleRuntime>()?.artistPicks?.state
             } catch (e: Exception) {
                 TurtleLog.error("artist picks unavailable", e)
                 null
@@ -558,7 +558,7 @@ object TurtleBridge {
         var store: SqlitePlayEventStore? = null
         while (store == null) {
             // Shell restores its preferences from MainScope: resolving our singles is kept off the UI thread.
-            store = withContext(Dispatchers.Default) { GlobalContext.getOrNull()?.getOrNull<SqlitePlayEventStore>() }
+            store = withContext(Dispatchers.Default) { KoinPlatform.getKoinOrNull()?.getOrNull<SqlitePlayEventStore>() }
             if (store == null) delay(KOIN_POLL_MS)
         }
         store
@@ -591,7 +591,7 @@ object TurtleBridge {
         youtubeOrder: Served? = null,
     ) {
         try {
-            val koin = GlobalContext.getOrNull() ?: return
+            val koin = KoinPlatform.getKoinOrNull() ?: return
             val observer = koin.getOrNull<PlayerObserver>() ?: return
             val home = koin.getOrNull<TurtleHomeShelves>()
             // Where a song sits in a YouTube row, in YouTube's order or Turtle's, is what reordering is
@@ -744,7 +744,7 @@ object TurtleBridge {
         songs: List<SongItem>,
     ) {
         try {
-            val observer = GlobalContext.getOrNull()?.getOrNull<PlayerObserver>() ?: return
+            val observer = KoinPlatform.getKoinOrNull()?.getOrNull<PlayerObserver>() ?: return
             val tag = SurfaceTag.format(PlayOrigin(PlayPlace.PLAYLIST, row = HistoryLens.playlistRow(notLearnedPlaylistKey(playlistId))))
             observer.attribute(songs.associate { it.id to tag }, rest = tag)
         } catch (e: Exception) {
@@ -877,10 +877,10 @@ object TurtleBridge {
     val discoveryDial: StateFlow<Double> get() = discoveryDialState
 
     /** Our current home shelves (Turtle mixes), for screens that lay them out themselves. */
-    val homeShelves: List<HomeShelf> get() = GlobalContext.getOrNull()?.getOrNull<TurtleHomeShelves>()?.shelves.orEmpty()
+    val homeShelves: List<HomeShelf> get() = KoinPlatform.getKoinOrNull()?.getOrNull<TurtleHomeShelves>()?.shelves.orEmpty()
 
     /** What Turtle's Home row [homeKey] is made of, for its details page; null when unknown or our module is absent. */
-    fun mixAbout(homeKey: String): MixAbout? = GlobalContext.getOrNull()?.getOrNull<TurtleHomeShelves>()?.about(homeKey)
+    fun mixAbout(homeKey: String): MixAbout? = KoinPlatform.getKoinOrNull()?.getOrNull<TurtleHomeShelves>()?.about(homeKey)
 
     /**
      * The playable songs of a library album, artist or playlist (Liked included, newest first, as
@@ -891,7 +891,7 @@ object TurtleBridge {
         withContext(Dispatchers.Default) {
             CollectionSongs(
                 liked = {
-                    GlobalContext.getOrNull()?.getOrNull<MusicDatabase>()?.dao()?.likedSongsByCreateDateAsc()?.first()
+                    KoinPlatform.getKoinOrNull()?.getOrNull<MusicDatabase>()?.dao()?.likedSongsByCreateDateAsc()?.first()
                         ?.map { it.toSongItem() }?.asReversed()
                 },
                 album = { GlobalYouTubeRepository.instance.getAlbum(it, loadAllPages = false)?.songs },
@@ -907,7 +907,7 @@ object TurtleBridge {
      */
     fun expectBulkPlaylistAdd(songIds: Collection<String>) {
         try {
-            GlobalContext.getOrNull()?.getOrNull<PlaylistAddWatcher>()?.expectBulk(songIds)
+            KoinPlatform.getKoinOrNull()?.getOrNull<PlaylistAddWatcher>()?.expectBulk(songIds)
         } catch (e: Exception) {
             TurtleLog.error("could not mark a bulk playlist save", e)
         }
@@ -922,7 +922,7 @@ object TurtleBridge {
         try {
             withTimeoutOrNull(1_000) {
                 withContext<List<String>?>(Dispatchers.Default) {
-                    val db = GlobalContext.getOrNull()?.getOrNull<MusicDatabase>() ?: return@withContext null
+                    val db = KoinPlatform.getKoinOrNull()?.getOrNull<MusicDatabase>() ?: return@withContext null
                     val idSet = ids.toSet()
                     val playlists = db.dao().editablePlaylistsByCreateDateAsc().first().filter { it.id in idSet }
                     val playtimes = db.dao().playlistLibraryStats(ids).associate { it.playlistId to it.playtime }
@@ -945,9 +945,9 @@ object TurtleBridge {
         }
 
     /** False until startup's Turtle shelves are published; true when our module is absent (fail open). Compose state. */
-    val homeShelvesReady: Boolean get() = GlobalContext.getOrNull()?.getOrNull<TurtleHomeShelves>()?.ready ?: true
+    val homeShelvesReady: Boolean get() = KoinPlatform.getKoinOrNull()?.getOrNull<TurtleHomeShelves>()?.ready ?: true
 
-    private val homeRows: TurtleHomeRows? get() = GlobalContext.getOrNull()?.getOrNull<TurtleHomeRows>()
+    private val homeRows: TurtleHomeRows? get() = KoinPlatform.getKoinOrNull()?.getOrNull<TurtleHomeRows>()
 
     /**
      * Home's Jump back in, newest first: null until first loaded, empty when our module is absent
@@ -987,7 +987,7 @@ object TurtleBridge {
     ): SmartShuffleRun =
         withContext(Dispatchers.Default) {
             val r = runtime
-            val koin = GlobalContext.getOrNull()
+            val koin = KoinPlatform.getKoinOrNull()
             if (r == null || koin == null) {
                 SmartShuffleRun(songs.filter { it.id.isNotBlank() }.distinctBy { it.id }.shuffled(), emptyList(), -1L, null)
             } else {
@@ -1160,7 +1160,7 @@ object TurtleBridge {
     private val noListeningCalendar: StateFlow<ListeningCalendarState> =
         kotlinx.coroutines.flow.MutableStateFlow(ListeningCalendarState(failed = true))
 
-    private fun listeningLoader(): TurtleListening? = GlobalContext.getOrNull()?.getOrNull<TurtleListening>()
+    private fun listeningLoader(): TurtleListening? = KoinPlatform.getKoinOrNull()?.getOrNull<TurtleListening>()
 
     /** Whether Turtle's listening is here to delete from (not where our module is not loaded, as on iOS). */
     val listeningAvailable: Boolean get() = runCatching { listeningLoader() != null }.getOrDefault(false)
@@ -1208,7 +1208,7 @@ object TurtleBridge {
         }
 
     // Turtle data (TurtleBackup.kt): backing up and restoring turtle.db, and the note on a damaged one.
-    private fun turtleStore(): SqlitePlayEventStore? = GlobalContext.getOrNull()?.getOrNull<SqlitePlayEventStore>()
+    private fun turtleStore(): SqlitePlayEventStore? = KoinPlatform.getKoinOrNull()?.getOrNull<SqlitePlayEventStore>()
 
     /** Whether Turtle's database is here to back up (not where our module is not loaded, as on iOS). */
     val turtleDataAvailable: Boolean get() = runCatching { turtleStore() != null }.getOrDefault(false)

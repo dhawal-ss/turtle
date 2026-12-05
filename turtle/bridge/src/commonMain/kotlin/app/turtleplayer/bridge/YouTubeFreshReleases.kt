@@ -32,7 +32,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import org.koin.core.context.GlobalContext
+import org.koin.mp.KoinPlatform
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -344,7 +344,7 @@ class YouTubeFreshReleases internal constructor(
         fun yearOf(epochMs: Long): Int = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.UTC).year
 
         private suspend fun refreshHome() {
-            GlobalContext.getOrNull()?.getOrNull<TurtleHomeShelves>()?.refresh()
+            KoinPlatform.getKoinOrNull()?.getOrNull<TurtleHomeShelves>()?.refresh()
         }
     }
 }
