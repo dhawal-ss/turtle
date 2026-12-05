@@ -22,7 +22,23 @@ First Turtle release with its own identity. Built on upstream Metrolist 14.0.1.
 - **Search.** Typo-tolerant search that ranks your library and YouTube together.
 - **Radio.** Autoplay and Start radio are ranked by your taste, and leave out songs and artists you
   marked Not interested.
-- **Infinity and Steer.** An endless mix you can steer while it plays.
+- **Infinity and Steer.** An endless mix you can steer while it plays. Infinity and Smart Shuffle start
+  at once from your own music, resume after a relaunch with their reasons, and Undo of a pass brings
+  back what it removed.
+- **Explore.** Every mood and genre YouTube Music offers.
+- **Your listening.** A page over Turtle's own history, with Remove from your listening and Clear
+  listening history.
+- **Queue.** Play next and Add to queue confirm with Undo, and queue rows have their own menu.
+- **Lyrics.** The lyrics offset setting now moves Shell's lyrics.
+- **Search.** Respects the songs and artists you blocked, lists only playable songs when offline, and
+  shows library matches as you type.
+- **Playback.** Fixes for music stalling in the car and for prefetching that stalled the song it was
+  loading; the play button shows when a song is loading; less work runs in the background with the
+  screen off.
+- **Privacy.** Paxsenix lyrics are off by default, the crash-report switch says reports go to
+  Metrolist's Sentry project, and Turtle has its own privacy policy (`turtle/docs/privacy.md`, linked
+  from Settings, Privacy).
 
 Known limits: existing Android test installs do not carry Turtle's own history to the new app id
-(see `turtle/docs/release.md`); Windows ships as a portable zip without in-app installation.
+(see `turtle/docs/release.md`); Windows ships as a portable zip without in-app installation; iOS is
+not built yet.
