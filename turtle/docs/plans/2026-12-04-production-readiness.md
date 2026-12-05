@@ -512,7 +512,14 @@ Still to do:
 5. The Mac job compiles the bridge and Shell for the simulator and passes the engine tests there
    (5 Dec). Its app build is a second job: the release link for devices ran out of memory on the
    7 GB Apple Silicon runner after 49 minutes, so it runs on GitHub's 14 GB Intel Mac. Not yet
-   seen to finish.
+   seen to finish: the first try there ran 139 minutes in the link, printed nothing, and was
+   stopped by the job's 150 minute limit, which also threw its progress away. Upstream turns on
+   release caches (`kotlin.native.binary.enableReleaseBinaryCache`), so a first link builds an
+   optimised cache of every library before it links the app; upstream's own job, with those
+   caches warm on a larger paid Mac, takes 18 minutes. The job now saves `~/.konan` whatever
+   the outcome, so each run carries on from the last, allows the link 300 minutes, and prints a
+   heartbeat (`turtle/scripts/ci-heartbeat.sh`) that is also a notice on the run every half hour.
+   A newer push waits for a running app build instead of stopping it.
 6. Done on 5 Dec with the owner's yes, and the budget's last two lines: Shell's mini player
    (#75, upstream's shared `MiniPlayer`, which only the iOS root calls) and the taste ranking of
    radio pages (#76, `IosPlaybackController`, through a slot because `:shared` cannot see the
@@ -527,9 +534,18 @@ Still to do:
 8. iPad. Upstream's project already builds for both families. Shell has a phone layout, a
    desktop layout and a TV layout; an iPad would get the phone layout stretched. It needs its own
    decision (the desktop's sidebar layout is the nearest fit) and a simulator screenshot pass.
-9. The release job for the IPA, and Turtle's own update notice for iOS. Until then
-   `TurtleIos.kt` keeps upstream's iOS update notice switched off at every start: it reads
-   Metrolist's releases and would send people there to "update".
+9. Turtle's own update notice for iOS: written on 5 Dec, 0 hooks, tested on the desktop (8 tests
+   of the check, 2 of the dialog, with a picture), not run on a device. `TurtleUpdateCheck`
+   (bridge) asks GitHub for Turtle's latest release at most once an hour, at start, and offers it
+   only when it is newer than the installed app and carries an `.ipa`, so a release without an
+   iOS build is never offered to an iPhone. `ShellUpdateNotice` says so once per version in
+   Shell's dialog and opens only Turtle's releases page. It sits with Shell's navigation, so it
+   needed no upstream line. `TurtleIos.kt` still keeps upstream's iOS notice switched off at
+   every start: that one reads Metrolist's releases. As on Android and desktop, there is no
+   switch for the check in Turtle's settings yet (`turtle/docs/privacy.md`).
+   Still to do: the release job for the IPA (`turtle-release.yml` has no iOS job, so today no
+   release carries an `.ipa` and the notice stays silent). It waits for the app build above to
+   be seen working.
 10. A device check: the owner sideloads the IPA on an iPhone and an iPad.
 
 A finding along the way: the Kotlin/Native compiler builds iOS code on any host when no C interop

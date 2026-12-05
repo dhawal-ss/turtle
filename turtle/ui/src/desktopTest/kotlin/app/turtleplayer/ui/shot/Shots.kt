@@ -155,9 +155,15 @@ class ShotScope internal constructor(val ui: SkikoComposeUiTest, initial: DpSize
     fun advance(ms: Long) = ui.mainClock.advanceTimeBy(ms)
 
     /** Saves the window as build/screenshots/[name].png and returns the file and what it holds. */
-    fun shot(name: String): Shot {
+    fun shot(name: String): Shot = shot(name, ui.onNodeWithTag(WINDOW_TAG))
+
+    /**
+     * Saves [node] as build/screenshots/[name].png. A dialog is a layer of its own, which the window's
+     * picture leaves out: pass `ui.onNode(isDialog())` to see one.
+     */
+    fun shot(name: String, node: SemanticsNodeInteraction): Shot {
         ui.waitForIdle()
-        val image = ui.captureToImage(ui.onNodeWithTag(WINDOW_TAG).fetchSemanticsNode())
+        val image = ui.captureToImage(node.fetchSemanticsNode())
         ShotDir.mkdirs()
         val file = File(ShotDir, "$name.png")
         val bytes = Image.makeFromBitmap(image.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)?.bytes

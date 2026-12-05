@@ -9,6 +9,7 @@ import app.turtleplayer.bridge.TvPairing
 import app.turtleplayer.bridge.TvSendResult
 import app.turtleplayer.bridge.TvSignIn
 import app.turtleplayer.ui.screens.PhoneTvSignIn
+import app.turtleplayer.ui.screens.TurtleUpdateNotice
 import app.turtleplayer.ui.theme.ShellTheme
 import com.metrolist.shared.MainViewController
 import com.metrolist.shared.handleOpenUrl
@@ -20,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
+import platform.Foundation.NSBundle
 import platform.UIKit.UIApplication
 import platform.UIKit.UIViewController
 
@@ -59,8 +61,10 @@ object TurtleIos {
         // The iOS player is upstream's own code in :shared, which cannot call the bridge (HOOKS.md #76).
         TurtleUiSlots.rankRadio = { page, seedId, songsOnly -> TurtleBridge.rankRadio(page, seedId, songsOnly) }
         // Upstream's iOS update notice reads Metrolist's releases and would send people there to
-        // "update". It stays off until Turtle publishes its own iOS builds and has a notice for them.
+        // "update", so it stays off. Turtle's own (TurtleUpdateNotice) reads Turtle's releases, and
+        // speaks up only for a release that carries an iOS file.
         Settings.shared.checkForUpdates = false
+        installedVersion()?.let { version -> scope.launch { TurtleUpdateNotice.check(version, IOS_FILE) } }
         val player = koin.get<MusicPlayer>()
         TurtleBridge.observePlayer(scope, player.currentSong, player.isPlaying, player.onEOF)
     }
@@ -96,6 +100,9 @@ object TurtleIos {
         presenter.presentViewController(screen, animated = true, completion = null)
     }
 
+    /** The version `build-ios.sh` wrote into the app from `turtle/branding.properties`. */
+    private fun installedVersion(): String? = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String
+
     /** The controller on top of whatever the app is showing, sheets included. */
     private fun topViewController(): UIViewController? {
         var top = UIApplication.sharedApplication.keyWindow?.rootViewController
@@ -103,6 +110,9 @@ object TurtleIos {
     }
 
     private const val KOIN_POLL_MS = 100L
+
+    /** What a release must carry to be offered here: the file a sideloading tool installs. */
+    private const val IOS_FILE = ".ipa"
 }
 
 /**
