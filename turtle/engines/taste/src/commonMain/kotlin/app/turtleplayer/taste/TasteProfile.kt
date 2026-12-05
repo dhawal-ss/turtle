@@ -249,10 +249,15 @@ data class ClusteringConfig(
  * Accumulates play events into decayed affinities. Events may arrive in any order (history imports
  * land after live plays): each accumulator stores its value at a reference time and decays toward
  * whichever time is later.
+ *
+ * A like counts once per song, whether it arrives as a saved like ([addSaved]) or on a play, in either
+ * order. [currentLikes], when known, is every song liked now: a like recorded on a play of a song not
+ * in it was taken back by an unlike and no longer counts. Null keeps every play's like.
  */
 class TasteProfileBuilder(
     val weights: AffinityWeights = AffinityWeights(),
     private val songs: SongKeys = SongKeys(),
+    private val currentLikes: Set<TrackKey>? = null,
 ) {
     /** [recent] decays with [AffinityWeights.recentHalfLifeDays] instead of [AffinityWeights.halfLifeDays]. */
     private class Decayed(private val recent: Boolean = false) {
@@ -310,6 +315,8 @@ class TasteProfileBuilder(
         var finishes = 0
         var quickSkips = 0
         var likes = 0
+        // The like counted is a saved one not yet matched by a liked play: that play's like is the same like.
+        var likeFromSaved = false
         var replays = 0
         // "Not interested" marks (play-level and feedback), and the latest undo: marks at or before it are taken back.
         val lessMarks = ArrayList<Long>()
@@ -351,10 +358,25 @@ class TasteProfileBuilder(
     /** When "not interested" on [key] was last undone; [Long.MIN_VALUE] if never. */
     fun undoneAt(key: TrackKey): Long = tracks[key]?.undoneAt ?: Long.MIN_VALUE
 
+    /**
+     * Whether the listener knew [track]'s song before [atMs]: a play of any upload of it that started
+     * earlier, or a save or playlist add dated earlier (a save of unknown date, 0, always is). The
+     * "was it new when played" test for discovery credit. Time-based rather than
+     * [TasteProfile.hasHeard], which counts the very play being judged once it is added, and a like
+     * made during that play: both would drop exactly the success the posterior should learn.
+     */
+    fun knewBefore(track: TrackMeta, atMs: Long): Boolean {
+        fun known(t: TrackAcc) = t.first < atMs || (t.savedAt ?: Long.MAX_VALUE) < atMs
+        if (tracks[track.key]?.let { known(it) } == true) return true
+        val song = songs.of(track)
+        return tracks.entries.any { (k, t) -> k != track.key && known(t) && songs.of(t.meta) == song }
+    }
+
     fun addAll(events: Iterable<PlayEvent>) = events.forEach(::add)
 
     /**
-     * Adds a saved song. Add plays first: a like already recorded on a play event is not counted twice.
+     * Adds a saved song. A like already recorded on a play event is not counted twice, and a liked play
+     * added after a saved like does not count its like again.
      * Saved songs raise affinity but are not plays, so skip rates and "On repeat" are unaffected.
      */
     fun addSaved(saved: SavedTrack) {
@@ -362,7 +384,13 @@ class TasteProfileBuilder(
         if (t.savedAt != null) return
         t.savedAt = saved.atMs
         val weight = when (saved.kind) {
-            SavedKind.LIKED -> if (t.likes > 0) 0.0 else weights.savedLiked.also { t.likes++ }
+            SavedKind.LIKED -> if (t.likes > 0) {
+                0.0
+            } else {
+                t.likes++
+                t.likeFromSaved = true
+                weights.savedLiked
+            }
             SavedKind.LIBRARY -> weights.savedToLibrary
         }
         if (weight != 0.0) t.affinity.add(weight, saved.atMs, weights)
@@ -402,8 +430,13 @@ class TasteProfileBuilder(
     }
 
     fun add(e: PlayEvent) {
-        val s = weights.signal(e)
         val t = tracks.getOrPut(e.trackKey) { TrackAcc(e.track) }
+        // Unliked since this play, or already counted as a saved like: the play's like adds nothing.
+        val staleLike = e.liked && currentLikes != null && e.trackKey !in currentLikes
+        val alreadyLiked = e.liked && !staleLike && t.likeFromSaved
+        val s = weights.signal(e) - if (staleLike || alreadyLiked) weights.liked else 0.0
+        // Matched once: a second liked play counts its like as it always has.
+        if (alreadyLiked) t.likeFromSaved = false
         if (t.firstEvent.let { it == null || e.startedAtMs < it.startedAtMs }) t.firstEvent = e
         if (e.startedAtMs >= t.last) t.meta = e.track // keep the freshest metadata
         t.affinity.add(s, e.startedAtMs, weights)
@@ -413,7 +446,7 @@ class TasteProfileBuilder(
             t.recentFinishes.add(1.0, e.startedAtMs, weights)
         }
         if (e.isQuickSkip) t.quickSkips++
-        if (e.liked) t.likes++
+        if (e.liked && !staleLike && !alreadyLiked) t.likes++
         if (e.replayed) t.replays++
         if (e.lessLikeThis) t.lessMarks += e.startedAtMs
         t.first = minOf(t.first, e.startedAtMs)

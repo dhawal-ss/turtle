@@ -317,6 +317,77 @@ class ListeningStatsTest {
         assertEquals(0L, stats.longestSessionMs)
     }
 
+    private val utc = ListeningCalendar.fixedOffset()
+
+    /** A builder over a calendar period in UTC, ending now at [NOW] (14 November 2023, 22:13 UTC). */
+    private fun calendarBuilder(period: ListeningPeriod): ListeningStatsBuilder {
+        val range = period.range(utc, NOW)
+        return ListeningStatsBuilder(period, range.fromMs, range.untilMs, NOW, utcDay, LocalTimeResolver.fixedOffset())
+    }
+
+    @Test
+    fun anExplicitRangeKeepsItsFirstMillisecondAndDropsItsEnd() {
+        val song = meta(TrackKey.youtube("a"), "A", "Artist", youtubeId = "a")
+        val november = ListeningPeriod.Month(2023, 11)
+        val range = november.range(utc, NOW)
+        val stats =
+            calendarBuilder(november)
+                .add(listOf(play(song, atMs = range.fromMs), play(song, atMs = range.untilMs), play(song, atMs = range.fromMs - 1)))
+                .build()
+
+        assertEquals(1, stats.plays)
+        assertEquals(range.fromMs, stats.firstPlayMs)
+        assertEquals(november, stats.period)
+        // The rolling constructor reports its window as a period too.
+        assertEquals(ListeningPeriod.Rolling(ListeningWindow.WEEK), builder(ListeningWindow.WEEK).build().period)
+    }
+
+    @Test
+    fun aPastMonthHasNoStreakAndThisMonthsStreakIsCappedOnlyWithEarlierHistory() {
+        val song = meta(TrackKey.youtube("a"), "A", "Artist", youtubeId = "a")
+        val october = (1..31).map { play(song, atMs = utc.startOf(LocalDay(2023, 10, it)) + 3_600_000) }
+        val past = calendarBuilder(ListeningPeriod.Month(2023, 10)).add(october).build(historyBeforeWindow = true)
+        assertEquals(31, past.daysListened)
+        assertEquals(0, past.streakDays)
+        assertTrue(!past.streakCapped)
+
+        // Every day from the 1st to today, the 14th.
+        val november = (1..14).map { play(song, atMs = utc.startOf(LocalDay(2023, 11, it)) + 3_600_000) }
+        val thisMonth = ListeningPeriod.Month(2023, 11)
+        val capped = calendarBuilder(thisMonth).add(november).build(historyBeforeWindow = true)
+        assertEquals(14, capped.streakDays)
+        assertTrue(capped.streakCapped)
+
+        val fresh = calendarBuilder(thisMonth).add(november).build(historyBeforeWindow = false)
+        assertEquals(14, fresh.streakDays)
+        assertTrue(!fresh.streakCapped)
+
+        // A run that starts after the 1st is measured whole, earlier history or not.
+        val late = calendarBuilder(thisMonth).add(november.drop(4)).build(historyBeforeWindow = true)
+        assertEquals(10, late.streakDays)
+        assertTrue(!late.streakCapped)
+    }
+
+    @Test
+    fun anArtistsAndAnAlbumsSampleIdIsTheMostHeardKeyThatHasOne() {
+        val imported = meta(TrackKey.fromMeta("Artist", "Imported"), "Imported", "Artist", album = "Record")
+        val once = meta(TrackKey.youtube("once"), "Once", "Artist", album = "Record", youtubeId = "once")
+        val often = meta(TrackKey.youtube("often"), "Often", "Artist", album = "Record", youtubeId = "often")
+        val stats =
+            builder()
+                .add(List(5) { play(imported, source = EventSource.SPOTIFY_IMPORT, labelVersion = null) })
+                .add(listOf(play(once)))
+                .add(List(3) { play(often) })
+                .build()
+
+        assertEquals("often", stats.topArtists.single().sampleYoutubeId)
+        assertEquals("often", stats.topAlbums.single().sampleYoutubeId)
+
+        // Only imported plays: nothing to find a page by.
+        val onlyImported = builder().add(listOf(play(imported, source = EventSource.SPOTIFY_IMPORT, labelVersion = null))).build()
+        assertNull(onlyImported.topArtists.single().sampleYoutubeId)
+    }
+
     @Test
     fun newArtistsIsWhateverTheBridgeCounted() {
         val song = meta(TrackKey.youtube("a"), "A", "Artist", youtubeId = "a")

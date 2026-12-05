@@ -114,6 +114,20 @@ class QueryParserTest {
     }
 
     @Test
+    fun searchVibeChipsParseAsMoods() {
+        assertEquals(Intent.MOOD, parser.parse("sunday slow").intent)
+        val focus = parser.parse("focus, no lyrics")
+        assertEquals(Intent.MOOD, focus.intent)
+        assertEquals(listOf("focus"), focus.mood!!.activities)
+        assertTrue("instrumental" in focus.mood.genres)
+        assertEquals(Intent.MOOD, parser.parse("chill without vocals").intent)
+        // "no lyrics" alone, or lyrics words after it, are not a mood phrase.
+        assertTrue(parser.parse("no lyrics").intent != Intent.MOOD)
+        assertTrue(parser.parse("lyrics no surprises").intent != Intent.MOOD)
+        assertTrue(parser.parse("coldplay no lyrics").intent != Intent.MOOD)
+    }
+
+    @Test
     fun longNaturalLanguageFragmentsAreLyrics() {
         assertEquals(Intent.LYRICS, parser.parse("salt is in the letters that you folded").intent)
         assertEquals(Intent.LYRICS, parser.parse("lyrics counting satellites").intent, "cue word")

@@ -6,8 +6,9 @@ import app.turtleplayer.core.TrackKey
 /**
  * What the engine learned outside the play log and must keep across restarts: the listener's
  * direct controls ("less like this", mutes, dismissed shelves, onboarding), the exploration
- * posterior, the recently recommended tracks and Home's kept shelves ([KeptShelves]). The discovery
- * dial is persisted by the app on its own and is not part of this state.
+ * posterior, the recently recommended tracks, Home's kept shelves ([KeptShelves]) and what Weekly
+ * Discovery showed in recent weeks ([WeeklyShown]). The discovery dial is persisted by the app on
+ * its own and is not part of this state.
  *
  * [encode] produces a small line-based text that the app stores as it likes; [decode] never throws
  * and returns null for text it cannot read, so a damaged value costs the state, not the app. Kept
@@ -19,6 +20,7 @@ data class TasteState(
     val exploration: ExplorationState = ExplorationState(),
     val recent: List<TrackKey> = emptyList(),
     val kept: List<KeptShelves> = emptyList(),
+    val weeklyShown: WeeklyShown = WeeklyShown(),
 ) {
     fun encode(): String = buildString {
         append(VERSION)
@@ -36,6 +38,9 @@ data class TasteState(
         line("boostedClusters", controls.boostedClusters.map { a -> a.centroid.joinToString(",") })
         line("exploration", listOf(exploration.alpha.toString(), exploration.beta.toString()))
         line("recent", recent.map { it.value })
+        // Older builds read fields by name and skip these two.
+        line("weeklyShown", weeklyShown.shown.filterKeys { PAIR !in it.value }.map { (k, p) -> "${k.value}$PAIR$p" })
+        line("weeklyHeldBack", listOfNotNull(weeklyShown.heldBackPeriod?.let { "$it$PAIR${weeklyShown.heldBack}" }))
         KeptShelvesCodec.encode(kept).forEach { append('\n').append(it) }
     }
 
@@ -90,7 +95,17 @@ data class TasteState(
                 ?.takeIf { it.isUsable }
                 ?: ExplorationState()
             val kept = runCatching { KeptShelvesCodec.decode(lines.drop(1)) }.getOrDefault(emptyList())
-            TasteState(controls, exploration, items("recent").mapNotNull { TrackKey.parseOrNull(it) }, kept)
+            // Absent in state from older builds; an entry that cannot be read is dropped on its own.
+            val shown = items("weeklyShown").mapNotNull { p ->
+                p.split(PAIR).takeIf { it.size == 2 }?.let { (k, period) ->
+                    val key = TrackKey.parseOrNull(k) ?: return@let null
+                    period.toLongOrNull()?.let { key to it }
+                }
+            }.toMap()
+            val heldBack = items("weeklyHeldBack").firstOrNull()?.split(PAIR)?.takeIf { it.size == 2 }
+                ?.let { (period, n) -> period.toLongOrNull()?.let { p -> n.toIntOrNull()?.let { p to it } } }
+            val weeklyShown = WeeklyShown(shown, heldBack?.first, heldBack?.second ?: 0)
+            TasteState(controls, exploration, items("recent").mapNotNull { TrackKey.parseOrNull(it) }, kept, weeklyShown)
         }.getOrNull()
     }
 }

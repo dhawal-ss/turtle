@@ -52,11 +52,27 @@ data class TasteConfig(
     /** Artist mixes and Weekly Discovery from upstream radio are dropped below this size. */
     val minFallbackShelfSize: Int = 5,
     val weeklyDiscoveryFallbackSize: Int = 25,
+    /** Weeks an unplayed Weekly Discovery song is held back after it was shown ([WeeklyShown]). */
+    val weeklyHoldWeeks: Int = 3,
     /** Upstream radio (network) calls per shelf refresh, and tracks asked per call. */
     val shelfUpstreamSeeds: Int = 5,
     val shelfUpstreamPerSeed: Int = 50,
     /** Which of upstream's Home rows are kept, and how they are scored ([TasteEngine.selectHomeRows]). */
     val homeRows: HomeRowConfig = HomeRowConfig(),
+    /** Right now: the most artists the mix is built on. */
+    val rightNowArtists: Int = 8,
+    /** Right now is hidden with fewer qualifying artists than this. */
+    val rightNowMinArtists: Int = 3,
+    /** Right now needs this much listening with a known time (the profile's context total, decayed positive-signal units). */
+    val rightNowMinHistory: Double = 20.0,
+    /** An artist needs this much listening with a known time (their context total) to count for Right now. */
+    val rightNowMinArtistContext: Double = 3.0,
+    /** An artist counts for Right now from this context affinity ([Feature.CONTEXT_AFFINITY]) up. */
+    val rightNowMinLift: Float = 0.15f,
+    val rightNowSize: Int = 25,
+    /** Right now is hidden below this many songs. */
+    val rightNowMinTracks: Int = 10,
+    val rightNowFamiliarShare: Double = 0.7,
 )
 
 /**
@@ -68,8 +84,8 @@ data class TasteConfig(
  * - call [observe] (or [onPlayEvent] for each recorded event) and [nowPlaying] on track changes;
  * - [startAutoplay] / [startRadio] when playback starts, [upNext] for the queue, [homeShelves] for home;
  * - title shelves from their typed [Reason]s, resolving keys with [displayName];
- * - persist [exportState] (controls, exploration, recent recommendations and kept shelves) between
- *   runs, and [importState] it at start.
+ * - persist [exportState] (controls, exploration, recent recommendations, kept shelves and what
+ *   Weekly Discovery showed) between runs, and [importState] it at start.
  *
  * All public functions are serialized by one mutex; generators run concurrently inside a refresh.
  */
@@ -122,8 +138,14 @@ class TasteEngine(
     /** Shelves kept for their cadence ([ShelfCadence]): the period they were built in, and the shelves. */
     private val stable = HashMap<ShelfCadence, Pair<Long, List<Shelf>>>()
 
+    /** What Weekly Discovery showed in recent weeks, so unplayed songs are held back ([WeeklyShown]). */
+    private var weeklyShown = WeeklyShown()
+    /** The Right now shelf and the day part it was built for (local day x hour bucket). In memory only. */
+    private var rightNowKept: Pair<Long, Shelf>? = null
+
     private var builder = TasteProfileBuilder(config.affinity, songs)
     private var saved: List<SavedTrack> = emptyList()
+    private var likesComplete = false
     private var clusters: List<TasteCluster> = emptyList()
     private var profile: TasteProfile = TasteProfile.empty()
     private var loaded = false
@@ -196,11 +218,17 @@ class TasteEngine(
 
     /**
      * The listener's liked and library songs (from YouTube Music too), so taste is not cold on day
-     * one. Replaces the previous list; rebuilds the profile only when it changed.
+     * one. Replaces the previous list; rebuilds the profile only when it changed. A like counts once,
+     * whether it is in [tracks] or on a play. [likesComplete] means [tracks] holds every current like,
+     * so a like recorded on a play no longer counts once the song is unliked.
      */
-    suspend fun setSavedTracks(tracks: List<SavedTrack>) = mutex.withLock {
-        if (tracks == saved) return@withLock
+    suspend fun setSavedTracks(
+        tracks: List<SavedTrack>,
+        likesComplete: Boolean = false,
+    ) = mutex.withLock {
+        if (tracks == saved && likesComplete == this.likesComplete) return@withLock
         saved = tracks
+        this.likesComplete = likesComplete
         if (loaded) refreshLocked()
     }
 
@@ -248,8 +276,13 @@ class TasteEngine(
         }
         // Only the play's own tag says it was a discovery pick: a song that was once ranked and is
         // played again from elsewhere (a search, a playlist) teaches the exploration policy nothing.
+        // And only a pick that was new to the listener when it started: a kept Weekly item or an
+        // Infinity pick played again, or a saved song in a discovery slot, is neutral. [builder]
+        // holds this play either way (added above or read by a rebuild), so the test is by time.
         val slot = SurfaceTag.parse(event.surfaceDetail)?.slot
-        if (slot == SlotKind.DISCOVERY) explorationState = policy.update(explorationState, policy.outcomeOf(event))
+        if (slot == SlotKind.DISCOVERY && !builder.knewBefore(event.track, event.startedAtMs)) {
+            explorationState = policy.update(explorationState, policy.outcomeOf(event))
+        }
         updateProfileLocked()
         if (event.source == EventSource.LOCAL) {
             val now = clock.nowMs()
@@ -513,6 +546,9 @@ class TasteEngine(
 
     suspend fun boostCluster(cluster: TasteCluster) = updateControls { it.copy(boostedClusters = it.boostedClusters + ClusterAnchor.of(cluster.centroid)) }
 
+    /** More of this, Less of this, or neither for [cluster]; More and Less replace each other. */
+    suspend fun steerCluster(cluster: TasteCluster, to: ClusterSteer) = updateControls { it.steer(cluster.centroid, to) }
+
     /** Current profile snapshot (for the editable taste profile screen). */
     suspend fun profile(): TasteProfile = mutex.withLock {
         ensureLoaded()
@@ -528,13 +564,16 @@ class TasteEngine(
         profile.finishedPlays < config.coldStartPlays
     }
 
+    /** Finished plays [coldStart] waits for ([TasteConfig.coldStartPlays]). */
+    val coldStartPlays: Int get() = config.coldStartPlays
+
     suspend fun recentlyRecommended(): List<TrackKey> = mutex.withLock { recent.toList() }
 
     // ---- Shelves -------------------------------------------------------------------------------
 
     /**
-     * Home, in order: Daily Mixes (artist mixes without vectors), More like X, On repeat, Weekly
-     * Discovery, Fresh for You, Rediscover. Empty and dismissed shelves are omitted.
+     * Home, in order: Right now, Daily Mixes (artist mixes without vectors), More like X, On repeat,
+     * Weekly Discovery, Fresh for You, Rediscover. Empty and dismissed shelves are omitted.
      *
      * Without co-listening vectors the mixes, More like X and Weekly Discovery are built from
      * history plus the upstream radio. Upstream is called at most [TasteConfig.shelfUpstreamSeeds]
@@ -568,6 +607,7 @@ class TasteEngine(
         return mutex.withLock {
             val now = plan.now
             buildList {
+                addAll(listOfNotNull(rightNowLocked(now)))
                 addAll(stableLocked(ShelfCadence.DAILY, now) { plan.mixPlan?.let { dailyMixesLocked(it, plan.radios) }.orEmpty() })
                 addAll(stableLocked(ShelfCadence.DAILY_MORE_LIKE, now) { listOfNotNull(plan.pick?.let { moreLikeLocked(it, plan.radios) }) })
                 add(onRepeatLocked())
@@ -579,14 +619,16 @@ class TasteEngine(
     }
 
     /**
-     * Home's shelves that are already decided for their period (kept or restored), plus On repeat,
-     * in [homeShelves] order and with the same filters. Builds nothing and calls nothing upstream,
-     * so Home can show Turtle's rows at once after a restart.
+     * Home's shelves that are already decided for their period (kept or restored), plus On repeat
+     * and Right now (history and catalog only), in [homeShelves] order and with the same filters.
+     * Calls nothing upstream, so Home can show Turtle's rows at once after a restart. A Right now
+     * built here is not kept: the catalog may not be fully synced yet, so [homeShelves] builds it again.
      */
     suspend fun keptShelves(): List<Shelf> = mutex.withLock {
         ensureLoaded()
         val now = clock.nowMs()
         buildList {
+            addAll(listOfNotNull(rightNowLocked(now, keep = false)))
             addAll(keptLocked(ShelfCadence.DAILY, now).orEmpty())
             addAll(keptLocked(ShelfCadence.DAILY_MORE_LIKE, now).orEmpty())
             add(onRepeatLocked())
@@ -605,7 +647,10 @@ class TasteEngine(
      * wired to pull-to-refresh: Turtle's mixes are the day's and discovery the week's (personal-home
      * design, W2).
      */
-    suspend fun refreshShelves() = mutex.withLock { stable.clear() }
+    suspend fun refreshShelves() = mutex.withLock {
+        stable.clear()
+        rightNowKept = null
+    }
 
     private fun periodOf(cadence: ShelfCadence, nowMs: Long): Long {
         val day = localDay(nowMs)
@@ -617,7 +662,13 @@ class TasteEngine(
         val (period, shelves) = stable[cadence] ?: return null
         if (period != periodOf(cadence, nowMs)) return null
         return shelves.map { shelf ->
-            shelf.copy(items = shelf.items.filter { it.key !in controls.lessLikeThisTracks && it.track.artistKey !in controls.mutedArtists })
+            // A song's own reason dismissed ("Not for this reason" in the queue) takes its songs out too.
+            shelf.copy(
+                items = shelf.items.filter {
+                    it.key !in controls.lessLikeThisTracks && it.track.artistKey !in controls.mutedArtists &&
+                        it.reason.key !in controls.suppressedReasons
+                },
+            )
         }
     }
 
@@ -647,10 +698,25 @@ class TasteEngine(
         weeklyDiscoveryLocked(ranked, radios)
     }
 
+    /**
+     * How many songs shown by earlier weeks' Weekly Discovery, and not played or saved since, this
+     * week's build left out ([TasteConfig.weeklyHoldWeeks]). 0 when this week's shelf was not built here.
+     */
+    suspend fun weeklyHeldBack(): Int = mutex.withLock { weeklyShown.heldBackIn(periodOf(ShelfCadence.WEEKLY, clock.nowMs())) }
+
     /** On repeat: their most-finished tracks of the last [TasteConfig.onRepeatDays] days. */
     suspend fun onRepeat(): Shelf = mutex.withLock {
         ensureLoaded()
         onRepeatLocked()
+    }
+
+    /**
+     * Right now: what the listener plays at this time of day and kind of day. Null while the time is
+     * unknown, history is too thin or too even to say, or the listener dismissed it.
+     */
+    suspend fun rightNow(): Shelf? = mutex.withLock {
+        ensureLoaded()
+        rightNowLocked(clock.nowMs())?.takeIf { it.reason.key !in controls.suppressedReasons }
     }
 
     /**
@@ -783,23 +849,27 @@ class TasteEngine(
 
     // ---- Persistence ---------------------------------------------------------------------------
 
-    /** The listener's controls, exploration state, recent recommendations and kept shelves, for the app to save. */
+    /**
+     * The listener's controls, exploration state, recent recommendations, kept shelves and what Weekly
+     * Discovery showed in recent weeks, for the app to save on the device.
+     */
     suspend fun exportState(): String = mutex.withLock {
         val kept = stable.entries.sortedBy { it.key.ordinal }.map { (cadence, p) -> KeptShelves(cadence, p.first, p.second) }
-        TasteState(own, explorationState, recent.toList(), kept).encode()
+        TasteState(own, explorationState, recent.toList(), kept, weeklyShown).encode()
     }
 
     /**
      * Restores what [exportState] saved; keeps the current discovery dial. Returns false for
      * unreadable text. Kept shelves come back as built, so controls still apply when they are read;
      * a cadence already built in this run keeps its build, and a restored period with nothing in it
-     * is built again rather than kept.
+     * is built again rather than kept. Weekly Discovery's memory is merged with this run's.
      */
     suspend fun importState(encoded: String): Boolean = mutex.withLock {
         val state = TasteState.decode(encoded) ?: return@withLock false
         own = state.controls.copy(discoveryDial = own.discoveryDial)
         explorationState = state.exploration
         recent.restore(state.recent)
+        weeklyShown = weeklyShown.merge(state.weeklyShown)
         for (group in state.kept) {
             if (group.shelves.none { it.items.isNotEmpty() } || group.cadence in stable) continue
             stable[group.cadence] = group.period to group.shelves
@@ -837,7 +907,8 @@ class TasteEngine(
         val now = clock.nowMs()
         val history = events.since(now - config.historyDays * DAY_MS)
         val through = history.maxOfOrNull { it.id } ?: 0L
-        val fresh = TasteProfileBuilder(config.affinity, songs).also { b ->
+        val currentLikes = if (likesComplete) saved.filter { it.kind == SavedKind.LIKED }.mapTo(HashSet()) { it.meta.key } else null
+        val fresh = TasteProfileBuilder(config.affinity, songs, currentLikes).also { b ->
             b.addAll(history)
             saved.forEach(b::addSaved)
             events.feedbackSince(now - config.historyDays * DAY_MS).forEach(b::addFeedback)
@@ -1164,18 +1235,39 @@ class TasteEngine(
     /**
      * [vectorRanked] when the vector generators found anything; otherwise never-heard tracks from
      * the prefetched upstream radios of their top tracks, never-heard artists first.
+     *
+     * Songs an earlier week showed ([TasteConfig.weeklyHoldWeeks]) and the listener has not played or
+     * saved since are held back: they only top up a shelf that would fall below
+     * [TasteConfig.minFallbackShelfSize], the longest-shown first. This week's own picks are never
+     * held, so a rebuild in the same week is unchanged. What it shows is remembered ([WeeklyShown]).
      */
     private suspend fun weeklyDiscoveryLocked(vectorRanked: List<ScoredCandidate>, radios: RadioCache): Shelf {
         val now = clock.nowMs()
         val id = shelfId(ShelfKind.WEEKLY_DISCOVERY, "weekly")
-        if (vectorRanked.isNotEmpty()) {
-            return Shelf(id, ShelfKind.WEEKLY_DISCOVERY, Reason.NewForYou, compose(vectorRanked, 0.0, 2, now))
+        val period = periodOf(ShelfCadence.WEEKLY, now)
+        val held = weeklyShown.heldIn(period, config.weeklyHoldWeeks)
+        val fromVectors = vectorRanked.isNotEmpty()
+        val pool = if (fromVectors) {
+            vectorRanked
+        } else {
+            val request = GenerationRequest(profile, controls, now, sessionVector = profile.longTermVector)
+            val ranked = rankLocked(collector(listOf(CachedRadiosGenerator(radios))), request).filter { !profile.hasHeard(it.candidate.track) }
+            val (newArtists, knownArtists) = ranked.partition { !profile.hasHeardArtist(it.track.artistKey) }
+            newArtists + knownArtists
         }
-        val request = GenerationRequest(profile, controls, now, sessionVector = profile.longTermVector)
-        val ranked = rankLocked(collector(listOf(CachedRadiosGenerator(radios))), request).filter { !profile.hasHeard(it.candidate.track) }
-        val (newArtists, knownArtists) = ranked.partition { !profile.hasHeardArtist(it.track.artistKey) }
-        val items = compose(newArtists + knownArtists, 0.0, 2, now, size = config.weeklyDiscoveryFallbackSize)
-            .takeIf { it.size >= config.minFallbackShelfSize }.orEmpty()
+        // Partitions keep the pool's order; held songs fill in longest-shown first (a stable sort).
+        val (fresh, seen) = pool.partition { songs.of(it.track) !in held }
+        var items = compose(fresh, 0.0, 2, now, size = if (fromVectors) config.shelfSize else config.weeklyDiscoveryFallbackSize)
+        if (items.size < config.minFallbackShelfSize && seen.isNotEmpty()) {
+            val oldestFirst = seen.sortedBy { held.getValue(songs.of(it.track)) }
+            items = compose(oldestFirst, 0.0, 2, now, size = config.minFallbackShelfSize, head = items)
+        }
+        if (!fromVectors && items.size < config.minFallbackShelfSize) items = emptyList()
+        if (items.isNotEmpty()) {
+            val onShelf = items.mapTo(HashSet()) { songs.of(it.track) }
+            val heldBack = seen.mapTo(HashSet()) { songs.of(it.track) }.count { it !in onShelf }
+            weeklyShown = weeklyShown.record(period, onShelf, heldBack)
+        }
         return Shelf(id, ShelfKind.WEEKLY_DISCOVERY, Reason.NewForYou, items)
     }
 
@@ -1207,6 +1299,70 @@ class TasteEngine(
         return Shelf(shelfId(ShelfKind.ON_REPEAT, "on_repeat"), ShelfKind.ON_REPEAT, Reason.OnRepeat, items)
     }
 
+    /**
+     * Right now: up to [TasteConfig.rightNowArtists] artists the listener plays more in this hour
+     * bucket and kind of day than their own baseline (the lift behind [Feature.CONTEXT_AFFINITY]),
+     * with their tracks and about 30% of their unheard catalog tracks, ranked for the time now. No
+     * upstream calls. Kept for the day part (local day x hour bucket). Null, and nothing kept, when the
+     * time is unknown or history is too thin or too even to say it honestly.
+     */
+    private suspend fun rightNowLocked(now: Long, keep: Boolean = true): Shelf? {
+        val ctx = contextLocked(now) ?: return null
+        val bucket = ctx.hourBucket
+        val weekend = ctx.weekday in profile.weekendDays
+        val period = localDay(now) * ContextMix.HOUR_BUCKETS + bucket
+        rightNowKept?.let { (keptPeriod, shelf) ->
+            if (keptPeriod == period) {
+                val muted = controls.mutedArtists
+                val reason = shelf.reason as? Reason.RightNow ?: return null
+                val artists = reason.artists.filter { it !in muted }
+                val items = shelf.items.filter { it.key !in controls.lessLikeThisTracks && it.track.artistKey !in muted }
+                if (artists.size < config.rightNowMinArtists || items.size < config.rightNowMinTracks) return null
+                return shelf.copy(reason = reason.copy(artists = artists), items = items)
+            }
+        }
+        if (profile.context.total < config.rightNowMinHistory) return null
+
+        // Played in this bucket and kind of day, with enough timed plays, and more than the listener's own share.
+        val picked = profile.artists.values.asSequence()
+            .filter { it.affinity > 0 && it.artist !in controls.mutedArtists && (controls.lessLikeThisArtists[it.artist] ?: 0) == 0 }
+            .filter { it.context.total >= config.rightNowMinArtistContext && it.context.hourBucket(bucket) >= 1.0 && it.context.dayType(weekend) >= 1.0 }
+            .mapNotNull { a -> contextLift(profile, a.context, bucket, weekend)?.takeIf { it.hour > 0 && it.affinity >= config.rightNowMinLift }?.let { a.artist to it.affinity } }
+            .sortedWith(compareByDescending<Pair<ArtistKey, Float>> { it.second }.thenBy { it.first.value })
+            .take(config.rightNowArtists)
+            .map { it.first }
+            .toList()
+        if (picked.isEmpty() || picked.size < config.rightNowMinArtists) return null
+
+        val reason = Reason.RightNow(DayPart(bucket, weekend), picked)
+        val gen = object : CandidateGenerator {
+            override val source = CandidateSource.LIBRARY
+
+            override suspend fun generate(request: GenerationRequest, limit: Int): List<Candidate> {
+                val own = request.profile.tracks.values.filter { it.plays > 0 && usable(it) }.groupBy { it.meta.artistKey }
+                val out = ArrayList<Candidate>()
+                for (artist in picked) {
+                    own[artist].orEmpty().sortedWith(compareByDescending<TrackStats> { it.affinity }.thenBy { it.key.value })
+                        .forEach { out += Candidate(it.meta, source, reason, tanh(it.affinity / 3).toFloat()) }
+                    catalog.tracksByArtist(artist, RIGHT_NOW_CATALOG_TRACKS)
+                        .filter { request.allowed(it.key) && !request.profile.hasHeard(it) }
+                        .forEachIndexed { i, t -> out += Candidate(t, source, reason, 0.5f - 0.01f * i) }
+                }
+                return out.distinctBy { it.key }.take(limit)
+            }
+        }
+        val ranked = rankLocked(collector(listOf(gen)), GenerationRequest(profile, controls, now, sessionVector = profile.longTermVector)).filterNot(::disliked)
+        // Spacing and the artist cap follow the number of artists, so a three-artist mix still fills up.
+        val spacing = minOf(config.queueRules.artistSpacing, picked.size - 1)
+        val perArtist = maxOf(4, (config.rightNowSize + picked.size - 1) / picked.size)
+        val items = compose(ranked, config.rightNowFamiliarShare, perArtist, now, artistSpacing = spacing, size = config.rightNowSize)
+        // Not kept: a few more plays this day part can still bring it.
+        if (items.size < config.rightNowMinTracks) return null
+        val shelf = Shelf(shelfId(ShelfKind.RIGHT_NOW, (if (weekend) "weekend_" else "weekday_") + bucket), ShelfKind.RIGHT_NOW, reason, items)
+        if (keep) rightNowKept = period to shelf
+        return shelf
+    }
+
     private suspend fun freshForYouLocked(): Shelf? {
         val gen = freshGen ?: return null
         val now = clock.nowMs()
@@ -1228,5 +1384,8 @@ class TasteEngine(
 
         /** Left occurrences remembered, so a late page for one of them cannot reopen it. */
         const val MAX_LEFT_OCCURRENCES = 64
+
+        /** Catalog tracks asked per Right now artist (most popular first), to find ones the listener has not heard. */
+        const val RIGHT_NOW_CATALOG_TRACKS = 12
     }
 }

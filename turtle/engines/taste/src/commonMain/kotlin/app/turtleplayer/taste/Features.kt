@@ -183,29 +183,41 @@ class FeatureExtractor(
 
     private fun contextAffinity(artist: ContextMix): Float {
         val ctx = context ?: return 0f
-        val base = profile.context
-        if (artist.total <= 0.0) return 0f
-        val hour = lift(artist.hourBucket(ctx.hourBucket), artist.total, base.hourBucket(ctx.hourBucket), base.total, ContextMix.HOUR_BUCKETS)
-        val day = lift(artist.dayType(weekend), artist.total, base.dayType(weekend), base.total, 2)
-        // A single play in a bucket the listener rarely uses is a big ratio but little evidence.
-        val confidence = artist.total / (artist.total + CONTEXT_PRIOR)
-        return tanh(confidence * (hour + day)).toFloat()
-    }
-
-    /**
-     * ln(artist's share of its listening in this bucket / the listener's overall share in it).
-     * Comparing against the listener's own share keeps an evening listener's artists from all looking
-     * like evening artists. The artist share is shrunk toward the listener's by [CONTEXT_PRIOR]
-     * pseudo-plays, so an empty bucket gives a finite lift.
-     */
-    private fun lift(part: Double, whole: Double, basePart: Double, baseWhole: Double, buckets: Int): Double {
-        val baseShare = (basePart + 1.0 / buckets) / (baseWhole + 1.0)
-        val share = (part + CONTEXT_PRIOR * baseShare) / (whole + CONTEXT_PRIOR)
-        return ln(share / baseShare)
-    }
-
-    private companion object {
-        /** Pseudo-plays (in finished-play units of positive affinity) at the listener's own mix. */
-        const val CONTEXT_PRIOR = 8.0
+        return contextLift(profile, artist, ctx.hourBucket, weekend)?.affinity ?: 0f
     }
 }
+
+/**
+ * How much more an artist is enjoyed in one hour bucket and day type than the listener's own
+ * baseline: the log lifts for the [hour] bucket and the [day] type, and the [confidence] they are
+ * shrunk by. [affinity] is [Feature.CONTEXT_AFFINITY].
+ */
+internal class ContextLift(val hour: Double, val day: Double, val confidence: Double) {
+    val affinity: Float get() = tanh(confidence * (hour + day)).toFloat()
+}
+
+/** [artist]'s [ContextLift] against [profile]'s whole mix; null when it was never enjoyed with a known context. */
+internal fun contextLift(profile: TasteProfile, artist: ContextMix, hourBucket: Int, weekend: Boolean): ContextLift? {
+    val base = profile.context
+    if (artist.total <= 0.0) return null
+    val hour = lift(artist.hourBucket(hourBucket), artist.total, base.hourBucket(hourBucket), base.total, ContextMix.HOUR_BUCKETS)
+    val day = lift(artist.dayType(weekend), artist.total, base.dayType(weekend), base.total, 2)
+    // A single play in a bucket the listener rarely uses is a big ratio but little evidence.
+    val confidence = artist.total / (artist.total + CONTEXT_PRIOR)
+    return ContextLift(hour, day, confidence)
+}
+
+/**
+ * ln(artist's share of its listening in this bucket / the listener's overall share in it).
+ * Comparing against the listener's own share keeps an evening listener's artists from all looking
+ * like evening artists. The artist share is shrunk toward the listener's by [CONTEXT_PRIOR]
+ * pseudo-plays, so an empty bucket gives a finite lift.
+ */
+private fun lift(part: Double, whole: Double, basePart: Double, baseWhole: Double, buckets: Int): Double {
+    val baseShare = (basePart + 1.0 / buckets) / (baseWhole + 1.0)
+    val share = (part + CONTEXT_PRIOR * baseShare) / (whole + CONTEXT_PRIOR)
+    return ln(share / baseShare)
+}
+
+/** Pseudo-plays (in finished-play units of positive affinity) at the listener's own mix. */
+private const val CONTEXT_PRIOR = 8.0

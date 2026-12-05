@@ -45,18 +45,37 @@ data class ListeningTrack(
 fun listeningIdentity(meta: TrackMeta): String =
     if (meta.key.scheme == TrackKey.META) meta.key.value else TrackKey.fromMeta(meta.primaryArtist, meta.title).value
 
-data class ListeningArtist(val key: ArtistKey, val name: String, val listens: Int, val msPlayed: Long, val tracks: Int)
+/**
+ * [sampleYoutubeId] is the YouTube id of one of the artist's songs, from the stored key heard most,
+ * so the bridge can find the artist's page; null when only imported plays without an id name them.
+ */
+data class ListeningArtist(
+    val key: ArtistKey,
+    val name: String,
+    val listens: Int,
+    val msPlayed: Long,
+    val tracks: Int,
+    val sampleYoutubeId: String? = null,
+)
 
-data class ListeningAlbum(val key: String, val album: String, val artist: String, val listens: Int, val msPlayed: Long)
+/** [sampleYoutubeId] as for [ListeningArtist]: a song of this album, for finding the album's page. */
+data class ListeningAlbum(
+    val key: String,
+    val album: String,
+    val artist: String,
+    val listens: Int,
+    val msPlayed: Long,
+    val sampleYoutubeId: String? = null,
+)
 
 /**
- * What the listener played over one [ListeningWindow]. Counts cover every stored play, this device's
+ * What the listener played over one [ListeningPeriod]. Counts cover every stored play, this device's
  * and imported history alike; the end-reason figures ([labelledPlays] and below) cover only plays
  * this device recorded under the current labelling, because nothing else carries a reason we trust.
  */
 data class ListeningStats(
-    val window: ListeningWindow,
-    /** Every stored play that started inside the window, however briefly it played. */
+    val period: ListeningPeriod,
+    /** Every stored play that started inside the period, however briefly it played. */
     val plays: Int,
     /** Plays that count as a listen ([PlayEvent.isListen]); every count below is of these. */
     val listens: Int,
@@ -76,7 +95,10 @@ data class ListeningStats(
     val bySurface: List<Pair<Surface, Int>>,
     /** Local days with at least one play. */
     val daysListened: Int,
-    /** Days in a row with a listen, counting back from today; 0 once a day has been missed. */
+    /**
+     * Days in a row with a listen, counting back from today; 0 once a day has been missed, and 0 for
+     * a calendar period that does not include today.
+     */
     val streakDays: Int,
     /**
      * True when the streak runs back to the start of the window and so cannot be measured from it:
@@ -125,16 +147,27 @@ data class ListeningStats(
  * YouTube id where there is one, so a top song stays playable; failing that, the most played.
  *
  * [dayOf] maps an epoch time to a local day number and [time] to local hour and weekday, both
- * supplied by the bridge for the device's time zone. Plays before the window start are ignored, so
- * feeding a wider range than asked for is safe.
+ * supplied by the bridge for the device's time zone. Plays outside [fromMs] (inclusive) to [untilMs]
+ * (exclusive) are ignored, so feeding a wider range than asked for is safe.
  */
 class ListeningStatsBuilder(
-    private val window: ListeningWindow,
+    private val period: ListeningPeriod,
+    private val fromMs: Long,
+    private val untilMs: Long,
     private val nowMs: Long,
     private val dayOf: (Long) -> Long,
     private val time: LocalTimeResolver = LocalTimeResolver.fixedOffset(),
     private val topLimit: Int = DEFAULT_TOP,
 ) {
+    /** A rolling [window] ending now. */
+    constructor(
+        window: ListeningWindow,
+        nowMs: Long,
+        dayOf: (Long) -> Long,
+        time: LocalTimeResolver = LocalTimeResolver.fixedOffset(),
+        topLimit: Int = DEFAULT_TOP,
+    ) : this(ListeningPeriod.Rolling(window), window.startMs(nowMs), Long.MAX_VALUE, nowMs, dayOf, time, topLimit)
+
     private class TrackTally(var track: TrackMeta) {
         var listens = 0
         var msPlayed = 0L
@@ -153,17 +186,37 @@ class ListeningStatsBuilder(
         }
     }
 
+    /** The YouTube id of the stored key with the most listens among those that have one. */
+    private class Sample {
+        var id: String? = null
+        private var keyListens = 0
+
+        fun consider(
+            youtubeId: String?,
+            listensOfKey: Int,
+        ) {
+            if (youtubeId == null || listensOfKey <= keyListens) return
+            id = youtubeId
+            keyListens = listensOfKey
+        }
+    }
+
     private class ArtistTally(
         var name: String,
         var namePlays: Int = 0,
         var listens: Int = 0,
         var msPlayed: Long = 0L,
         val tracks: MutableSet<String> = HashSet(),
+        val sample: Sample = Sample(),
     )
 
-    private class AlbumTally(val album: String, val artist: String, var listens: Int = 0, var msPlayed: Long = 0L)
-
-    private val start = window.startMs(nowMs)
+    private class AlbumTally(
+        val album: String,
+        val artist: String,
+        var listens: Int = 0,
+        var msPlayed: Long = 0L,
+        val sample: Sample = Sample(),
+    )
     private val trackTallies = HashMap<String, TrackTally>()
     private val storedKeyListens = HashMap<String, Int>()
 
@@ -194,7 +247,7 @@ class ListeningStatsBuilder(
 
     /** Adds one page of plays, in any order. */
     fun add(events: List<PlayEvent>): ListeningStatsBuilder {
-        for (event in events) if (event.startedAtMs >= start) one(event)
+        for (event in events) if (event.startedAtMs >= fromMs && event.startedAtMs < untilMs) one(event)
         return this
     }
 
@@ -232,6 +285,7 @@ class ListeningStatsBuilder(
         artist.listens++
         artist.msPlayed += event.msPlayed
         artist.tracks += groupKey
+        artist.sample.consider(meta.youtubeId, keyListens)
         if (artist.listens > artist.namePlays && meta.primaryArtist.isNotBlank()) {
             artist.name = meta.primaryArtist
             artist.namePlays = artist.listens
@@ -243,6 +297,7 @@ class ListeningStatsBuilder(
             val album = albumTallies.getOrPut(albumKey) { AlbumTally(albumName, meta.primaryArtist) }
             album.listens++
             album.msPlayed += event.msPlayed
+            album.sample.consider(meta.youtubeId, keyListens)
         }
 
         sessionMs[event.sessionId] = (sessionMs[event.sessionId] ?: 0L) + event.msPlayed
@@ -259,13 +314,23 @@ class ListeningStatsBuilder(
 
     /**
      * The summary of everything added. [newArtists] comes from the bridge, which can see all history;
-     * so does [historyBeforeWindow], which says whether anything was played before the window began
+     * so does [historyBeforeWindow], which says whether anything was played before the period began
      * and therefore whether a streak reaching its start is really that short.
      */
     fun build(newArtists: Int? = null, historyBeforeWindow: Boolean = false): ListeningStats {
-        val streak = streak()
+        val rolling = (period as? ListeningPeriod.Rolling)?.window
+        // A calendar period that has ended, or not begun, has no streak running into today.
+        val run = if (rolling != null || nowMs in ListeningRange(fromMs, untilMs)) streak() else null
+        val streak = run?.first ?: 0
+        val streakCapped =
+            if (rolling != null) {
+                rolling.days > 0 && historyBeforeWindow && streak >= rolling.days
+            } else {
+                // The run reaches the period's first day and plays came before it: the period cannot measure it.
+                run != null && historyBeforeWindow && run.second <= dayOf(fromMs)
+            }
         return ListeningStats(
-            window = window,
+            period = period,
             plays = plays,
             listens = listens,
             msPlayed = msPlayed,
@@ -286,21 +351,23 @@ class ListeningStatsBuilder(
                         .thenByDescending { it.value.msPlayed }
                         .thenBy { it.value.name },
                 ).take(topLimit)
-                .map { ListeningArtist(ArtistKey(it.key), it.value.name, it.value.listens, it.value.msPlayed, it.value.tracks.size) },
+                .map {
+                    ListeningArtist(ArtistKey(it.key), it.value.name, it.value.listens, it.value.msPlayed, it.value.tracks.size, it.value.sample.id)
+                },
             topAlbums = albumTallies.entries
                 .sortedWith(
                     compareByDescending<Map.Entry<String, AlbumTally>> { it.value.listens }
                         .thenByDescending { it.value.msPlayed }
                         .thenBy { it.value.album },
                 ).take(topLimit)
-                .map { ListeningAlbum(it.key, it.value.album, it.value.artist, it.value.listens, it.value.msPlayed) },
+                .map { ListeningAlbum(it.key, it.value.album, it.value.artist, it.value.listens, it.value.msPlayed, it.value.sample.id) },
             byHour = hours.toList(),
             byWeekday = weekdays.toList(),
             bySurface = surfaces.entries.sortedWith(compareByDescending<Map.Entry<Surface, Int>> { it.value }.thenBy { it.key.name })
                 .map { it.key to it.value },
             daysListened = days.size,
             streakDays = streak,
-            streakCapped = window.days > 0 && historyBeforeWindow && streak >= window.days,
+            streakCapped = streakCapped,
             longestSessionMs = sessionMs.values.maxOrNull() ?: 0L,
             repeats = repeats,
             labelledPlays = labelledPlays,
@@ -314,19 +381,20 @@ class ListeningStatsBuilder(
     }
 
     /**
-     * Days in a row ending today. Yesterday still counts as the end of a live streak, so a streak is
-     * not reported as broken before the day's first play; a gap before that ends it.
+     * Days in a row ending today, with the local day the run began; null without one. Yesterday still
+     * counts as the end of a live streak, so a streak is not reported as broken before the day's
+     * first play; a gap before that ends it.
      */
-    private fun streak(): Int {
-        if (days.isEmpty()) return 0
+    private fun streak(): Pair<Int, Long>? {
+        if (days.isEmpty()) return null
         val today = dayOf(nowMs)
-        var day = if (today in days) today else if (today - 1 in days) today - 1 else return 0
+        var day = if (today in days) today else if (today - 1 in days) today - 1 else return null
         var count = 0
         while (day in days) {
             count++
             day--
         }
-        return count
+        return count to day + 1
     }
 
     companion object {
