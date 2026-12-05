@@ -43,6 +43,8 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.okhttp)
+            // The tests open real databases; see the exclusion on :shared below.
+            implementation(libs.sqlite.jdbc)
         }
         // Code for Android and desktop alike that needs the JVM itself (sockets, the platform cipher):
         // TV pairing. Upstream's :shared has the same source set for the same reason.
@@ -74,7 +76,12 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.components.resources)
             implementation(libs.runtime)
-            implementation(project(":shared"))
+            // Without upstream's whole SQLite jar, as desktopApp itself takes :shared. The desktop
+            // app packs its own copy with one platform's native library, and its release check
+            // fails when a second copy brings every platform's (seen on the first Windows test build).
+            implementation(project(":shared")) {
+                exclude(group = "org.xerial", module = "sqlite-jdbc")
+            }
             api("app.turtleplayer:turtle-events")
             api("app.turtleplayer:turtle-search")
             api("app.turtleplayer:turtle-taste")
