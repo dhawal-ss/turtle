@@ -229,17 +229,19 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
   signs for a year.
 - No CarPlay: it needs a CarPlay audio entitlement granted by Apple, which re-signed sideloads cannot
   carry.
-- No in-app updates yet: `LatestRelease.kt` still points at Metrolist's releases (allowed by
-  `check-release-endpoints.sh`), and the bundle id is still `com.metrolist.MetrolistApp`. Both need
-  hook lines before an iOS release.
-- The Shell does not run on iOS yet: `turtle-bridge` and `turtle-ui` build for Android and the
-  desktop JVM only, so nothing fills `TurtleUiSlots` there and an IPA built today shows upstream's
-  screens under Turtle's icon. The port is iOS targets for both modules (and the engines), iOS
-  versions of what they have per platform today (the database driver, files, pickers), and one
-  hook line where the iOS app starts. It can only be compiled on a Mac or a macOS runner.
-- Turtle ships no IPA today. When iOS enters scope, add an `ios` job to `turtle-release.yml` that
-  reuses `reusable-ios-build.yml`, and publish a Turtle-branded AltStore/SideStore source in place of
-  the Metrolist one that `scripts/generate_altstore_source.py` writes.
+- No in-app updates: `LatestRelease.kt` still points at Metrolist's releases (allowed by
+  `check-release-endpoints.sh`), so Turtle's iOS start (`TurtleIos.kt`) keeps upstream's iOS update
+  notice switched off. A notice that reads Turtle's releases is still to write.
+- The app is upstream's Xcode project with Turtle's framework: `turtle/scripts/build-ios.sh` copies
+  `iosApp/` into `build/` and, in the copy, points it at the framework `:turtle-ui` builds and sets
+  the name (Turtle), the id (`app.turtleplayer`) and the version from `branding.properties`. No
+  hook line is spent on it. The engines, the bridge and Shell compile for iOS on GitHub's Mac
+  (`turtle-ios.yml`), and the engines pass their tests on the simulator. As of 5 Dec 2026 the app
+  itself has not been built or run: the first device link ran out of memory on the 7 GB runner,
+  and the job now uses the 14 GB one. Nothing has run on a simulator, an iPhone or an iPad.
+- Turtle ships no IPA today. For a release, add an `ios` job to `turtle-release.yml` that runs
+  `build-ios.sh`, and publish a Turtle-branded AltStore/SideStore source in place of the Metrolist
+  one that `scripts/generate_altstore_source.py` writes.
 
 ### Test builds for every platform
 
@@ -253,7 +255,7 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | Windows | `Turtle-windows-x64.zip` | Unzip and run |
 | macOS | `Turtle-macos-arm64.dmg` (Apple Silicon) and `Turtle-macos-x64.dmg` (Intel), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
-| iOS | Nothing yet | The targets are declared but no iOS code is written or built; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
+| iOS | Nothing yet | The code compiles for iOS; the app has not been built or run; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 
 On macOS and Linux the app and its window are still named Metrolist in places, as on Windows (the
 rename is in the table below). A signed release still goes through `turtle-release.yml`, which
