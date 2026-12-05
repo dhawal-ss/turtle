@@ -11,7 +11,7 @@ the procedure. Owner decisions behind it: 23 Nov 2026 (roadmap step 5b).
 | Release repository (`dhawal-ss/turtle-player`) | `turtle/bridge/.../TurtleRelease.kt` | Both in-app updaters read it (HOOKS.md #64, #65) |
 | Release notes | `turtle/docs/changelog.md` | One `## <version>` section per release |
 | Build and draft release | `.github/workflows/turtle-release.yml` | Runs on a `v*.*.*` tag |
-| Pinned Android signing certificate | `turtle/release/signing-cert.sha256` | Create it with the first release (below) |
+| Pinned Android signing certificate | `turtle/release/signing-cert.sha256` | Create it before the first release (below) |
 
 How the values reach the apps:
 
@@ -43,10 +43,17 @@ How the values reach the apps:
    - Optional: `LASTFM_API_KEY`, `LASTFM_SECRET`, `LYPRIO_BASE_URL`, `LYPRIO_HMAC_KEY`. Without them
      Last.fm scrobbling and Lyprio lyrics build with empty keys and do not work. Upstream's keys
      belong to Metrolist; ask before reusing them.
-4. **Pin the certificate.** After the first release builds, run
-   `apksigner verify --print-certs androidApp-release.apk`, and commit the `SHA-256 digest` line's
-   value to `turtle/release/signing-cert.sha256`. From then on the workflow fails if an APK is
-   signed by any other key.
+   - `TURTLE_SYNC_TOKEN`: a fine-grained personal access token on `dhawal-ss/turtle-player` with
+     Contents, Pull requests and Workflows set to read and write (or a GitHub App token with the same
+     permissions). Only `turtle-upstream-sync.yml` uses it: the default token cannot push upstream's
+     workflow files to `upstream-mirror`, and a PR it opens runs no checks. Until it is set, the sync
+     fails with an error naming it, and releases fail the upstream freshness check (below).
+4. **Pin the certificate before the first tag.** From the offline key, run
+   `keytool -list -v -keystore turtle-release.jks -alias turtle` and copy the value of the `SHA256:`
+   line (colons, spaces and case don't matter: the workflow strips them) into
+   `turtle/release/signing-cert.sha256`, then commit it. The workflow refuses to build without the
+   pin, and fails when the APK's certificate differs from it. To check a built APK by hand:
+   `apksigner verify --print-certs androidApp-release.apk` (the `SHA-256 digest` line).
 
 ### Signing custody
 
@@ -62,22 +69,26 @@ How the values reach the apps:
 ## Cutting a release
 
 1. Merge upstream first: unless every `upstream-mirror` commit is merged, the workflow refuses a
-   release whose newest upstream commit is more than seven days old (`turtle/FORK.md`). For an
-   urgent fix, set the repository variable
+   release whose newest upstream commit is more than seven days old (`turtle/FORK.md`). It also
+   refuses a release when there is no `upstream-mirror` branch (`TURTLE_SYNC_TOKEN` not set, or the
+   sync never ran). For an urgent fix, set the repository variable
    `TURTLE_ALLOW_STALE_UPSTREAM=true`, and clear it afterwards.
 2. In one commit on `main`:
    - raise `version` in `turtle/branding.properties` (semantic versioning);
    - raise `androidVersionCode` by 1 (it must grow with every release, rollbacks included);
    - add a `## <version>` section at the top of `turtle/docs/changelog.md`, including the upstream
      Metrolist version the release is built on.
-3. Run the checks locally: `./gradlew -p turtle/engines check`, `./gradlew :turtle-bridge:desktopTest`
-   (includes `TurtleReleaseTest`, which checks the changelog section and the identity values) and
-   `bash turtle/scripts/check-release-endpoints.sh`.
+3. Run the checks locally: `./gradlew -p turtle/engines check`,
+   `./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest` (the bridge tests include
+   `TurtleReleaseTest`, which checks the changelog section, the identity values and the privacy
+   policy link) and `bash turtle/scripts/check-release-endpoints.sh`. Turtle verify runs the same on
+   every push to `main`.
 4. Tag and push: `git tag v<version> && git push origin v<version>`.
 5. `turtle-release.yml` checks that the tag is `v<version>`, that `androidVersionCode` is higher than in
    every earlier Turtle tag (upstream's own `v*` tags, which have no `branding.properties`, are
    ignored), that the changelog has the section, that `TurtleRelease.REPOSITORY` is this
-   repository, and that the updaters point at Turtle. It then runs the engine and bridge tests,
+   repository, that the signing certificate is pinned, that the upstream merge is fresh, and that the
+   updaters point at Turtle. It then runs the engine, bridge and Shell tests,
    builds the signed APK (checking its app id, version and certificate) and the Windows zip, writes
    `SHA256SUMS` and creates a **draft** release.
 6. Download the draft's assets, install them (Android over the previous release; Windows over the
@@ -85,6 +96,25 @@ How the values reach the apps:
 
 Drafts are invisible to the updaters (GitHub's unauthenticated releases API leaves them out), so
 nothing reaches users before step 6.
+
+## Continuous checks
+
+`.github/workflows/turtle-verify.yml` ("Turtle verify") runs on every push to `main`, on every PR
+(the daily upstream sync PR included) and by hand:
+
+- **hook-ledger**: the hook guard's self-test (`turtle/scripts/test-check-hooks.sh`), then
+  `turtle/scripts/check-hooks.sh` against the push's previous commit or the PR's base. Upstream
+  merge commits and upstream's own commits are skipped by content (no `turtle/` tree), not by branch
+  name.
+- **release-endpoints**: `turtle/scripts/check-release-endpoints.sh`.
+- **engines**: `./gradlew -p turtle/engines check` (engine tests and golden sets).
+- **desktop**: `./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest :desktopApp:compileKotlinJvm`,
+  with the test reports and Shell's screenshots kept as an artifact.
+- **android**: `./gradlew :androidApp:compileDebugKotlin`.
+
+The daily `turtle-upstream-sync.yml` keeps one rolling `sync/upstream` branch and PR (see
+`turtle/FORK.md`). It needs `TURTLE_SYNC_TOKEN` (one-time setup, step 3) and fails, listing the
+conflicted files, when upstream does not merge cleanly.
 
 ## Rolling back means rolling forward
 
@@ -186,7 +216,49 @@ carries over the opt-in: it drops `sentryEnabled` and `desktopPendingOnboardingS
 copied settings. Listeners migrated before that keep their copied choice and can turn it off there.
 The first-run consent page is still upstream's and reads "Help improve Turtle" without naming
 Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry project needs its own DSN
-(two upstream lines) and is a separate owner decision.
+(two upstream lines) and is a separate owner decision. What Turtle sends where is in
+[Turtle's privacy policy](privacy.md).
+
+### iOS: sideloaded IPA only
+
+- iOS ships only as an unsigned IPA that the listener installs with SideStore, AltStore, iloader or
+  any sideloading tool they like. The App Store is not a goal: a YouTube client with downloads falls
+  under App Review guideline 5.2.3.
+- With a free Apple ID, the app must be re-signed every 7 days, at most 3 sideloaded apps can be
+  active on a device, and iOS 16 or later needs Developer Mode turned on. A paid developer account
+  signs for a year.
+- No CarPlay: it needs a CarPlay audio entitlement granted by Apple, which re-signed sideloads cannot
+  carry.
+- No in-app updates yet: `LatestRelease.kt` still points at Metrolist's releases (allowed by
+  `check-release-endpoints.sh`), and the bundle id is still `com.metrolist.MetrolistApp`. Both need
+  hook lines before an iOS release.
+- The Shell does not run on iOS yet: `turtle-bridge` and `turtle-ui` build for Android and the
+  desktop JVM only, so nothing fills `TurtleUiSlots` there and an IPA built today shows upstream's
+  screens under Turtle's icon. The port is iOS targets for both modules (and the engines), iOS
+  versions of what they have per platform today (the database driver, files, pickers), and one
+  hook line where the iOS app starts. It can only be compiled on a Mac or a macOS runner.
+- Turtle ships no IPA today. When iOS enters scope, add an `ios` job to `turtle-release.yml` that
+  reuses `reusable-ios-build.yml`, and publish a Turtle-branded AltStore/SideStore source in place of
+  the Metrolist one that `scripts/generate_altstore_source.py` writes.
+
+### Test builds for every platform
+
+`.github/workflows/turtle-builds.yml` builds Turtle for trying on a device, without a tag or any
+secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the run for 14 days.
+
+| Platform | What the run gives | To install |
+| --- | --- | --- |
+| Android phones and tablets | `Turtle-android.apk`, the benchmark build, signed with the runner's debug key | Sideload it. It will not install over a copy signed with another key; uninstall that first |
+| Android TV | The same APK: it has a TV launcher entry and banner | `adb install`, or a file manager on the TV. The Shell has a lean TV layout of its own (a rail of Playing, Home, Search, Library, Explore and Settings; three actions per page; a Now Playing that rests into a picture). What it leaves out and what was tested are in the 4 Dec 2026 readiness notes. Settings, Recommendations, TV layout forces it on any Android device |
+| Windows | `Turtle-windows-x64.zip` | Unzip and run |
+| macOS | `Turtle-macos-arm64.dmg` (Apple Silicon) and `Turtle-macos-x64.dmg` (Intel), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
+| Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
+| iOS | Nothing yet | The targets are declared but no iOS code is written or built; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
+
+On macOS and Linux the app and its window are still named Metrolist in places, as on Windows (the
+rename is in the table below). A signed release still goes through `turtle-release.yml`, which
+builds Android and Windows only; add macOS and Linux jobs there once a test build of each has been
+run on a real machine.
 
 ## Deliberately not done (yet)
 
@@ -196,5 +268,5 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
 | Windows installer and in-app installation | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |
-| iOS (`LatestRelease.kt`) | Out of the pilot's scope; the endpoint check allows it |
+| iOS builds and updates | Sideloaded IPA only, not built yet; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 | Android `turtle.db` export and import | Roadmap area 5 |
