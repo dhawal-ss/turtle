@@ -53,6 +53,8 @@ replace "$work/iosApp/Configuration/Info.plist" '<string>metrolist-auth</string>
 replace "$work/iosApp/Configuration/Info.plist" '<key>NSAppTransportSecurity</key>' '<key>NSLocalNetworkUsageDescription</key>
     <string>Turtle uses your home network only to sign in Turtle on a TV whose code you scanned.</string>
     <key>NSAppTransportSecurity</key>'
+# Turtle is not the app for Metrolist's web links. (Only a signed build carries this at all.)
+replace "$work/iosApp/Configuration/iosApp.entitlements" '<string>applinks:metrolist.cc</string>' ''
 # Name, id and version.
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_NAME = Metrolist' "PRODUCT_NAME = $app_name"
 replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id"
@@ -60,6 +62,10 @@ replace "$work/iosApp/Configuration/Info.plist" '<string>Metrolist</string>' "<s
 replace "$work/iosApp/Configuration/Info.plist" '<string>METROLIST_VERSION</string>' "<string>$version</string>"
 
 if [[ "$mode" == "simulator" ]]; then
+  # Signed to run locally ("-"), which needs no account. Built without signing, the app has no
+  # entitlements, the keychain refuses it (error -34018), and upstream's settings stop the app at
+  # launch (seen on the first simulator run, 5 Dec 2026). The IPA below stays unsigned: the
+  # sideloading tool signs it, with the person's own Apple ID.
   echo "build-ios: building $app_name $version ($bundle_id) for the simulator"
   xcodebuild build \
     -project "$work/iosApp/iosApp.xcodeproj" \
@@ -67,8 +73,9 @@ if [[ "$mode" == "simulator" ]]; then
     -configuration Debug \
     -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "$work/DerivedData" \
-    CODE_SIGNING_ALLOWED=NO \
-    CODE_SIGN_IDENTITY="" \
+    CODE_SIGNING_ALLOWED=YES \
+    CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGN_IDENTITY=- \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
     COMPILER_INDEX_STORE_ENABLE=NO
@@ -76,6 +83,7 @@ if [[ "$mode" == "simulator" ]]; then
   [[ -n "$app" && -d "$app" ]] || { echo "build-ios: the build left no .app" >&2; exit 1; }
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == "$bundle_id" ]]
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" == "$version" ]]
+  codesign -d --entitlements - "$app" 2>&1 | head -n 40 || true
   rm -rf "$dist/$app_name.app"
   cp -R "$app" "$dist/$app_name.app"
   echo "build-ios: $dist/$app_name.app"
