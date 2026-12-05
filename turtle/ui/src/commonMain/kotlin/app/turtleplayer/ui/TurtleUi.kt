@@ -39,7 +39,10 @@ object TurtleUi {
         TurtleUiSlots.search = { ShellSearch(it) }
         TurtleUiSlots.miniPlayer = { ShellMiniPlayer(it) }
         TurtleUiSlots.player = { ShellNowPlaying(it) }
-        TurtleUiSlots.navigation = { ShellNavigation(it) }
+        TurtleUiSlots.navigation = {
+            ShellNavigation(it)
+            app.turtleplayer.ui.screens.ShellUpdateNotice()
+        }
         TurtleUiSlots.desktopPlayerBar = { ShellDesktopPlayerBar(it) }
         // Shell is dark only: upstream's chrome (desktop title bar, window background, caption buttons)
         // takes Shell's scheme even when the OS is light, so no light frame shows around Shell.

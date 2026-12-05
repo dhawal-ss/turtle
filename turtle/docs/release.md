@@ -229,16 +229,21 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
   signs for a year.
 - No CarPlay: it needs a CarPlay audio entitlement granted by Apple, which re-signed sideloads cannot
   carry.
-- No in-app updates: `LatestRelease.kt` still points at Metrolist's releases (allowed by
-  `check-release-endpoints.sh`), so Turtle's iOS start (`TurtleIos.kt`) keeps upstream's iOS update
-  notice switched off. A notice that reads Turtle's releases is still to write.
+- No in-app updates, only a notice. `LatestRelease.kt` still points at Metrolist's releases (allowed
+  by `check-release-endpoints.sh`), so Turtle's iOS start (`TurtleIos.kt`) keeps upstream's iOS
+  update notice switched off. Turtle's own (`TurtleUpdateCheck`, `ShellUpdateNotice`) reads Turtle's
+  latest release at start, at most once an hour, and offers it once per version, only when it is
+  newer and carries an `.ipa`; "Open releases" opens Turtle's releases page and nothing else. Tested
+  on the desktop, not run on a device, and silent until a release carries an IPA.
 - The app is upstream's Xcode project with Turtle's framework: `turtle/scripts/build-ios.sh` copies
   `iosApp/` into `build/` and, in the copy, points it at the framework `:turtle-ui` builds and sets
   the name (Turtle), the id (`app.turtleplayer`) and the version from `branding.properties`. No
   hook line is spent on it. The engines, the bridge and Shell compile for iOS on GitHub's Mac
   (`turtle-ios.yml`), and the engines pass their tests on the simulator. As of 5 Dec 2026 the app
   itself has not been built or run: the first device link ran out of memory on the 7 GB runner,
-  and the job now uses the 14 GB one. Nothing has run on a simulator, an iPhone or an iPad.
+  and the second, on the 14 GB one, was still linking when it reached its time limit. The job now
+  keeps its library caches between runs and allows the link five hours. Nothing has run on a
+  simulator, an iPhone or an iPad.
 - Turtle ships no IPA today. For a release, add an `ios` job to `turtle-release.yml` that runs
   `build-ios.sh`, and publish a Turtle-branded AltStore/SideStore source in place of the Metrolist
   one that `scripts/generate_altstore_source.py` writes.
