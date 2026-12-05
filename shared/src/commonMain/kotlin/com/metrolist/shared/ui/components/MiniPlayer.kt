@@ -133,6 +133,7 @@ fun MiniPlayer(
     isActive: Boolean = true,
     playbackEnabled: Boolean = true,
 ) {
+    com.metrolist.shared.turtle.TurtleUiSlots.miniPlayer?.let { return it(com.metrolist.shared.turtle.MiniPlayerSlot(modifier, onExpand)) } // Turtle: HOOKS.md #75
     val haptics = rememberMetrolistHaptics()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = isActive && lifecycleState == Lifecycle.State.RESUMED

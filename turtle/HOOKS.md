@@ -19,9 +19,9 @@ with Turtle DJ on 22 Nov 2026);
 every further screen takeover goes
 through `shared/.../turtle/TurtleUiSlots.kt` as a single line with fully qualified names, so it
 needs no import lines.)
-Current total: **88** hook lines (the sum of the Lines column below; it read 69 while #60 sat
+Current total: **90** hook lines (the sum of the Lines column below; it read 69 while #60 sat
 outside the table, #61 was added 23 Nov 2026 with the owner's approval, and #63 to #71 added 14 the
-same day for release identity, #72 for the listening page on 29 Nov 2026, #73 for the themes button in the phone's top bar on 4 Dec 2026, at the owner's request, and #74 for the TV's floating buttons the same day, with the owner's yes), plus about 160 lines
+same day for release identity, #72 for the listening page on 29 Nov 2026, #73 for the themes button in the phone's top bar on 4 Dec 2026, at the owner's request, and #74 for the TV's floating buttons the same day, with the owner's yes, and #75 and #76 for the iPhone and iPad app on 5 Dec 2026, with the owner's yes, which fills the budget), plus about 160 lines
 of behavior patches below (#15 amended 29 Nov and 1 Dec 2026, #17 amended 29 Nov 2026). Behavior patches do not count toward the hook budget.
 
 Paths below abbreviate `androidApp/src/main/kotlin/com/metrolist/android/` as `android/`,
@@ -95,6 +95,8 @@ Paths below abbreviate `androidApp/src/main/kotlin/com/metrolist/android/` as `a
 | 72 | `shared/ui/screens/StatisticsScreen.kt` | 1 | First line: `TurtleUiSlots.statisticsPage?.let { return it(StatisticsPageSlot(onNavigateBack, modifier, bottomContentPadding)) }`, fully qualified, no imports | Shell's listening page replaces upstream's statistics screen on every platform and from every way in (the account menu on phones, the sidebar on desktop). Turtle's own event log records what upstream's history table does not — skips, how much of a song was heard, where a play came from, sessions, and imported Spotify, Last.fm and ListenBrainz history — so a second page beside upstream's would show two different sets of figures for the same listening. Both platforms' stats screens render this one shared composable, so one line covers them all; each still runs its own history load before the slot returns (Android's `StatsViewModel`, desktop's `StatsScreen`), which is one read per open and nothing while the page is closed. Upstream's share-as-image is not carried over yet | Product designer |
 | 73 | `androidApp/.../ui/MetrolistApp.kt` | 1 | First line of `topBarActions`: `TurtleUiSlots.homeTopBarAction?.takeIf { navigationState.topLevelRoute == Screen.Home }?.let { a -> TopBarIconButton(floating = useFloatingTopBar, onClick = a.onClick, modifier = a.modifier()) { Icon(a.icon, contentDescription = a.label(), modifier = Modifier.size(24.dp)) } }`, fully qualified, no imports. Amended 4 Dec 2026 (same line): `modifier = a.modifier()` | The themes (palette) button sits in the phone's Home top bar, before History and the account, where the product owner asked for it on 4 Dec 2026; it was in Home's filter-chip row. The bar is upstream's, so Shell hands it an icon, a label and a tap; upstream's own button draws it. Desktop has no such bar and keeps the button beside the chips. The amendment lets Shell put a focus handle and its focus ring on the button, so on a TV Up from the top of Home reaches the bar (themes, History, the account) with the remote | Product owner |
 | 74 | `androidApp/.../ui/MetrolistApp.kt` | 1 | `floatingActionsBottomInset`: `derivedStateOf { calculateFloatingActionsBottomInset() }` becomes `derivedStateOf { if (TurtleUiSlots.floatingActionsHidden?.invoke() == true) 10_000.dp else calculateFloatingActionsBottomInset() }`, fully qualified | Upstream forces its floating buttons to show on a TV (new playlist on Library, identify a song on Search), where Shell's pages hold the remote's focus and it cannot reach them. This inset is the one value all of them are placed by, so one line moves them out of view on Shell's TV layout instead of one line per screen; phones are unchanged. Owner approved the hook on 4 Dec 2026 | TV lead |
+| 75 | `shared/.../ui/components/MiniPlayer.kt` | 1 | First line of `MiniPlayer`: `TurtleUiSlots.miniPlayer?.let { return it(MiniPlayerSlot(modifier, onExpand)) }`, fully qualified | Shell's mini player on iPhone and iPad. This shared `MiniPlayer` is called only by upstream's iOS root (`MobileApp`); Android's own `MiniPlayer` has #25. Owner approved the hook on 5 Dec 2026 | iOS lead |
+| 76 | `shared/src/iosMain/.../playback/IosPlaybackController.kt` | 1 | End of `loadRadioRecommendations`: `)` becomes `)?.let { TurtleUiSlots.rankRadio?.invoke(it, seedSongId, recommendationsSongsOnly) ?: it }`, fully qualified | Taste ranking of radio pages on iPhone and iPad, as #10 and #11 do on Android and desktop. The iOS player is in `:shared`, which cannot see the bridge, so the call goes through a slot that `TurtleIos.kt` fills. Owner approved the hook on 5 Dec 2026 | iOS lead |
 
 ## Behavior patches
 
@@ -128,7 +130,7 @@ muted taste clusters need ranking and are not applied then.
 ## Planned hooks (not yet applied)
 
 App identity (#63), the update channel (#64, #65) and the desktop data folder (#66 to #70) were
-applied on 23 Nov 2026. Deferred, with 2 lines left under the budget of 90 (see
+applied on 23 Nov 2026. Deferred, with no lines left under the budget of 90 (see
 `turtle/docs/release.md`):
 
 | Seam | Upstream location | Why deferred |
