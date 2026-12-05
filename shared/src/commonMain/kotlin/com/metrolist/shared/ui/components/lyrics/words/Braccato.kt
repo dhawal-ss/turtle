@@ -40,12 +40,10 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -218,6 +216,7 @@ private fun buildBraccatoStatics(
             val timeWhereStart = { v: Float -> sd * (v - SWIPE_START_FROM) / (SWIPE_START_TO - SWIPE_START_FROM) }
             out.begin[i] = timeWhereEnd(index.toFloat() / letters).coerceIn(0f, sd)
             out.finish[i] = timeWhereStart((index + 1f) / letters).coerceIn(0f, sd)
+            out.lineEndMs = max(out.lineEndMs, (startMs + braccatoSwipeCompletionElapsedMs(animationDur)).toLong())
         }
 
         if (kind == KIND_LETTER) {
@@ -275,6 +274,14 @@ private fun buildBraccatoStatics(
         out.groupCx[i] = if (e != null) (e[0] + e[1]) / 2f else statics.baseX[i] + clusters[i].width / 2f
     }
     return out
+}
+
+internal fun braccatoSwipeCompletionElapsedMs(animationDurMs: Float): Float {
+    val swipeDur = animationDurMs * SWIPE_DURATION_RATIO
+    if (swipeDur <= 0f) return 0f
+    val lead = animationDurMs * SWIPE_LEAD_RATIO
+    val finish = (swipeDur * (1f - SWIPE_START_FROM) / (SWIPE_START_TO - SWIPE_START_FROM)).coerceIn(0f, swipeDur)
+    return max(0f, finish - lead)
 }
 
 private fun braccatoEdge(
@@ -366,8 +373,8 @@ internal fun BraccatoWordAnimation(
         val widthPx = constraints.maxWidth
         if (widthPx <= 0) return@BoxWithConstraints
 
-        val formattedMainText =
-            rememberFormattedMainText(
+        val lineLayout =
+            rememberWordLineLayout(
                 mainText = mainText,
                 words = words,
                 romanizedWords = romanizedWords,
@@ -376,68 +383,28 @@ internal fun BraccatoWordAnimation(
                 lyricStyle = lyricStyle,
                 textMeasurer = textMeasurer,
                 widthPx = widthPx,
-            )
-
-        val textLayoutResult =
-            remember(formattedMainText, lyricStyle, widthPx) {
-                textMeasurer.measure(
-                    text = AnnotatedString(formattedMainText),
-                    style = lyricStyle,
-                    softWrap = true,
-                    constraints = Constraints(minWidth = widthPx, maxWidth = widthPx),
-                )
-            }
-
-        val metrics = remember(textLayoutResult) { WordLineMetrics(textLayoutResult) }
-        val lineCount = metrics.lineCount
-        val lineLefts = metrics.lineLefts
-        val lineRights = metrics.lineRights
-        val lineStarts = metrics.lineStarts
-        val lineWidths = metrics.lineWidths
-        val totalWidth = metrics.totalWidth
-        val lineIsRtl = metrics.lineIsRtl
-        val lineBaselines = metrics.lineBaselines
-        val lineBottoms = metrics.lineBottoms
-
-        val alignedSyllables =
-            remember(words, formattedMainText) { alignSyllablesForFormatting(words, formattedMainText) }
-
-        val romanClusters =
-            rememberRomanClusters(
-                showSyllableRomanization = showSyllableRomanization,
-                alignedSyllables = alignedSyllables,
-                romanizedWords = romanizedWords,
-                romanizedText = romanizedText,
-                mainText = formattedMainText,
-                textLayoutResult = textLayoutResult,
-                textMeasurer = textMeasurer,
-                lyricStyle = lyricStyle,
                 expressiveAccent = expressiveAccent,
-            )
-        val hasSyllableRomanization = showSyllableRomanization && romanClusters.isNotEmpty()
-        val lineExtraHeight =
-            remember(hasSyllableRomanization, fontSizePx) {
-                if (hasSyllableRomanization) (fontSizePx * 1.05f) else 0f
-            }
-
-        val reconstructedWords =
-            remember(alignedSyllables, formattedMainText) {
-                reconstructWords(alignedSyllables, formattedMainText)
-            }
-
-        val charPositionMaps =
-            rememberCharXMap(
-                mainText = formattedMainText,
-                textLayoutResult = textLayoutResult,
-                lineCount = lineCount,
-                lineIsRtl = lineIsRtl,
-                lineStarts = lineStarts,
-                alignedSyllables = alignedSyllables,
-                romanClusters = romanClusters,
+                fontSizePx = fontSizePx,
                 alignment = alignment,
             )
-        val charXMap = charPositionMaps.charXMap
-        val romanStartShift = charPositionMaps.romanStartShift
+        val formattedMainText = lineLayout.formattedMainText
+        val textLayoutResult = lineLayout.textLayoutResult
+        val lineCount = lineLayout.metrics.lineCount
+        val lineLefts = lineLayout.metrics.lineLefts
+        val lineRights = lineLayout.metrics.lineRights
+        val lineStarts = lineLayout.metrics.lineStarts
+        val lineWidths = lineLayout.metrics.lineWidths
+        val totalWidth = lineLayout.metrics.totalWidth
+        val lineIsRtl = lineLayout.metrics.lineIsRtl
+        val lineBaselines = lineLayout.metrics.lineBaselines
+        val lineBottoms = lineLayout.metrics.lineBottoms
+        val alignedSyllables = lineLayout.alignedSyllables
+        val romanClusters = lineLayout.romanClusters
+        val hasSyllableRomanization = lineLayout.hasSyllableRomanization
+        val lineExtraHeight = lineLayout.lineExtraHeight
+        val reconstructedWords = lineLayout.reconstructedWords
+        val charXMap = lineLayout.charPositionMaps.charXMap
+        val romanStartShift = lineLayout.charPositionMaps.romanStartShift
 
         val sylBounds =
             remember(alignedSyllables, charXMap, textLayoutResult, formattedMainText) {

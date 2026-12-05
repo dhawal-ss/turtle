@@ -17,6 +17,38 @@ import kotlin.test.assertFalse
 
 class LegacyBackupConversionTest {
     @Test
+    fun conversionKeepsVersionThirteenArtistEdits() =
+        runBlocking {
+            val directory = Files.createTempDirectory("edited-artist-conversion").toFile()
+            try {
+                val legacy = directory.resolve("legacy.db")
+                val current = directory.resolve("current.db")
+                createHistoricalLibrary(legacy.path, 38, JdbcSQLiteDriver())
+                val database = getDatabaseBuilder(current).build()
+                try {
+                    database.dao().eventCount().first()
+                } finally {
+                    database.close()
+                }
+                JdbcSQLiteDriver().open(legacy.path).use { connection ->
+                    listOf(
+                        "INSERT INTO song (id, title, duration, liked, totalPlayTime) VALUES ('remote', 'Untouched', 200, 0, 0)",
+                        "INSERT INTO artist (id, name, lastUpdateTime, isLocal) VALUES " +
+                            "('LAedited1', 'Boards of Canada', 0, 1), ('LAedited2', 'Guest', 0, 1), ('UCchannel', 'Channel', 0, 0)",
+                        "INSERT INTO song_artist_map VALUES ('song', 'LAedited2', 1), ('song', 'LAedited1', 0), ('remote', 'UCchannel', 0)",
+                    ).forEach(connection::execSQL)
+                }
+                JdbcSQLiteDriver().open(current.path).use { connection ->
+                    copyLegacyBackupTables(connection, legacy.path, 38)
+                    assertEquals(listOf("Boards of Canada, Guest"), connection.texts("SELECT customArtist FROM song WHERE id = 'song'"))
+                    assertEquals(listOf("1"), connection.texts("SELECT COUNT(*) FROM song WHERE id = 'remote' AND customArtist IS NULL"))
+                }
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
     fun conversionRemovesDanglingChildrenAndKeepsLibraryData() =
         runBlocking {
             val directory = Files.createTempDirectory("orphan-backup-conversion").toFile()
@@ -100,6 +132,62 @@ class LegacyBackupConversionTest {
                         }
                         connection.prepare("PRAGMA foreign_key_check").use { assertFalse(it.step()) }
                     }
+                }
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun conversionNormalizesHistoricalTextBooleans() =
+        runBlocking {
+            val directory = Files.createTempDirectory("boolean-backup-conversion").toFile()
+            try {
+                val legacy = directory.resolve("legacy.db")
+                val current = directory.resolve("current.db")
+                createHistoricalLibrary(legacy.path, 58, JdbcSQLiteDriver())
+                val database = getDatabaseBuilder(current).build()
+                try {
+                    database.dao().eventCount().first()
+                } finally {
+                    database.close()
+                }
+                JdbcSQLiteDriver().open(legacy.path).use { connection ->
+                    listOf(
+                        "UPDATE song SET explicit = 'false', isLocal = 'false', romanizeLyrics = 'true', " +
+                            "isDownloaded = 'true', isUploaded = 'true', isVideo = 'true', isEpisode = 'true', isCached = 'true'",
+                        "INSERT INTO song (id, title, duration, liked, totalPlayTime, romanizeLyrics) VALUES ('numeric', 'Numeric flags', 120, 0, 0, 0)",
+                        "INSERT INTO artist (id, name, lastUpdateTime, isLocal, isPodcastChannel) VALUES ('artist', 'Saved artist', 0, 'true', 'false')",
+                        "INSERT INTO album (id, title, songCount, duration, lastUpdateTime, explicit, isLocal, isUploaded) " +
+                            "VALUES ('album', 'Saved album', 1, 240, 0, 'true', 'false', 'true')",
+                        "UPDATE playlist SET isEditable = 'true', isLocal = 'false', isAutoSync = 'true'",
+                        "UPDATE lyrics SET translationNotNeeded = 'false', isUserSelected = 'true' WHERE id = 'song'",
+                        "UPDATE event SET remoteSynced = 'true'",
+                    ).forEach(connection::execSQL)
+                }
+                JdbcSQLiteDriver().open(current.path).use { connection ->
+                    copyLegacyBackupTables(connection, legacy.path, 58)
+                    validateBackupDatabase(connection)
+                    assertEquals(
+                        listOf("0,0,1,1,1,1,1,1"),
+                        connection.texts(
+                            "SELECT explicit || ',' || isLocal || ',' || romanizeLyrics || ',' || isDownloaded || ',' || " +
+                                "isUploaded || ',' || isVideo || ',' || isEpisode || ',' || isCached FROM song WHERE id = 'song'",
+                        ),
+                    )
+                    assertEquals(listOf("0"), connection.texts("SELECT romanizeLyrics FROM song WHERE id = 'numeric'"))
+                    assertEquals(listOf("1,0"), connection.texts("SELECT isLocal || ',' || isPodcastChannel FROM artist"))
+                    assertEquals(listOf("1,0,1"), connection.texts("SELECT explicit || ',' || isLocal || ',' || isUploaded FROM album"))
+                    assertEquals(
+                        listOf("1,0,1"),
+                        connection.texts("SELECT isEditable || ',' || isLocal || ',' || isAutoSync FROM playlist"),
+                    )
+                    assertEquals(
+                        listOf("0,1"),
+                        connection.texts("SELECT translationNotNeeded || ',' || isUserSelected FROM lyrics WHERE id = 'song'"),
+                    )
+                    assertEquals(listOf("1"), connection.texts("SELECT remoteSynced FROM event"))
+                    assertEquals(listOf("song"), connection.texts("SELECT songId FROM playlist_song_map WHERE playlistId = 'playlist'"))
                 }
             } finally {
                 directory.deleteRecursively()

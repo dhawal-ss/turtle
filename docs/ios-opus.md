@@ -4,7 +4,7 @@
 
 iOS uses AVPlayer with AAC/MP4 or remuxed Opus. The InnerTubeX pin in `gradle.properties` determines available clients and format selection. Client overrides still apply and can fail when no compatible response exists.
 
-Existing downloads and cache entries take priority over new streaming quality choices. Use an uncached song to test selection. Manual downloads request AAC without HLS or SABR. With song caching on, an Opus capture publishes the remuxed MP4 to the song cache, never the raw WebM. SABR captures remain temporary.
+Playback uses remuxed Opus only on iOS 17 and later, because AVFoundation on iOS 16 decodes that MP4 as silence. Earlier systems select AAC and reject stored files with an Opus MP4 sample entry. Rejected cache entries are removed; downloaded files are retained and bypassed. AAC downloads and cache entries still take priority over new streaming quality choices. Use an uncached song to test selection. Manual downloads request AAC without HLS or SABR. With song caching on, an Opus capture publishes the remuxed MP4 to the song cache, never the raw WebM. SABR captures remain temporary.
 
 ## Remux format
 
@@ -18,7 +18,7 @@ Use the [Opus MP4 mapping](https://www.opus-codec.org/docs/opus_in_isobmff.html)
 
 `IosPlaybackCache` validates trusted URLs, redirects, ranges, lengths and free space. SABR uses InnerTubeX's Googlevideo validation and UMP transport. Whole-file preparation has a two-minute bound and validates byte count and media duration.
 
-Opus needs a complete input before playback, limited to 32 MiB. That bounds input size, not total memory during demux/remux. AVFoundation reads ranges from the remuxed MP4 buffer. Preloads, crossfades and reloads retain capture leases; final release deletes temporary Opus files. Capture-dependent representations cannot fall back directly to native HTTPS when admission fails.
+Opus needs a complete input before playback, limited to 32 MiB. That bounds input size, not total memory during demux/remux. Demuxing retains packet offsets into the input. Remuxing allocates the final MP4 buffer after writing its header, then copies packets directly from the input without a final buffer copy. AVFoundation reads ranges from the remuxed MP4 buffer. Preloads, crossfades and reloads retain capture leases; final release deletes temporary Opus files. Capture-dependent representations cannot fall back directly to native HTTPS when admission fails.
 
 Direct capture or remux failure retries once as AAC while preserving queue, position and playback intent. Later resolutions keep AAC until another song is selected. Failed SABR preparation excludes its profile and uses client recovery. A failed replacement preserves the outgoing stream. See [attestation and SABR](innertube.md#sabr) for token and progress rules.
 

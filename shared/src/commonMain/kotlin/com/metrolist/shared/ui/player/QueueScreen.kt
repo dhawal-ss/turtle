@@ -400,6 +400,7 @@ fun QueueScreen(
     var draggingEntryKey by remember { mutableStateOf<Long?>(null) }
     val isUnlocked = !Settings.shared.isQueueLocked
     val isTv = LocalIsTv.current
+    val swipeToRemoveWhenLocked = !isDesktopPanel && !isTv && Settings.shared.swipeToRemoveFromQueue
     val queueFocusRequester = remember { FocusRequester() }
     var tvMovement by remember { mutableStateOf(TvQueueMovement()) }
     var tvSelecting by remember { mutableStateOf(hasSelection) }
@@ -673,13 +674,14 @@ fun QueueScreen(
                             ),
                     ) {
                         if (queueHeadingCount > 0) {
-                            item(key = "queue-heading") {
+                            item(key = "queue-heading", contentType = "heading") {
                                 QueueSectionHeading(stringResource(Res.string.queue))
                             }
                         }
                         itemsIndexed(
                             items = state.tracks,
                             key = { _, item -> item.uniqueKey },
+                            contentType = { _, _ -> "track" },
                         ) { index, track ->
                             val queueIndex = track.queueIndex
                             val isSelected = track.entryKey in state.selectedEntryKeys
@@ -714,9 +716,11 @@ fun QueueScreen(
                                     } else {
                                         Modifier
                                     }
+                                val canSwipeRemove = track.canRemove && !hasSelection && canControlPlayback && !isDragging
                                 QueueTrackSwipeToDismissBox(
                                     trackKey = track.uniqueKey,
-                                    enabled = isUnlocked && track.canRemove && !hasSelection && canControlPlayback && !isDragging,
+                                    enableStartToEnd = isUnlocked && canSwipeRemove,
+                                    enableEndToStart = (isUnlocked || swipeToRemoveWhenLocked) && canSwipeRemove,
                                     onDismiss = {
                                         if (canControlPlayback) {
                                             onEvent(QueueEvent.RemoveTrack(track.entryKey))
@@ -826,21 +830,24 @@ fun QueueScreen(
                         }
 
                         if (state.suggestedTracks.isNotEmpty()) {
-                            item(key = "suggested-gap") {
+                            item(key = "suggested-gap", contentType = "spacer") {
                                 Spacer(modifier = Modifier.height(3.dp))
                             }
-                            item(key = "suggested-heading") {
+                            item(key = "suggested-heading", contentType = "heading") {
                                 QueueSectionHeading(stringResource(Res.string.suggested_tracks))
                             }
                             items(
                                 items = state.suggestedTracks,
                                 key = { item -> item.uniqueKey },
+                                contentType = { "suggested-track" },
                             ) { track ->
                                 val isActive = track.entryKey == state.currentEntryKey
                                 Box {
+                                    val canSwipeRemove = track.canRemove && !hasSelection && canControlPlayback
                                     QueueTrackSwipeToDismissBox(
                                         trackKey = track.uniqueKey,
-                                        enabled = isUnlocked && track.canRemove && !hasSelection && canControlPlayback,
+                                        enableStartToEnd = isUnlocked && canSwipeRemove,
+                                        enableEndToStart = (isUnlocked || swipeToRemoveWhenLocked) && canSwipeRemove,
                                         onDismiss = {
                                             if (canControlPlayback) {
                                                 onEvent(QueueEvent.RemoveTrack(track.entryKey))
@@ -1222,7 +1229,8 @@ private fun PlaylistHeader(
 @Composable
 private fun QueueTrackSwipeToDismissBox(
     trackKey: String,
-    enabled: Boolean,
+    enableStartToEnd: Boolean,
+    enableEndToStart: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
@@ -1303,9 +1311,9 @@ private fun QueueTrackSwipeToDismissBox(
                 }
             }
         },
-        enableDismissFromStartToEnd = enabled,
-        enableDismissFromEndToStart = enabled,
-        gesturesEnabled = enabled,
+        enableDismissFromStartToEnd = enableStartToEnd,
+        enableDismissFromEndToStart = enableEndToStart,
+        gesturesEnabled = enableStartToEnd || enableEndToStart,
         onDismiss = { _ ->
             onDismiss()
         },
@@ -1505,12 +1513,17 @@ private fun TrackItem(
                             lineHeight = 20.sp,
                             letterSpacing = 0.15.sp,
                         ),
-                    maxLines = 1,
+                    maxLines = if (Settings.shared.multilineSongTitles) 3 else 1,
                     overflow = TextOverflow.Ellipsis,
                     color = contentColor,
                 )
                 Row(
-                    modifier = Modifier.height(18.dp),
+                    modifier =
+                        if (Settings.shared.multilineSongTitles) {
+                            Modifier.heightIn(min = 18.dp)
+                        } else {
+                            Modifier.height(18.dp)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MetadataIcons(track = track)

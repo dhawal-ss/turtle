@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -40,12 +41,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.metrolist.desktop.backup.DesktopAutomaticBackupScheduler
 import com.metrolist.desktop.backup.DesktopBackupRestoreManager
 import com.metrolist.desktop.spotifyimport.DesktopAmazonMusicImportFlow
 import com.metrolist.desktop.spotifyimport.DesktopAppleMusicImportFlow
@@ -57,6 +61,7 @@ import com.metrolist.desktop.state.content.LibraryContentState
 import com.metrolist.desktop.state.playback.validatedLocalMediaUrl
 import com.metrolist.desktop.utils.pickDesktopFile
 import com.metrolist.desktop.utils.saveDesktopFile
+import com.metrolist.shared.backup.AutoBackupFrequency
 import com.metrolist.shared.backup.defaultBackupFilename
 import com.metrolist.shared.backup.foreignImportMessage
 import com.metrolist.shared.backup.importForeignBackup
@@ -64,18 +69,22 @@ import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.PlaylistEntity
 import com.metrolist.shared.generated.resources.Res
-import com.metrolist.shared.generated.resources.action_backup
-import com.metrolist.shared.generated.resources.action_restore
 import com.metrolist.shared.generated.resources.app_data
-import com.metrolist.shared.generated.resources.backup_create_failed
-import com.metrolist.shared.generated.resources.backup_create_success
+import com.metrolist.shared.generated.resources.automatic_backup
+import com.metrolist.shared.generated.resources.automatic_backup_daily
+import com.metrolist.shared.generated.resources.automatic_backup_description
+import com.metrolist.shared.generated.resources.automatic_backup_frequency
+import com.metrolist.shared.generated.resources.automatic_backup_location
+import com.metrolist.shared.generated.resources.automatic_backup_monthly
+import com.metrolist.shared.generated.resources.automatic_backup_restore
+import com.metrolist.shared.generated.resources.automatic_backup_restore_desc
+import com.metrolist.shared.generated.resources.automatic_backup_restore_empty
+import com.metrolist.shared.generated.resources.automatic_backup_weekly
 import com.metrolist.shared.generated.resources.backup_created
 import com.metrolist.shared.generated.resources.backup_failed
 import com.metrolist.shared.generated.resources.backup_filename_prefix
 import com.metrolist.shared.generated.resources.backup_picker_title
 import com.metrolist.shared.generated.resources.backup_restore_busy
-import com.metrolist.shared.generated.resources.backup_restore_export_desc
-import com.metrolist.shared.generated.resources.backup_restore_import_desc
 import com.metrolist.shared.generated.resources.backup_sensitive_message
 import com.metrolist.shared.generated.resources.cancel
 import com.metrolist.shared.generated.resources.close
@@ -88,7 +97,6 @@ import com.metrolist.shared.generated.resources.foreign_import_desc
 import com.metrolist.shared.generated.resources.foreign_import_title
 import com.metrolist.shared.generated.resources.import_action_choose_file
 import com.metrolist.shared.generated.resources.import_action_start
-import com.metrolist.shared.generated.resources.import_cancel
 import com.metrolist.shared.generated.resources.import_connect_amazon_music_account
 import com.metrolist.shared.generated.resources.import_connect_apple_music_account
 import com.metrolist.shared.generated.resources.import_connect_deezer_account
@@ -101,21 +109,8 @@ import com.metrolist.shared.generated.resources.import_duplicate_playlist_skip
 import com.metrolist.shared.generated.resources.import_duplicate_playlist_title
 import com.metrolist.shared.generated.resources.import_error_details_summary
 import com.metrolist.shared.generated.resources.import_error_details_title
-import com.metrolist.shared.generated.resources.import_error_empty_input
 import com.metrolist.shared.generated.resources.import_error_empty_playlist
 import com.metrolist.shared.generated.resources.import_error_file_read_failed
-import com.metrolist.shared.generated.resources.import_error_generic
-import com.metrolist.shared.generated.resources.import_error_incomplete_source
-import com.metrolist.shared.generated.resources.import_error_load_failed
-import com.metrolist.shared.generated.resources.import_error_local_files_require_local_playlist
-import com.metrolist.shared.generated.resources.import_error_no_library_matches
-import com.metrolist.shared.generated.resources.import_error_no_tracks_recognized
-import com.metrolist.shared.generated.resources.import_error_no_tracks_to_import
-import com.metrolist.shared.generated.resources.import_error_resolution_failed
-import com.metrolist.shared.generated.resources.import_error_track_limit
-import com.metrolist.shared.generated.resources.import_error_unsupported_link
-import com.metrolist.shared.generated.resources.import_error_unsupported_playlist_entries
-import com.metrolist.shared.generated.resources.import_error_youtube_dedicated_flow
 import com.metrolist.shared.generated.resources.import_paste_amazon_hint
 import com.metrolist.shared.generated.resources.import_paste_amazon_prompt
 import com.metrolist.shared.generated.resources.import_paste_apple_music_hint
@@ -128,7 +123,6 @@ import com.metrolist.shared.generated.resources.import_paste_tidal_hint
 import com.metrolist.shared.generated.resources.import_paste_tidal_prompt
 import com.metrolist.shared.generated.resources.import_paste_youtube_hint
 import com.metrolist.shared.generated.resources.import_paste_youtube_link
-import com.metrolist.shared.generated.resources.import_playlist
 import com.metrolist.shared.generated.resources.import_playlists
 import com.metrolist.shared.generated.resources.import_playlists_notice
 import com.metrolist.shared.generated.resources.import_provider_amazon
@@ -145,9 +139,6 @@ import com.metrolist.shared.generated.resources.import_provider_tidal
 import com.metrolist.shared.generated.resources.import_provider_tidal_desc
 import com.metrolist.shared.generated.resources.import_provider_youtube
 import com.metrolist.shared.generated.resources.import_provider_youtube_desc
-import com.metrolist.shared.generated.resources.import_status_fetching_metadata
-import com.metrolist.shared.generated.resources.import_status_fetching_tracks
-import com.metrolist.shared.generated.resources.import_status_saving_tracks
 import com.metrolist.shared.generated.resources.import_tracks_found
 import com.metrolist.shared.generated.resources.local_playlist
 import com.metrolist.shared.generated.resources.menu_paste
@@ -175,7 +166,9 @@ import com.metrolist.shared.playlistimport.PlaylistImportManager
 import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.playlistimport.UnifiedPlaylistImporter
 import com.metrolist.shared.playlistimport.UniversalPlaylistParser
+import com.metrolist.shared.playlistimport.importErrorMessage
 import com.metrolist.shared.playlistimport.readPlaylistText
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.Dialog
@@ -187,6 +180,8 @@ import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
 import com.metrolist.shared.utils.XdgUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -199,6 +194,7 @@ import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -206,26 +202,6 @@ private enum class DesktopDestinationType {
     LOCAL,
     FAVORITES,
     SYNCED,
-}
-
-private suspend fun resolveImportError(throwable: Throwable?): String {
-    val key = (throwable as? ImportException)?.errorKey ?: (throwable?.cause as? ImportException)?.errorKey
-    return when (key) {
-        ImportErrorKey.EmptyInput -> getString(Res.string.import_error_empty_input)
-        ImportErrorKey.YouTubeDedicatedFlow -> getString(Res.string.import_error_youtube_dedicated_flow)
-        ImportErrorKey.InvalidYouTubeUrl -> getString(Res.string.import_error_empty_playlist)
-        ImportErrorKey.NoTracksRecognized -> getString(Res.string.import_error_no_tracks_recognized)
-        ImportErrorKey.NoTracksToImport -> getString(Res.string.import_error_no_tracks_to_import)
-        ImportErrorKey.ResolutionFailed -> getString(Res.string.import_error_resolution_failed)
-        ImportErrorKey.IncompleteSource -> getString(Res.string.import_error_incomplete_source)
-        ImportErrorKey.NoLibraryMatches -> getString(Res.string.import_error_no_library_matches)
-        ImportErrorKey.UnsupportedPlaylistEntries -> getString(Res.string.import_error_unsupported_playlist_entries)
-        ImportErrorKey.LocalFilesRequireLocalPlaylist -> getString(Res.string.import_error_local_files_require_local_playlist)
-        ImportErrorKey.FileReadFailed -> getString(Res.string.import_error_file_read_failed)
-        ImportErrorKey.TooManyTracks -> getString(Res.string.import_error_track_limit, PlaylistImportManager.MAX_PLAYLIST_TRACKS)
-        ImportErrorKey.Generic -> getString(Res.string.import_error_generic)
-        null -> throwable?.message ?: getString(Res.string.import_error_unsupported_link)
-    }
 }
 
 @Composable
@@ -299,15 +275,21 @@ private fun ProviderImportDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val clipboard = LocalClipboard.current
+                    val pasteScope = rememberCoroutineScope()
                     TextButton(
                         onClick = {
-                            val text =
-                                try {
-                                    Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
-                                } catch (_: Exception) {
-                                    null
-                                }
-                            if (!text.isNullOrBlank()) onValueChange(text)
+                            pasteScope.launch {
+                                val text =
+                                    runCatching {
+                                        @OptIn(ExperimentalComposeUiApi::class)
+                                        val transferable =
+                                            clipboard.getClipEntry()?.nativeClipEntry as? Transferable
+                                        transferable?.getTransferData(DataFlavor.stringFlavor) as? String
+                                            ?: Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+                                    }.getOrNull()
+                                if (!text.isNullOrBlank()) onValueChange(text)
+                            }
                         },
                         shapes = ButtonDefaults.shapes(),
                     ) {
@@ -340,6 +322,7 @@ private fun ProviderImportDialog(
 @Suppress("FunctionName")
 fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
     val scope = rememberCoroutineScope()
+    val appSettings = Settings.shared
     val database: MusicDatabase = koinInject()
 
     val playlistImportManager =
@@ -353,6 +336,8 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
     var showBackupWarning by remember { mutableStateOf(false) }
     var warningSeconds by remember { mutableIntStateOf(5) }
     var restoreFile by remember { mutableStateOf<File?>(null) }
+    var automaticBackups by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showAutomaticBackupPicker by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
@@ -409,18 +394,21 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
         }
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     fun startUnifiedImport(
         data: ImportedPlaylistData,
         destination: PlaylistImportManager.Destination,
         ignoreDuplicate: Boolean = false,
     ) {
+        if (isBusy) return
+        isBusy = true
         val targetTitle = customPlaylistTitle.ifBlank { data.title }
         val statusId = PlaylistImportStatusManager.startImport(targetTitle, data.source)
+        // Start even after cancellation so finally resets the local import state.
         val job =
-            AppState.scope.launch(Dispatchers.Default) {
+            AppState.scope.launch(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
                 try {
                     if (PlaylistImportStatusManager.activeImport.value?.id != statusId) return@launch
-                    isBusy = true
                     if (!ignoreDuplicate) {
                         val dup = UnifiedPlaylistImporter.checkForDuplicate(database, targetTitle, destination)
                         if (dup != null) {
@@ -463,13 +451,13 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                                 errorDetails = summary to completed.unresolvedTracks
                             }
                         }.onFailure { err ->
-                            val failMsg = resolveImportError(err)
+                            val failMsg = importErrorMessage(err)
                             PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(failMsg, err))
                             errorDetails = failMsg to emptyList()
                         }
                 } catch (e: Exception) {
                     if (e !is CancellationException) {
-                        val failMsg = resolveImportError(e)
+                        val failMsg = importErrorMessage(e)
                         PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(failMsg, e))
                         errorDetails = failMsg to emptyList()
                     }
@@ -490,8 +478,9 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             return
         }
 
+        if (isBusy) return
+        isBusy = true
         AppState.scope.launch(Dispatchers.Default) {
-            isBusy = true
             val initialSource =
                 getString(
                     when (UnifiedPlaylistImporter.detectSource(trimmed)) {
@@ -514,60 +503,22 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             PlaylistImportStatusManager.attachJob(statusId, coroutineContext[Job]!!)
             liveProgressState = ImportProgressState.FetchingMetadata(initialSource)
             try {
-                val ytId = PlaylistImportManager.parsePlaylistId(trimmed)
-                if (ytId != null && (trimmed.contains("youtube.com") || trimmed.contains("youtu.be"))) {
-                    PlaylistImportStatusManager.updateProgress(statusId, ImportProgressState.FetchingMetadata("YouTube Music"))
-                    val ytResult = playlistImportManager.loadYouTubePlaylist(trimmed)
-                    ytResult
-                        .onSuccess { (title, songs, coverUrl) ->
-                            customPlaylistTitle = title
-                            val tracks =
-                                songs.map {
-                                    PlaylistImportManager.CsvTrack(
-                                        it.title,
-                                        it.artists.joinToString { a -> a.name },
-                                        it.id,
-                                    )
-                                }
-                            pendingImportData =
-                                ImportedPlaylistData(
-                                    title = title,
-                                    tracks = tracks,
-                                    source = getString(Res.string.youtube_music),
-                                    sourceYouTubePlaylistId = ytId,
-                                    coverUrl = coverUrl,
-                                )
-                            showDestinationPicker = true
-                            PlaylistImportStatusManager.clear(statusId)
-                        }.onFailure { err ->
-                            val msg = err.message ?: getString(Res.string.import_error_load_failed, trimmed)
-                            PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(msg, err))
-                            errorDetails = msg to emptyList()
-                        }
-                } else {
-                    val parsedResult =
-                        UnifiedPlaylistImporter.parseFromInput(trimmed) { loaded, total ->
+                val data =
+                    playlistImportManager
+                        .prepareFromInput(trimmed) { loaded, total ->
                             val state = ImportProgressState.LoadingTracks(initialSource, loaded, total)
                             liveProgressState = state
                             PlaylistImportStatusManager.updateProgress(statusId, state)
-                        }
-                    parsedResult
-                        .onSuccess { data ->
-                            customPlaylistTitle = data.title
-                            pendingImportData = data
-                            showDestinationPicker = true
-                            PlaylistImportStatusManager.clear(statusId)
-                        }.onFailure { err ->
-                            val msg = resolveImportError(err)
-                            PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(msg, err))
-                            errorDetails = msg to emptyList()
-                        }
-                }
+                        }.getOrThrow()
+                customPlaylistTitle = data.title
+                pendingImportData = data
+                showDestinationPicker = true
+                PlaylistImportStatusManager.clear(statusId)
             } catch (e: CancellationException) {
                 PlaylistImportStatusManager.finishCancellation(statusId, e)
                 throw e
             } catch (e: Exception) {
-                val msg = resolveImportError(e)
+                val msg = importErrorMessage(e)
                 PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(msg, e))
                 errorDetails = msg to emptyList()
             } finally {
@@ -612,6 +563,45 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                 items =
                     listOf(
                         Material3SettingsItem(
+                            title = { Text(stringResource(Res.string.automatic_backup)) },
+                            description = {
+                                Text(
+                                    "${stringResource(Res.string.automatic_backup_description)}\n" +
+                                        stringResource(Res.string.automatic_backup_location),
+                                )
+                            },
+                            checked = appSettings.autoBackupEnabled,
+                            trailingContent = { SettingsSwitch(appSettings.autoBackupEnabled) },
+                            onClick = {
+                                appSettings.autoBackupEnabled = !appSettings.autoBackupEnabled
+                                DesktopAutomaticBackupScheduler.schedule()
+                            },
+                        ),
+                        Material3SettingsItem(
+                            title = { Text(stringResource(Res.string.automatic_backup_frequency)) },
+                            description = {
+                                Text(
+                                    stringResource(
+                                        when (AutoBackupFrequency.fromSetting(appSettings.autoBackupFrequency)) {
+                                            AutoBackupFrequency.DAILY -> Res.string.automatic_backup_daily
+                                            AutoBackupFrequency.WEEKLY -> Res.string.automatic_backup_weekly
+                                            AutoBackupFrequency.MONTHLY -> Res.string.automatic_backup_monthly
+                                        },
+                                    ),
+                                )
+                            },
+                            enabled = appSettings.autoBackupEnabled,
+                            onClick = {
+                                appSettings.autoBackupFrequency =
+                                    when (AutoBackupFrequency.fromSetting(appSettings.autoBackupFrequency)) {
+                                        AutoBackupFrequency.DAILY -> AutoBackupFrequency.WEEKLY
+                                        AutoBackupFrequency.WEEKLY -> AutoBackupFrequency.MONTHLY
+                                        AutoBackupFrequency.MONTHLY -> AutoBackupFrequency.DAILY
+                                    }.name
+                                DesktopAutomaticBackupScheduler.schedule()
+                            },
+                        ),
+                        Material3SettingsItem(
                             title = { Text(stringResource(Res.string.create_backup)) },
                             description = { Text(stringResource(Res.string.create_backup_desc)) },
                             onClick = { showBackupWarning = true },
@@ -629,33 +619,48 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                             },
                         ),
                         Material3SettingsItem(
+                            title = { Text(stringResource(Res.string.automatic_backup_restore)) },
+                            description = { Text(stringResource(Res.string.automatic_backup_restore_desc)) },
+                            onClick = {
+                                scope.launch {
+                                    automaticBackups = withContext(Dispatchers.IO) { DesktopAutomaticBackupScheduler.listBackups() }
+                                    showAutomaticBackupPicker = true
+                                }
+                            },
+                        ),
+                        Material3SettingsItem(
                             title = { Text(stringResource(Res.string.foreign_import_title)) },
                             description = {
                                 Text(stringResource(if (isBusy) Res.string.backup_restore_busy else Res.string.foreign_import_desc))
                             },
                             enabled = !isBusy,
                             onClick = {
+                                if (isBusy) return@Material3SettingsItem
+                                isBusy = true
                                 scope.launch {
-                                    val file =
-                                        runCatching {
-                                            pickDesktopFile(restorePickerTitle)
-                                        }.onFailure { status = getString(Res.string.could_not_open_file_picker, it.message ?: "") }
-                                            .getOrNull() ?: return@launch
-                                    isBusy = true
-                                    val result =
-                                        withContext(Dispatchers.IO) {
+                                    try {
+                                        val file =
                                             runCatching {
-                                                file.inputStream().use { input ->
-                                                    database.importForeignBackup(
-                                                        input,
-                                                        File(XdgUtils.getXdgCacheHome(), "metrolist/foreign-import"),
-                                                        JdbcSQLiteDriver(),
-                                                    )
+                                                pickDesktopFile(restorePickerTitle)
+                                            }.onFailure {
+                                                status = getString(Res.string.could_not_open_file_picker, it.message ?: "")
+                                            }.getOrNull() ?: return@launch
+                                        val result =
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    file.inputStream().use { input ->
+                                                        database.importForeignBackup(
+                                                            input,
+                                                            File(XdgUtils.getXdgCacheHome(), "metrolist/foreign-import"),
+                                                            JdbcSQLiteDriver(),
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        }
-                                    isBusy = false
-                                    status = result.foreignImportMessage()
+                                        status = result.foreignImportMessage()
+                                    } finally {
+                                        isBusy = false
+                                    }
                                 }
                             },
                         ),
@@ -849,6 +854,37 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             },
             dismissButton = {
                 TextButton(onClick = { restoreFile = null }, shapes = ButtonDefaults.shapes()) { Text(stringResource(Res.string.cancel)) }
+            },
+        )
+    }
+
+    PopupVisibility(visible = showAutomaticBackupPicker) {
+        AlertDialog(
+            onDismissRequest = { showAutomaticBackupPicker = false },
+            title = { Text(stringResource(Res.string.automatic_backup)) },
+            text = {
+                if (automaticBackups.isEmpty()) {
+                    Text(stringResource(Res.string.automatic_backup_restore_empty))
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(automaticBackups) { file ->
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    showAutomaticBackupPicker = false
+                                    restoreFile = file
+                                },
+                            ) {
+                                Text(file.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAutomaticBackupPicker = false }) {
+                    Text(stringResource(Res.string.close))
+                }
             },
         )
     }
@@ -1085,7 +1121,7 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                         result.onSuccess { pendingImportData = it }.onFailure { error ->
                             pendingImportData = null
                             showDestinationPicker = false
-                            errorDetails = resolveImportError(error) to emptyList()
+                            errorDetails = importErrorMessage(error) to emptyList()
                         }
                     }
                 },
@@ -1194,6 +1230,7 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             },
             confirmButton = {
                 Button(
+                    enabled = !isBusy,
                     onClick = {
                         val destination =
                             selectedDestinationPlaylist?.let(PlaylistImportManager.Destination::EXISTING)
@@ -1274,6 +1311,7 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             },
             confirmButton = {
                 TextButton(
+                    enabled = !isBusy,
                     onClick = {
                         val dest = pendingDuplicateDestination ?: return@TextButton
                         val data = pendingImportData ?: return@TextButton

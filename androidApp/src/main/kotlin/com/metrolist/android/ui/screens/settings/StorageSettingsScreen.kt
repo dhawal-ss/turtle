@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,12 +55,15 @@ import com.metrolist.android.R
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.android.ui.player.CanvasCache
+import com.metrolist.android.utils.launchSafely
 import com.metrolist.shared.api.artwork.AnimatedArtworkService
 import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.animated_artwork_cache
 import com.metrolist.shared.generated.resources.cache_size_warning_message
 import com.metrolist.shared.generated.resources.cache_size_warning_title
+import com.metrolist.shared.generated.resources.cache_whole_song_while_playing
+import com.metrolist.shared.generated.resources.cache_whole_song_while_playing_desc
 import com.metrolist.shared.generated.resources.calculating
 import com.metrolist.shared.generated.resources.change_folder
 import com.metrolist.shared.generated.resources.clear_all_downloads
@@ -112,6 +116,7 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.ResizableImageDiskCache
 import com.metrolist.shared.storage.SongCacheLimitsMb
 import com.metrolist.shared.storage.cacheAllocationBytes
+import com.metrolist.shared.storage.imageCacheLimitOptions
 import com.metrolist.shared.storage.songCacheLimitIndex
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.PopupVisibility
@@ -199,6 +204,7 @@ fun StorageSettingsScreen(
     var animatedCoverCacheSize by remember { mutableLongStateOf(0L) }
     var musicVideoCacheEntries by remember { mutableIntStateOf(0) }
     var maxSongCacheSize by remember { mutableIntStateOf(Settings.shared.maxSongCacheSize) }
+    var cacheWholeSongWhilePlaying by remember { mutableStateOf(Settings.shared.cacheWholeSongWhilePlaying) }
     var maxImageCacheSize by remember { mutableIntStateOf(Settings.shared.maxImageCacheSize) }
     var maxAnimatedCoverCacheSize by remember { mutableIntStateOf(Settings.shared.animatedArtworkCacheSize) }
     var cacheLimitRequestId by remember { mutableIntStateOf(0) }
@@ -278,7 +284,7 @@ fun StorageSettingsScreen(
     val imageCacheProgress by animateFloatAsState(
         targetValue =
             if (maxImageCacheSize > 0 && imageCacheSize > 0) {
-                (imageCacheSize.toFloat() / (maxImageCacheSize * 1024 * 1024L)).coerceIn(0f, 1f)
+                (imageCacheSize.toFloat() / (maxImageCacheSize * 1024L * 1024L)).coerceIn(0f, 1f)
             } else {
                 0f
             },
@@ -355,7 +361,7 @@ fun StorageSettingsScreen(
                     if (newValue == -1) {
                         Long.MAX_VALUE
                     } else {
-                        newValue * 1024 * 1024L
+                        newValue * 1024L * 1024L
                     }
                 if (newValue != -1 && newLimitInBytes < actualSize) {
                     cacheWarningUsage = actualSize
@@ -577,7 +583,7 @@ fun StorageSettingsScreen(
             onConfirm = {
                 if (folderAccessFailed) {
                     folderAccessFailed = false
-                    customFolderPickerLauncher.launch(null)
+                    customFolderPickerLauncher.launchSafely(context, null)
                 } else if (!migrationInProgress) {
                     selectDownloadLocation(Settings.shared.downloadLocation)
                 }
@@ -748,7 +754,7 @@ fun StorageSettingsScreen(
                                 onOptionSelected = { location ->
                                     when (location) {
                                         AudioCacheManager.LOCATION_CUSTOM -> {
-                                            customFolderPickerLauncher.launch(null)
+                                            customFolderPickerLauncher.launchSafely(context, null)
                                         }
 
                                         AudioCacheManager.LOCATION_SHARED_MEDIA -> {
@@ -777,7 +783,7 @@ fun StorageSettingsScreen(
                                 SettingsSubScreenItem(
                                     title = stringResource(Res.string.change_folder),
                                     description = stringResource(Res.string.settings_download_folder_summary),
-                                    onClick = { customFolderPickerLauncher.launch(null) },
+                                    onClick = { customFolderPickerLauncher.launchSafely(context, null) },
                                 ),
                             isFirst = false,
                             isLast = true,
@@ -867,6 +873,22 @@ fun StorageSettingsScreen(
 
                     SettingsSubScreenItemRow(
                         item =
+                            switchSettingsItem(
+                                title = stringResource(Res.string.cache_whole_song_while_playing),
+                                description = stringResource(Res.string.cache_whole_song_while_playing_desc),
+                                checked = cacheWholeSongWhilePlaying,
+                                onCheckedChange = { enabled ->
+                                    Settings.shared.cacheWholeSongWhilePlaying = enabled
+                                    cacheWholeSongWhilePlaying = enabled
+                                },
+                                enabled = maxSongCacheSize != 0,
+                            ),
+                        isFirst = false,
+                        isLast = false,
+                    )
+
+                    SettingsSubScreenItemRow(
+                        item =
                             listChooserSettingsItem(
                                 title = stringResource(Res.string.song_cache_location),
                                 description =
@@ -919,46 +941,48 @@ fun StorageSettingsScreen(
             SettingsSubScreenGroup(
                 title = stringResource(Res.string.image_cache),
             ) {
-                val imageCacheValues = remember { listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192) }
+                val imageCacheValues = remember(maxImageCacheSize) { imageCacheLimitOptions(maxImageCacheSize) }
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CacheSliderCard(
-                        revision = cacheSliderRevision,
-                        title = stringResource(Res.string.max_image_cache_size),
-                        subtitle =
-                            when (maxImageCacheSize) {
-                                0 -> "$imageCacheSizeText/${stringResource(Res.string.disable)}"
-                                else -> "$imageCacheSizeText/${formatFileSize(maxImageCacheSize * 1024 * 1024L)}"
-                            },
-                        value =
-                            imageCacheValues
-                                .indexOf(maxImageCacheSize)
-                                .toFloat()
-                                .coerceIn(0f, (imageCacheValues.size - 1).toFloat()),
-                        onValueChangeFinished = {
-                            val newValue = imageCacheValues[it.roundToInt()]
-                            requestCacheLimit(
-                                newValue = newValue,
-                                cacheType = imageCacheTypeString,
-                                readSize = ::readImageCacheSize,
-                                updateSize = { it -> imageCacheSize = it },
-                                applyLimit = {
-                                    withContext(Dispatchers.IO) {
-                                        (imageDiskCache as ResizableImageDiskCache).resize(newValue * 1024L * 1024L)
-                                        Settings.shared.maxImageCacheSize = newValue
-                                    }
-                                    maxImageCacheSize = newValue
-                                    imageCacheSize = readImageCacheSize()
+                    key(imageCacheValues) {
+                        CacheSliderCard(
+                            revision = cacheSliderRevision,
+                            title = stringResource(Res.string.max_image_cache_size),
+                            subtitle =
+                                when (maxImageCacheSize) {
+                                    0 -> "$imageCacheSizeText/${stringResource(Res.string.disable)}"
+                                    else -> "$imageCacheSizeText/${formatFileSize(maxImageCacheSize * 1024L * 1024L)}"
                                 },
-                            )
-                        },
-                        steps = imageCacheValues.size - 1,
-                        enabled = !isCalculatingSizes,
-                        isFirst = true,
-                        isLast = true,
-                    )
+                            value =
+                                imageCacheValues
+                                    .indexOf(maxImageCacheSize)
+                                    .toFloat()
+                                    .coerceIn(0f, (imageCacheValues.size - 1).toFloat()),
+                            onValueChangeFinished = {
+                                val newValue = imageCacheValues[it.roundToInt()]
+                                requestCacheLimit(
+                                    newValue = newValue,
+                                    cacheType = imageCacheTypeString,
+                                    readSize = ::readImageCacheSize,
+                                    updateSize = { it -> imageCacheSize = it },
+                                    applyLimit = {
+                                        withContext(Dispatchers.IO) {
+                                            (imageDiskCache as ResizableImageDiskCache).resize(newValue * 1024L * 1024L)
+                                            Settings.shared.maxImageCacheSize = newValue
+                                        }
+                                        maxImageCacheSize = newValue
+                                        imageCacheSize = readImageCacheSize()
+                                    },
+                                )
+                            },
+                            steps = imageCacheValues.size - 1,
+                            enabled = !isCalculatingSizes,
+                            isFirst = true,
+                            isLast = true,
+                        )
+                    }
                 }
             }
 

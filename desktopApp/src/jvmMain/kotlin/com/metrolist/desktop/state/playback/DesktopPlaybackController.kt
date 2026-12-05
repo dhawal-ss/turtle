@@ -1,14 +1,20 @@
 package com.metrolist.desktop.state.playback
 
 import androidx.compose.runtime.snapshotFlow
+import com.metrolist.desktop.deviceconnect.DesktopDeviceConnect
 import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.shared.cast.CastDevice
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.isPodcast
+import com.metrolist.shared.model.playlistOccurrenceIdentity
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackListState
 import com.metrolist.shared.ui.playback.PlaybackUiState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -18,9 +24,31 @@ import kotlinx.coroutines.flow.stateIn
 class DesktopPlaybackController(
     scope: CoroutineScope,
 ) : PlaybackController {
+    override val playbackVolume = PlayerState.volumeState
+    override val playbackCommandGeneration: Long get() = PlayerState.explicitPlaybackGeneration
+    override val playbackCommands = PlayerState.playbackCommands
+    private val wrappedSharedPlayback =
+        ListenTogetherState.listenTogetherManager.let { manager ->
+            combine(manager.isInRoom, manager.roomRequestPending, manager.persistedRoomSession) { active, pending, persisted ->
+                active || pending || persisted
+            }
+        }
+    override val wrappedSoundtrackAllowed =
+        combine(
+            PlayerState.castManager.state,
+            wrappedSharedPlayback,
+            DesktopDeviceConnect.manager.remote.state,
+            snapshotFlow { PlayerState.sleepTimerEnabled || PlayerState.sleepTimerStopAfterCurrentSong },
+        ) { cast, shared, remote, timer -> !cast.isConnected && !shared && remote.sessionId == null && !timer }
+
     override val listState =
         combine(PlayerState.player.currentSong, PlayerState.player.isPlaying) { song, playing ->
-            PlaybackListState(song?.id, playing)
+            PlaybackListState(
+                song?.id,
+                playing,
+                originalQueueItemId = song?.originalQueueItemId,
+                currentSongOccurrenceKey = song?.playlistOccurrenceIdentity(),
+            )
         }.distinctUntilChanged()
 
     private val baseState =
@@ -33,7 +61,9 @@ class DesktopPlaybackController(
             PlaybackUiState(currentSong = song, isPlaying = isPlaying, durationMs = duration, queue = queue)
         }
 
-    override val state: StateFlow<PlaybackUiState> =
+    val position: StateFlow<Long> = PlayerState.player.currentPosition
+
+    override val presentationState: StateFlow<PlaybackUiState> =
         combine(
             baseState,
             PlayerState.queue.currentIndex,
@@ -53,21 +83,101 @@ class DesktopPlaybackController(
             state.copy(isLoading = isLoading)
         }.combine(snapshotFlow { PlayerState.isReconnecting }) { state, reconnecting ->
             state.copy(isReconnecting = reconnecting)
-        }.combine(PlayerState.player.currentPosition) { state, position ->
-            state.copy(positionMs = position)
         }.stateIn(scope, SharingStarted.Eagerly, PlaybackUiState())
+
+    // Keep synchronous snapshots current without copying the full state on unobserved position samples.
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    override val state: StateFlow<PlaybackUiState> =
+        object : StateFlow<PlaybackUiState> {
+            override val value: PlaybackUiState
+                get() = presentationState.value.copy(positionMs = position.value)
+
+            override val replayCache: List<PlaybackUiState>
+                get() = listOf(value)
+
+            override suspend fun collect(collector: FlowCollector<PlaybackUiState>): Nothing {
+                combine(presentationState, position) { state, position ->
+                    state.copy(positionMs = position)
+                }.distinctUntilChanged().collect(collector)
+                awaitCancellation()
+            }
+        }
+
+    override val explicitPlaybackGeneration: Long
+        get() = PlayerState.explicitPlaybackGeneration
+
+    override val playbackReplacementGeneration: Long
+        get() = PlayerState.playbackReplacementGeneration
+
+    override fun reserveExplicitPlaybackGeneration(): Long = PlayerState.reserveExplicitPlaybackGeneration()
+
+    override fun reserveQueueAdditionGeneration(): Long = PlayerState.reserveQueueAdditionGeneration()
 
     override fun play(
         song: SongItem,
         queue: List<SongItem>,
         songsOnly: Boolean,
-    ) = PlayerState.playTrack(song, queue.ifEmpty { listOf(song) }, songsOnly = songsOnly)
+    ) {
+        if (startsLoneRadio(song, queue, songsOnly)) return PlayerState.playSongRadio(song)
+        PlayerState.playTrack(song, queue.ifEmpty { listOf(song) }, songsOnly = songsOnly)
+    }
+
+    // A lone song starts its radio like Start radio; podcast episodes and local files have none.
+    private fun startsLoneRadio(
+        song: SongItem,
+        queue: List<SongItem>,
+        songsOnly: Boolean,
+    ): Boolean = queue.isEmpty() && !songsOnly && !song.isPodcast && !song.isLocal && !song.id.startsWith("local_")
+
+    override fun playAtGeneration(
+        expectedGeneration: Long,
+        song: SongItem,
+        queue: List<SongItem>,
+        songsOnly: Boolean,
+    ) {
+        if (explicitPlaybackGeneration != expectedGeneration) return
+        if (startsLoneRadio(song, queue, songsOnly)) return PlayerState.playSongRadio(song)
+        val replacementGeneration = playbackReplacementGeneration
+        PlayerState.playTrack(
+            song,
+            queue.ifEmpty { listOf(song) },
+            songsOnly = songsOnly,
+            advanceGeneration = false,
+            expectedReplacementGeneration = replacementGeneration,
+        )
+    }
+
+    override fun playQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+        startIndex: Int,
+        queueTitle: String?,
+    ) {
+        val song = songs.getOrNull(startIndex) ?: return
+        playAtGeneration(expectedGeneration, song, songs)
+    }
 
     override fun shuffleQueue(
         songs: List<SongItem>,
         queueTitle: String?,
         songsOnly: Boolean,
     ) = PlayerState.shuffleQueue(songs, songsOnly)
+
+    override fun shuffleQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+        queueTitle: String?,
+        songsOnly: Boolean,
+    ) {
+        if (explicitPlaybackGeneration != expectedGeneration) return
+        val replacementGeneration = playbackReplacementGeneration
+        PlayerState.shuffleQueue(
+            songs,
+            songsOnly,
+            advanceGeneration = false,
+            expectedReplacementGeneration = replacementGeneration,
+        )
+    }
 
     override fun currentPositionMs(): Long = PlayerState.currentMediaPositionMs()
 
@@ -89,7 +199,23 @@ class DesktopPlaybackController(
 
     override fun playNext(songs: List<SongItem>) = PlayerState.playNext(songs)
 
+    override fun playNextAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+    ) {
+        if (playbackReplacementGeneration != expectedGeneration) return
+        PlayerState.playNext(songs, advanceGeneration = false, expectedReplacementGeneration = expectedGeneration)
+    }
+
     override fun addToQueue(songs: List<SongItem>) = PlayerState.addToQueue(songs)
+
+    override fun addToQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+    ) {
+        if (playbackReplacementGeneration != expectedGeneration) return
+        PlayerState.addToQueue(songs, advanceGeneration = false, expectedReplacementGeneration = expectedGeneration)
+    }
 
     override fun reorderQueue(order: List<Int>) = PlayerState.reorderQueue(order)
 

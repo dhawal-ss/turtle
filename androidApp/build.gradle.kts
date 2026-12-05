@@ -138,7 +138,7 @@ abstract class VerifyComposeResourcesTask : DefaultTask() {
     }
 }
 
-// navigation3-ui 1.3.0-alpha04 drops z-indices of settled scenes that AnimatedContent can still build
+// navigation3-ui 1.3.0-alpha05 drops z-indices of settled scenes that AnimatedContent can still build
 // transitions for, so NavDisplay's zIndices[key] throws NoSuchElementException. A missing z-index reads as 0.
 abstract class NavDisplayZIndexFallback : AsmClassVisitorFactory<InstrumentationParameters.None> {
     override fun createClassVisitor(
@@ -193,6 +193,11 @@ java {
 
 val sentryAuthToken = providers.environmentVariable("SENTRY_AUTH_TOKEN").filter(String::isNotBlank)
 val appVersion = providers.gradleProperty("appVersion").get()
+val bundledLanguageParser =
+    DocumentBuilderFactory
+        .newInstance()
+        .apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        .newDocumentBuilder()
 val bundledLanguageTags =
     rootProject
         .file("shared/src/commonMain/composeResources")
@@ -200,7 +205,11 @@ val bundledLanguageTags =
         .orEmpty()
         .asSequence()
         .filter { it.isDirectory && it.name.startsWith("values-") && it.name != "values-xml" }
-        .map { directory ->
+        .filter { directory ->
+            val catalog = File(directory, "strings.xml").takeIf(File::isFile) ?: return@filter false
+            val root = bundledLanguageParser.parse(catalog).documentElement
+            root.getElementsByTagName("string").length > 0 || root.getElementsByTagName("plurals").length > 0
+        }.map { directory ->
             val qualifier = directory.name.removePrefix("values-")
             val languageTag =
                 if (qualifier.startsWith("b+")) {
@@ -241,7 +250,7 @@ sentry {
 android {
     namespace = "com.metrolist.android"
     compileSdk {
-        version = release(37) { minorApiLevel = 1 }
+        version = release(37) { minorApiLevel = 2 }
     }
     ndkVersion = libs.versions.androidNdk.get()
 
@@ -255,7 +264,7 @@ android {
         applicationId = "com.metrolist.music"
         minSdk = 24
         targetSdk = 37
-        versionCode = 155
+        versionCode = 156
         versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -293,7 +302,6 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             ndk.debugSymbolLevel = "FULL"
-            optimization.keepRules { ignoreFrom("com.materialkolor:material-kolor-android:5.0.1") }
             manifestPlaceholders["appLabel"] = "Turtle" // Turtle: HOOKS.md #45
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -439,7 +447,11 @@ dependencies {
     implementation(project(":turtle-ui"))
 
     implementation(libs.activity)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.lifecycle.process)
+    implementation(libs.androidx.work.runtime)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     implementation(libs.material3)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.navigation3.runtime)

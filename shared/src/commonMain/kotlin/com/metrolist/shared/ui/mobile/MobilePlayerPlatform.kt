@@ -1,6 +1,5 @@
 package com.metrolist.shared.ui.mobile
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +25,6 @@ import com.metrolist.shared.api.lyrics.LyricsUtils
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.generated.resources.Res
-import com.metrolist.shared.generated.resources.equalizer
 import com.metrolist.shared.generated.resources.listen_together
 import com.metrolist.shared.generated.resources.playback_pitch
 import com.metrolist.shared.generated.resources.playback_speed
@@ -47,6 +45,7 @@ import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.SleepTimerDialog
 import com.metrolist.shared.ui.components.TempoPitchControls
+import com.metrolist.shared.ui.components.isDislikedAsState
 import com.metrolist.shared.ui.components.rememberModalSheetState
 import com.metrolist.shared.ui.equalizer.EqualizerDialog
 import com.metrolist.shared.ui.equalizer.MetroEqSheet
@@ -82,7 +81,7 @@ internal class MobilePlayerPlatform(
     override fun lyricsShareAction(viewModel: PlayerViewModel): ((String) -> Unit)? = shareLyrics(viewModel)
 
     override val supportsPictureInPicture = false
-    override val supportsVideoPlayback = false
+    override val supportsVideoPlayback = true
     override val supportsCasting = false
 
     @Composable
@@ -125,7 +124,7 @@ internal class MobilePlayerPlatform(
         useSurfaceView: Boolean,
         onFullscreenClick: (() -> Unit)?,
         onPiPClick: (() -> Unit)?,
-    ) = Box(modifier)
+    ) = MobileMusicVideoSurface(modifier, cornerRadius, fillContainer, showControls, onFullscreenClick)
 
     @Composable
     override fun AnimatedCoverVideo(
@@ -261,7 +260,7 @@ internal class MobilePlayerPlatform(
                     song = song,
                     deleteUploadAction = deleteUploadAction,
                     isLiked = uiState.isLiked,
-                    isDisliked = SongLikeState.isDisliked(song.id),
+                    isDisliked = SongLikeState.isDislikedAsState(song.id),
                     isGuest = isGuest,
                     onSuggestToHost = { listenTogether.suggestTrack(song) },
                     onDismiss = onDismiss,
@@ -462,7 +461,7 @@ internal class MobilePlayerPlatform(
                     isLiked = isLiked,
                     isGuest = isListenTogetherGuest(),
                     onSuggestToHost = { listenTogether.suggestTrack(song) },
-                    isDisliked = SongLikeState.isDisliked(song.id),
+                    isDisliked = SongLikeState.isDislikedAsState(song.id),
                     onLike = onLike,
                     onDislike = playerSession?.let { { it.toggleDislike(song) } },
                     onStartRadio = onStartRadio,

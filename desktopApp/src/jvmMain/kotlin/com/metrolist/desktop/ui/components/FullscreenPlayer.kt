@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -98,6 +99,8 @@ import com.metrolist.shared.ui.components.ContainedLoadingIndicator
 import com.metrolist.shared.ui.components.LiquidBackground
 import com.metrolist.shared.ui.components.lyrics.LyricsContrastScrim
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
+import com.metrolist.shared.ui.navigation.widthBreakpoint
 import com.metrolist.shared.ui.player.PlayerGradientBackground
 import com.metrolist.shared.ui.theme.getGradientColors
 import com.metrolist.shared.ui.utils.ArtworkBlurStyle
@@ -128,7 +131,20 @@ fun FullscreenPlayerView(
     }
     val isSolid = playerBackgroundStyle == PlayerBackgroundStyle.SOLID
     val baseBackgroundColor = if (isSolid) colorScheme.surfaceContainer else Color.Black
-    val iconTint = if (isSolid) colorScheme.onSurface.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.8f)
+    val iconTint =
+        when {
+            isSolid -> {
+                colorScheme.onSurface.copy(alpha = 0.8f)
+            }
+
+            playerBackgroundStyle == PlayerBackgroundStyle.LIQUID && colorScheme.surface.luminance() >= 0.5f -> {
+                Color.Black.copy(alpha = 0.8f)
+            }
+
+            else -> {
+                Color.White.copy(alpha = 0.8f)
+            }
+        }
     val captionInsets =
         when {
             PlayerState.isFullscreen || UiState.isNativeFullscreen -> WindowInsets(0)
@@ -207,20 +223,18 @@ fun FullscreenPlayerView(
                 artworkSaturation = 1.25f,
                 isLiquid = playerBackgroundStyle == PlayerBackgroundStyle.LIQUID,
                 visible = UiState.showLyricsDrawer,
+                foregroundColor = iconTint.copy(alpha = 1f),
             )
         }
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(captionInsets),
         ) {
             val availableWidth = maxWidth
-            val widthClass = currentWindowAdaptiveInfoV2().windowSizeClass.minWidthDp
             val preferredWidth =
-                if (widthClass < 600) {
-                    320.dp
-                } else if (widthClass < 840) {
-                    360.dp
-                } else {
-                    420.dp
+                when (AdaptiveWidthBreakpoint.of(currentWindowAdaptiveInfoV2().windowSizeClass.minWidthDp.dp)) {
+                    AdaptiveWidthBreakpoint.COMPACT -> 320.dp
+                    AdaptiveWidthBreakpoint.MEDIUM -> 360.dp
+                    else -> 420.dp
                 }
             val queueDrawerOpen = UiState.showPersistentPlayerDrawer
             SideEffect {
@@ -228,7 +242,7 @@ fun FullscreenPlayerView(
                     UiState.playerPanels.canShowBoth = availableWidth - preferredWidth > 900.dp
                 }
             }
-            val dockQueue = availableWidth >= 760.dp
+            val dockQueue = availableWidth.widthBreakpoint >= AdaptiveWidthBreakpoint.EXPANDED
             val queueDrawerWidth =
                 if (queueDrawerOpen) {
                     minOf(preferredWidth, if (dockQueue) availableWidth - 480.dp else availableWidth)

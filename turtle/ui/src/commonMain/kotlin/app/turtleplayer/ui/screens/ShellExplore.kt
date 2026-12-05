@@ -302,7 +302,7 @@ internal fun ShellExplorePage(home: HomeSlot?, entry: ExploreEntry, modifier: Mo
                     grid.isNotEmpty() -> genreGrid(grid, columns, openCategory, entry.back, rise, labels.moods)
                     ownPending || moodsPending -> item(key = "genres_loading") { GenrePlaceholders(columns, labels) }
                     ownFailed || moods.failed -> item(key = "failed") {
-                        ExploreFailed(if (!s.error.isNullOrBlank()) labels.offline else labels.failed, labels.retry) {
+                        ExploreFailed(if (s.error is com.metrolist.shared.model.YouTubeRequestError.Network) labels.offline else labels.failed, labels.retry) {
                             ShellExploreSource.source.load(true)
                             ShellMoodsSource.source.load(true)
                         }

@@ -2,6 +2,8 @@ package com.metrolist.shared.viewmodels
 
 import com.metrolist.innertubex.utils.YouTubeUrlParser
 import com.metrolist.shared.api.YouTubeRepository
+import com.metrolist.shared.auth.isDelegationInstallationOf
+import com.metrolist.shared.auth.isVisitorPublicationOf
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SearchResultPage
 import com.metrolist.shared.model.SearchSuggestions
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,15 +66,13 @@ class SearchViewModel(
             BlockedContent.version.drop(1).collect {
                 _uiState.update { it.copy(recentSearchItems = BlockedContent.filterItems(unfilteredRecentSearchItems)) }
                 val state = _uiState.value
-                val updatedState =
-                    state.clearUnavailableSearchFilter(
-                        hideVideoSongs = Settings.shared.hideVideoSongs,
-                        hidePodcasts = Settings.shared.hidePodcasts,
-                    )
+                val hideVideoSongs = Settings.shared.hideVideoSongs
+                val hidePodcasts = Settings.shared.hidePodcasts
+                val updatedState = state.clearUnavailableSearchFilter(hideVideoSongs, hidePodcasts)
                 if (updatedState.selectedFilter != state.selectedFilter) {
                     filterJob?.cancel()
                     cancelLoadMore()
-                    _uiState.value = updatedState
+                    _uiState.update { it.clearUnavailableSearchFilter(hideVideoSongs, hidePodcasts) }
                     search(recordSearchHistory = false)
                 } else {
                     _uiState.update {
@@ -401,7 +402,12 @@ class SearchViewModel(
         historyMutationJob?.cancel()
         removedRemoteSearchQueries.clear()
         _uiState.update {
-            it.copy(searchHistory = localSearchHistory, remoteSearchHistoryFeedbackTokens = emptyMap())
+            it.copy(
+                searchHistory = localSearchHistory,
+                remoteSearchHistoryFeedbackTokens = emptyMap(),
+                searchHistoryClearGeneration = it.searchHistoryClearGeneration + 1,
+                pendingSearchHistoryClears = 0,
+            )
         }
     }
 
@@ -417,32 +423,71 @@ class SearchViewModel(
     }
 
     fun clearSearchHistory() {
+        if (!scope.isActive) return
+        // Reset first so a pending clear from a previous account doesn't block this one.
         resetRemoteHistoryIfSessionChanged()
+        // An overlapping clear would snapshot the already-hidden list, so a failed first clear could restore deleted entries.
+        if (_uiState.value.isClearingSearchHistory) return
         historySyncJob?.cancel()
         val session = repository.sessionSnapshot()
         val state = _uiState.value
+
+        fun isCurrentSession(): Boolean {
+            val current = repository.sessionSnapshot()
+            return current == session || current.isDelegationInstallationOf(session) || current.isVisitorPublicationOf(session)
+        }
+        val clearGeneration = state.searchHistoryClearGeneration
         val remoteTokens = state.remoteSearchHistoryFeedbackTokens.values.toList()
         val revisions =
             (state.searchHistory + localSearchHistory).distinct().associateWith { query ->
                 searchHistoryRevisions.getOrPut(query) { ++nextSearchHistoryRevision }
             }
+        val newlyRemovedQueries = revisions.keys.map(String::lowercase).toSet() - removedRemoteSearchQueries
+        removedRemoteSearchQueries.addAll(newlyRemovedQueries)
+        _uiState.update {
+            it.copy(searchHistory = emptyList(), pendingSearchHistoryClears = it.pendingSearchHistoryClears + 1)
+        }
         historyMutationJob =
-            scope.launch {
-                historyMutationMutex.withLock {
-                    try {
-                        if (repository.sessionSnapshot() != session) return@withLock
-                        repository.clearSearchHistory(remoteTokens)
-                        if (repository.sessionSnapshot() != session) return@withLock
-                        val unchangedQueries = revisions.filter { (query, revision) -> searchHistoryRevisions[query] == revision }.keys
-                        removeLocalSearchHistory(unchangedQueries)
-                        removedRemoteSearchQueries.addAll(unchangedQueries.map(String::lowercase))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        _uiState.update { it.copy(historyMutationFailures = it.historyMutationFailures + 1) }
+            scope
+                .launch {
+                    historyMutationMutex.withLock {
+                        try {
+                            if (!isCurrentSession()) return@withLock
+                            repository.clearSearchHistory(remoteTokens)
+                            if (!isCurrentSession()) return@withLock
+                            val unchangedQueries = revisions.filter { (query, revision) -> searchHistoryRevisions[query] == revision }.keys
+                            removeLocalSearchHistory(unchangedQueries)
+                            removedRemoteSearchQueries.addAll(unchangedQueries.map(String::lowercase))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (!isCurrentSession()) return@withLock
+                            val unchangedQueries = revisions.filter { (query, revision) -> searchHistoryRevisions[query] == revision }.keys
+                            removedRemoteSearchQueries.removeAll(
+                                newlyRemovedQueries.intersect(unchangedQueries.map(String::lowercase).toSet()),
+                            )
+                            _uiState.update { current ->
+                                current.copy(
+                                    searchHistory =
+                                        (current.searchHistory + state.searchHistory.filter(unchangedQueries::contains))
+                                            .distinctBy(String::lowercase)
+                                            .take(10),
+                                    historyMutationFailures = current.historyMutationFailures + 1,
+                                )
+                            }
+                        }
+                    }
+                }.also { job ->
+                    job.invokeOnCompletion {
+                        _uiState.update { current ->
+                            if (current.searchHistoryClearGeneration == clearGeneration) {
+                                current.copy(pendingSearchHistoryClears = current.pendingSearchHistoryClears - 1)
+                            } else {
+                                current
+                            }
+                        }
                     }
                 }
-            }
     }
 
     private fun removeLocalSearchHistory(queries: Set<String>) {
@@ -617,6 +662,8 @@ class SearchViewModel(
         val filteredResults: SearchResultPage? = null,
         val selectedFilter: SearchFilter? = null,
         val searchHistory: List<String> = emptyList(),
+        internal val searchHistoryClearGeneration: Long = 0L,
+        internal val pendingSearchHistoryClears: Int = 0,
         val historyMutationFailures: Int = 0,
         val remoteSearchHistoryFeedbackTokens: Map<String, String> = emptyMap(),
         val recentSearchItems: List<YTItem> = emptyList(),
@@ -625,7 +672,9 @@ class SearchViewModel(
         val isLoadingMore: Boolean = false,
         val searchFailed: Boolean = false,
         val loadMoreFailed: Boolean = false,
-    )
+    ) {
+        val isClearingSearchHistory: Boolean get() = pendingSearchHistoryClears > 0
+    }
 }
 
 object SearchHistoryCodec {

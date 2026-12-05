@@ -12,6 +12,7 @@ import com.metrolist.shared.db.HistoryArtistCredit
 import com.metrolist.shared.db.HistoryBucket
 import com.metrolist.shared.db.HistoryCatalogNames
 import com.metrolist.shared.db.HistoryOrderRow
+import com.metrolist.shared.db.HistoryPlay
 import com.metrolist.shared.db.HistorySnapshotCredit
 import com.metrolist.shared.db.HistorySongCount
 import com.metrolist.shared.db.HistoryStatGroup
@@ -53,10 +54,10 @@ interface HistoryDao {
     fun songListeningTotals(songId: String): Flow<HistoryTotals>
 
     @RawQuery
-    suspend fun historyStatsTotals(query: RoomRawQuery): HistoryTotals
+    suspend fun historyStatBuckets(query: RoomRawQuery): List<HistoryBucket>
 
     @RawQuery
-    suspend fun historyStatBuckets(query: RoomRawQuery): List<HistoryBucket>
+    suspend fun historyPlays(query: RoomRawQuery): List<HistoryPlay>
 
     @Query(
         "SELECT m.songId, a.id, a.name, a.thumbnailUrl FROM song_artist_map m JOIN artist a ON a.id = m.artistId WHERE m.songId IN (:songIds) ORDER BY m.songId, m.position",

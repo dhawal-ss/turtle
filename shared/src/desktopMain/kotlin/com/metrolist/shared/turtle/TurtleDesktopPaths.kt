@@ -7,7 +7,7 @@ import java.io.File
  * sign-in or the single-instance lock with an upstream Metrolist install on the same account.
  *
  * Upstream code reaches this only through one-line hooks (HOOKS.md #67 and #68): `XdgUtils` falls back
- * to these homes when no XDG variable is set, and the Windows `%LOCALAPPDATA%` sites use
+ * to these homes ([home]) when no XDG variable is set, and the Windows `%LOCALAPPDATA%` sites use
  * [WINDOWS_DIR]. On first launch `app.turtleplayer.bridge.DesktopDataMigration` (HOOKS.md #70)
  * copies the data Turtle used to keep in upstream's folders into these.
  *
@@ -53,4 +53,18 @@ object TurtleDesktopPaths {
 
     /** Replaces upstream's `~/.cache` fallback. */
     val cacheHome: File get() = File(root(), "cache")
+
+    /**
+     * Turtle's folder for the home upstream names by its place under the user's folder
+     * (`XdgUtils.xdgHome`'s `fallback`): `.local/share`, `.config`, `.local/state` or `.cache`.
+     * A place upstream adds later gets its own folder under Turtle's root, named after its last part.
+     */
+    fun home(upstreamFallback: String): File =
+        when (upstreamFallback) {
+            ".local/share" -> dataHome
+            ".config" -> configHome
+            ".local/state" -> stateHome
+            ".cache" -> cacheHome
+            else -> File(root(), upstreamFallback.substringAfterLast('/').removePrefix(".").ifBlank { "data" })
+        }
 }

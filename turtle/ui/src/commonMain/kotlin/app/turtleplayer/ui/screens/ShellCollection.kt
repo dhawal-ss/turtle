@@ -737,7 +737,7 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
     }
     NavigationBackHandler(enabled = isSearchOpen, onBack = toggleSearch)
 
-    val listeningTimes = if (sort == PlaylistSongSort.LISTENING_TIME) SongMetadataState.listeningTimes else emptyMap()
+    val listeningTimes = SongMetadataState.listeningTimes(sort == PlaylistSongSort.LISTENING_TIME)
     val sortedSongs =
         remember(slot.songs, slot.sortAvailable, sort, sortDirection, listeningTimes) {
             if (slot.sortAvailable) slot.songs.sortedForPlaylist(sort, sortDirection, listeningTimes = listeningTimes) else slot.songs
@@ -918,7 +918,7 @@ fun ShellAlbumPage(slot: AlbumPageSlot) = ShellTheme {
                                 ShellQueue.markSource(album.id, slot.songs, albumLink)
                                 slot.onTrackClick(song, sortedSongs, sortedSongs.indexOfPlaylistOccurrence(song))
                             },
-                            longClick = if (onTrackLongClick != null) ({ onTrackLongClick(song) }) else onMenu,
+                            longClick = if (onTrackLongClick != null) ({ onTrackLongClick(song, displayedSongs) }) else onMenu,
                             onMenu = onMenu,
                             onArtistClick = slot.onArtistClick,
                             trailing = if (trackTrailingContent != null) ({ trackTrailingContent(song, index) }) else null,

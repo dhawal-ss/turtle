@@ -19,7 +19,7 @@ import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.upsertHistorySong
 import com.metrolist.shared.db.withDatabaseTransaction
 import com.metrolist.shared.generated.resources.Res
-import com.metrolist.shared.generated.resources.foreign_import_failed
+import com.metrolist.shared.generated.resources.foreign_import_error_generic
 import com.metrolist.shared.generated.resources.foreign_import_success
 import com.metrolist.shared.generated.resources.foreign_import_unsupported
 import com.metrolist.shared.model.AlbumTiny
@@ -81,6 +81,8 @@ data class ForeignPlaylist(
     val browseId: String?,
     val songIds: List<String>,
     val isEditable: Boolean = false,
+    // The source app kept its own editable copy, so the import stays local even when it records a YouTube ID.
+    val localCopy: Boolean = false,
     val description: String? = null,
     val createdAt: Long? = null,
     val updatedAt: Long? = null,
@@ -357,11 +359,14 @@ private fun SQLiteConnection.readViMusic(
     }
     val playlists =
         rows("SELECT * FROM ${n.playlist}") { row ->
+            val editable = (row.long("isEditable") ?: row.long("editable"))?.let { it == 1L }
             ForeignPlaylist(
                 name = row.text("name").orEmpty(),
                 browseId = row.text(n.browseId)?.removePrefix("VL")?.takeIf(String::isNotBlank),
                 songIds = members[row.long("id")].orEmpty(),
-                isEditable = (row.long("isEditable") ?: row.long("editable")) == 1L,
+                isEditable = editable != false,
+                // ViMusic has no editable column and keeps every playlist, even YouTube imports, as a local copy.
+                localCopy = editable == null,
             )
         }
     val plays =
@@ -419,6 +424,7 @@ private fun SQLiteConnection.readSimpMusic(tables: Map<String, Set<String>>): Fo
                 browseId = row.text("youtubePlaylistId")?.removePrefix("VL")?.takeIf(String::isNotBlank),
                 songIds = members[row.long("id")].orEmpty(),
                 isEditable = true,
+                localCopy = true,
             )
         }
     val savedPlaylists =
@@ -584,23 +590,24 @@ suspend fun MusicDatabase.importForeignLibrary(
             dao.insert(HistoryProvenance(FOREIGN_HISTORY_SOURCE, key, play.songId, play.playedAt, null, eventId))
             playCount++
         }
+        if (playCount > 0) dao.repairSongPlayTimes()
         library.playlists.forEach { source ->
             val name = source.name.trim()
             if (name.isEmpty() && source.browseId == null) return@forEach
             val songIds = source.songIds.filter(imported::contains)
             val existing =
-                if (source.browseId != null) {
+                if (source.browseId != null && !source.localCopy) {
                     dao.findPlaylistEntity(source.browseId)
                 } else {
-                    dao.findPlaylistByName(name)?.takeIf { it.browseId == null && it.isEditable }
+                    dao.findEditableLocalPlaylistByName(name)
                 }
             if (existing != null && existing.browseId != null) return@forEach
             val target =
                 existing ?: PlaylistEntity(
                     name = name.ifEmpty { checkNotNull(source.browseId) },
                     browseId = source.browseId,
-                    isEditable = source.browseId == null || source.isEditable,
-                    isLocal = source.browseId == null,
+                    isEditable = source.browseId == null || source.isEditable || source.localCopy,
+                    isLocal = source.browseId == null || source.localCopy,
                     remoteSongCount = songIds.size.takeIf { source.browseId != null },
                     thumbnailUrl = source.thumbnailUrl ?: songIds.firstNotNullOfOrNull { sourceSongs[it]?.thumbnailUrl },
                     description = source.description,
@@ -673,7 +680,7 @@ suspend fun Result<ForeignImportSummary>.foreignImportMessage(): String =
             if (it is UnsupportedForeignLibraryException) {
                 getString(Res.string.foreign_import_unsupported)
             } else {
-                getString(Res.string.foreign_import_failed, it.message.orEmpty())
+                getString(Res.string.foreign_import_error_generic)
             }
         },
     )

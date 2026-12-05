@@ -333,7 +333,7 @@ private fun ArtistList(
                             val key = "p:${shelf.index}:$i:${song.id}"
                             val rowIndex = n++
                             item(key = key, contentType = "song") {
-                                ArtistPopularRow(song, i + 1, slot, gutter, Modifier.riseIn(rise, key, rowIndex))
+                                ArtistPopularRow(song, i + 1, shelf.title, slot, gutter, Modifier.riseIn(rise, key, rowIndex))
                             }
                         }
                         if (shelf.songs.size > POPULAR_COLLAPSED) {
@@ -713,7 +713,7 @@ private fun ArtistShelfTitle(shelf: ArtistShelf, slot: ArtistPageSlot, gutter: D
  * Wrapped in upstream's song container (swipe to queue on Android).
  */
 @Composable
-private fun ArtistPopularRow(song: SongItem, rank: Int, slot: ArtistPageSlot, gutter: Dp, modifier: Modifier) {
+private fun ArtistPopularRow(song: SongItem, rank: Int, section: String, slot: ArtistPageSlot, gutter: Dp, modifier: Modifier) {
     val c = Shell.colors
     val desktop = ShellPlatform.desktop
     val current = slot.currentSongId == song.id
@@ -729,7 +729,7 @@ private fun ArtistPopularRow(song: SongItem, rank: Int, slot: ArtistPageSlot, gu
         slot.songContainer(song) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = gutter - 8.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(hover)
-                    .shellPressable({ slot.onItemClick(song) }, label = song.title, onLongClick = menu)
+                    .shellPressable({ slot.onItemClick(section, song) }, label = song.title, onLongClick = menu)
                     .onSecondaryClick(menu)
                     .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -838,7 +838,7 @@ private fun ArtistReleaseCard(album: AlbumItem, shelf: ArtistShelf, slot: Artist
     val artSize = if (wide) 120.dp else 96.dp
     Row(
         Modifier.padding(horizontal = gutter).widthIn(max = 720.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bg).hoverable(hover)
-            .shellPressable({ slot.onItemClick(album) }, label = album.title, onLongClick = menu)
+            .shellPressable({ slot.onItemClick(shelf.title, album) }, label = album.title, onLongClick = menu)
             .onSecondaryClick(menu)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -909,7 +909,7 @@ private fun ArtistCard(item: YTItem, index: Int, shelf: ArtistShelf, slot: Artis
         LaunchedEffect(item.id, item.duration) { slot.onItemsVisible?.invoke(listOf(item)) }
     }
     val (hover, hovered) = rememberHover()
-    val open: () -> Unit = { if (video) slot.onVideoItemClick(item) else slot.onItemClick(item) }
+    val open: () -> Unit = { if (video) slot.onVideoItemClick(shelf.title, item) else slot.onItemClick(shelf.title, item) }
     val menu = { slot.onItemLongClick(item) }
     val current = item is SongItem && item.id == slot.currentSongId
     val onPlay = slot.onPlayItem

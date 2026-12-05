@@ -30,6 +30,7 @@ import com.metrolist.shared.api.playlistSongs
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.OfflineSongAvailability
 import com.metrolist.shared.db.entities.toSongItem
+import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.RadioQueuePage
@@ -1320,6 +1321,7 @@ class TurtleAutoStart(turtleScope: TurtleScope) {
         if (turtleAutoStart) turtleScope.scope.launch {
             // Before the runtime starts: no screen may restore a stored Spotify session first.
             TurtleDefaults.applyEveryStart()
+            RefusedHosts.install(GlobalYouTube.client)
             TurtleBridge.startWhenReady()
         }
     }

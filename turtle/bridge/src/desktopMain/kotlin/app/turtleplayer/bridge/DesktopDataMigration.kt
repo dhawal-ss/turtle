@@ -1,6 +1,7 @@
 package app.turtleplayer.bridge
 
 import com.metrolist.shared.db.JdbcSQLiteDriver
+import com.metrolist.shared.utils.PortableMode
 import com.metrolist.shared.utils.XdgUtils
 import com.sun.jna.platform.win32.GDI32
 import com.sun.jna.platform.win32.User32
@@ -119,8 +120,11 @@ object DesktopDataMigration {
     fun runAtStartup() {
         runCatching {
             val current = Homes(XdgUtils.getXdgDataHome(), XdgUtils.getXdgConfigHome(), XdgUtils.getXdgStateHome())
-            val steps = migrate(upstreamHomes(System::getenv, System.getProperty("user.home")), current)
-            writeReport(steps, File(current.state, "turtleplayer/data-migration.log"))
+            // A portable copy (upstream's `portable.txt` beside the launcher) keeps to its own folder and takes nothing from this computer's.
+            if (PortableMode.directory == null) {
+                val steps = migrate(upstreamHomes(System::getenv, System.getProperty("user.home")), current)
+                writeReport(steps, File(current.state, "turtleplayer/data-migration.log"))
+            }
             // After the copy: creating config/metrolist first would make it report ALREADY_MIGRATED.
             seedFirstLaunchWindow(current.config, ::usableScreenWidthDp)
         }.onFailure { System.err.println("Turtle: desktop data migration skipped: $it") }

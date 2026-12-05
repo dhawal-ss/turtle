@@ -117,6 +117,8 @@ import com.metrolist.shared.generated.resources.user
 import com.metrolist.shared.model.RepeatMode
 import com.metrolist.shared.settings.NavigationId
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.state.SongLikeState
+import com.metrolist.shared.ui.components.isLikedAsState
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.Navigator
 import com.metrolist.shared.ui.navigation.Screen
@@ -162,7 +164,7 @@ fun FrameWindowScope.DesktopMenuBar(
     val isListenTogetherGuest = ListenTogetherState.isListenTogetherGuest()
     val isLiked =
         currentTrack?.let {
-            PlayerState.isLiked(it.id)
+            SongLikeState.isLikedAsState(it.id)
         } == true
     val isDownloaded =
         currentTrack?.let {
@@ -382,7 +384,7 @@ fun FrameWindowScope.DesktopMenuBar(
                 onClick = {
                     currentTrack?.let {
                         try {
-                            Desktop.getDesktop().browse(URI(ShareUrls.song(it.id)))
+                            Desktop.getDesktop().browse(URI(ShareUrls.youtubeMusicSong(it.id)))
                         } catch (_: Exception) {
                         }
                     }
@@ -420,7 +422,7 @@ fun FrameWindowScope.DesktopMenuBar(
                         }
                     }
                 },
-                enabled = isTrackActive,
+                enabled = isDownloaded || currentTrack?.let(DownloadManager::isDownloadableSong) == true,
             )
         }
 

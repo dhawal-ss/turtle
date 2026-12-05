@@ -6,23 +6,33 @@
 package com.metrolist.android
 
 import android.app.Application
+import android.app.UiModeManager
+import android.app.WallpaperManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.quicksettings.TileService
+import android.util.Log
 import android.webkit.WebView
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import app.turtleplayer.ui.turtleAppModule
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import com.metrolist.android.backup.BackupRestoreManager
+import com.metrolist.android.carlights.CarLights
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.di.appModule
 import com.metrolist.android.locale.AppLocale
@@ -32,6 +42,7 @@ import com.metrolist.android.onboarding.shouldApplyTvContinuePlaybackDefault
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.DownloadService
 import com.metrolist.android.playback.MusicService
+import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.android.playlistimport.AndroidPlaylistImportNotifier
 import com.metrolist.android.quicksettings.MusicRecognizerTileService
@@ -44,11 +55,14 @@ import com.metrolist.android.utils.IconUtils
 import com.metrolist.android.utils.SentryManager
 import com.metrolist.android.utils.createAppImageLoader
 import com.metrolist.android.utils.isAndroidTv
+import com.metrolist.android.widget.ExpressiveWidgetReceiver
+import com.metrolist.android.widget.MetrolistWidgetManager
 import com.metrolist.android.widget.MusicWidgetReceiver
 import com.metrolist.android.widget.PlaylistWidgetReceiver
 import com.metrolist.android.widget.RecognizerWidgetReceiver
 import com.metrolist.android.widget.RecognizerWidgets
 import com.metrolist.android.widget.TurntableWidgetReceiver
+import com.metrolist.android.widget.WidgetThemeConfig
 import com.metrolist.shared.api.lastfm.LastFM
 import com.metrolist.shared.api.lastfm.LastFmGalleryBrowser
 import com.metrolist.shared.auth.AuthManager
@@ -59,7 +73,9 @@ import com.metrolist.shared.discord.DiscordTokenStore
 import com.metrolist.shared.discord.observeDiscordInitialization
 import com.metrolist.shared.equalizer.EqualizerProfiles
 import com.metrolist.shared.listentogether.network.isAllowedListenTogetherServerUrl
+import com.metrolist.shared.playlist.PendingPlaylistAdds
 import com.metrolist.shared.settings.BlockedContent
+import com.metrolist.shared.settings.ResumeOnOpenMode
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.SongLikeState
@@ -68,7 +84,10 @@ import com.metrolist.shared.state.coreModule
 import com.metrolist.shared.utils.isCrashReportingAvailable
 import com.metrolist.shared.youtube.di.sharedModule
 import com.metrolist.shared.youtube.playback.AndroidContextProvider
+import com.metrolist.shared.youtube.playback.PlaybackEventLevel
+import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +105,8 @@ import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 import timber.log.Timber
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import com.metrolist.shared.BuildConfig as SharedBuildConfig
 
 class App :
@@ -151,6 +172,7 @@ class App :
     @OptIn(ExperimentalResourceApi::class)
     override fun onCreate() {
         super.onCreate()
+        Timber.plant(AppFailureTree())
         instance = this
         AndroidContextProvider.applicationContext = applicationContext
         val processName = currentProcessName()
@@ -200,10 +222,14 @@ class App :
         }
     }
 
+    private var wallpaperColorsListener: WallpaperManager.OnColorsChangedListener? = null
+    private var widgetThemeObservationStarted = false
+
     private fun refreshWidgetsAfterRestore() {
-        val manager = AppWidgetManager.getInstance(this)
+        val manager = AppWidgetManager.getInstance(this) ?: return
         listOf(
             MusicWidgetReceiver::class.java,
+            ExpressiveWidgetReceiver::class.java,
             PlaylistWidgetReceiver::class.java,
             TurntableWidgetReceiver::class.java,
             RecognizerWidgetReceiver::class.java,
@@ -220,15 +246,61 @@ class App :
         }
     }
 
+    private fun observeWidgetThemeChanges() {
+        if (widgetThemeObservationStarted) return
+        widgetThemeObservationStarted = true
+        get<CoroutineScope>().launch {
+            snapshotFlow { WidgetThemeConfig.fromSettings() }
+                .distinctUntilChanged()
+                .collectLatest {
+                    refreshInstalledWidgetsTheme()
+                }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            getSystemService(UiModeManager::class.java)?.addContrastChangeListener(mainExecutor) {
+                get<CoroutineScope>().launch { refreshInstalledWidgetsTheme() }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && wallpaperColorsListener == null) {
+            runCatching {
+                val listener =
+                    WallpaperManager.OnColorsChangedListener { _, _ ->
+                        if (Settings.shared.materialYouEnabled) {
+                            get<CoroutineScope>().launch { refreshInstalledWidgetsTheme() }
+                        }
+                    }
+                WallpaperManager.getInstance(this).addOnColorsChangedListener(listener, Handler(Looper.getMainLooper()))
+                wallpaperColorsListener = listener
+            }.onFailure { error ->
+                Timber.tag(TAG).w(error, "Could not observe wallpaper color changes for widgets")
+            }
+        }
+    }
+
+    private suspend fun refreshInstalledWidgetsTheme() {
+        runCatching {
+            get<MetrolistWidgetManager>().refreshWidgetsTheme()
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+            Timber.tag(TAG).w(error, "Failed to refresh widgets after theme change")
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!infrastructureReady) return
+        get<CoroutineScope>().launch { refreshInstalledWidgetsTheme() }
+    }
+
     private fun initializeApp(appStart: Long) {
         checkAndroidDatabaseVersion(this)
         LastFM.initialize(SharedBuildConfig.LASTFM_API_KEY, SharedBuildConfig.LASTFM_SECRET)
         LastFM.renderedPageLoader = LastFmGalleryBrowser::load
         playbackNetworkMonitor.start()
         AppLocale.sync(this)
-        onboardingManager = OnboardingManager(this)
         legacyInstallMigration = LegacyInstallMigration(this)
         hadLegacyInstallationAtStartup = legacyInstallMigration.hasLegacyInstallation()
+        onboardingManager = OnboardingManager(this, hadLegacyInstallationAtStartup)
         applyTvContinuePlaybackDefault()
         if (hadLegacyInstallationAtStartup) Settings.shared.migrateLegacyV13AccountSettings()
         setPlaybackServicesEnabled(onboardingManager.isComplete)
@@ -249,7 +321,21 @@ class App :
             modules(coreModule, sharedModule, appModule, turtleAppModule)
         }
         Timber.tag(TAG).d("Koin init complete elapsed=%dms", SystemClock.elapsedRealtime() - koinStart)
+        CarLights.start(
+            context = this,
+            applicationScope = get<CoroutineScope>(),
+            playerConnection = { get<PlayerConnection>() },
+            imageLoader = { get<ImageLoader>() },
+        )
 
+        get<CoroutineScope>().launch(Dispatchers.Main.immediate) {
+            ProcessLifecycleOwner
+                .get()
+                .lifecycle.currentStateFlow
+                .map { it.isAtLeast(Lifecycle.State.STARTED) }
+                .distinctUntilChanged()
+                .collect(DiscordRpcManager::setForeground)
+        }
         get<CoroutineScope>().launch(Dispatchers.Main.immediate) {
             observeDiscordInitialization {
                 DiscordTokenStore.init(this@App)
@@ -265,14 +351,8 @@ class App :
             BlockedContent.refreshAiSlopBlocklist()
         }
 
+        AppUpdateManager.ensureNotificationChannel(this)
         val nm = NotificationManagerCompat.from(this)
-        nm.createNotificationChannel(
-            NotificationChannelCompat
-                .Builder(AppUpdateManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName(getString(R.string.updates_channel_name))
-                .setDescription(getString(R.string.updates_channel_description))
-                .build(),
-        )
         nm.createNotificationChannel(
             NotificationChannelCompat
                 .Builder(SongDownloadManager.CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
@@ -328,7 +408,7 @@ class App :
                 migrationApplied = applied,
             )
         ) {
-            Settings.shared.promptContinuePlayback = true
+            Settings.shared.resumeOnOpenMode = ResumeOnOpenMode.ASK
             preferences.edit { putBoolean("tv_continue_playback_default_v1", true) }
         }
     }
@@ -370,7 +450,9 @@ class App :
                 try {
                     TileService.requestListeningState(this@App, ComponentName(this@App, MusicRecognizerTileService::class.java))
                 } catch (_: IllegalArgumentException) {
-                    // Secondary profiles such as MIUI's Dual Apps (user 999) cannot host Quick Settings tiles.
+                    // Android rejects tile refreshes from a profile that is not the current user.
+                } catch (error: SecurityException) {
+                    Timber.tag(TAG).w(error, "Quick Settings tile refresh denied for this app or profile")
                 }
             }
         }
@@ -379,7 +461,9 @@ class App :
                 RecognizerWidgets.update(this@App)
             }
         }
+        observeWidgetThemeChanges()
         SongMetadataState.bind(get<MusicDatabase>(), get<CoroutineScope>())
+        PendingPlaylistAdds.bind(get<MusicDatabase>(), get<CoroutineScope>())
         get<SongDownloadManager>().observeTrackedPlaylists(get<CoroutineScope>())
         get<CoroutineScope>().launch {
             PlaybackNetworkStateStore.state
@@ -426,6 +510,38 @@ class App :
     }
 
     override fun newImageLoader(context: Context): ImageLoader = createAppImageLoader(context)
+}
+
+private class AppFailureTree : Timber.Tree() {
+    override fun isLoggable(
+        tag: String?,
+        priority: Int,
+    ): Boolean = priority == Log.WARN || priority == Log.ERROR
+
+    override fun log(
+        priority: Int,
+        tag: String?,
+        message: String,
+        t: Throwable?,
+    ) {
+        val level =
+            when (priority) {
+                Log.ERROR -> PlaybackEventLevel.ERROR
+                Log.WARN -> PlaybackEventLevel.WARN
+                else -> return
+            }
+        if (message.startsWith("[YtLogger] ")) return
+        val messageWithoutThrowable =
+            t?.let { throwable ->
+                val stackTrace =
+                    StringWriter(256)
+                        .also { writer ->
+                            throwable.printStackTrace(PrintWriter(writer, false))
+                        }.toString()
+                message.removeSuffix("\n$stackTrace").removeSuffix(stackTrace).removeSuffix("\n")
+            } ?: message
+        PlaybackEventLog.captureApplicationFailure(level, tag ?: "Android", messageWithoutThrowable, t)
+    }
 }
 
 private fun currentProcessName(): String =

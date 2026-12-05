@@ -65,7 +65,6 @@ import com.metrolist.android.playback.launchSystemEqualizer
 import com.metrolist.android.ui.component.rememberMetroEqProfilePicker
 import com.metrolist.android.ui.download.rememberDownloadPermissionGate
 import com.metrolist.shared.db.MusicDatabase
-import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.action_download
 import com.metrolist.shared.generated.resources.back
@@ -86,6 +85,7 @@ import com.metrolist.shared.generated.resources.queued_song
 import com.metrolist.shared.generated.resources.remove_download
 import com.metrolist.shared.generated.resources.removed_dislike
 import com.metrolist.shared.generated.resources.removed_download
+import com.metrolist.shared.generated.resources.sleep_timer
 import com.metrolist.shared.generated.resources.song_details
 import com.metrolist.shared.generated.resources.suggested_to_host
 import com.metrolist.shared.generated.resources.system_equalizer_unavailable
@@ -95,6 +95,7 @@ import com.metrolist.shared.generated.resources.unknown_artist
 import com.metrolist.shared.generated.resources.volume
 import com.metrolist.shared.listentogether.ListenTogetherRoomRole
 import com.metrolist.shared.model.previewAspectRatio
+import com.metrolist.shared.playback.LocalPlayerSession
 import com.metrolist.shared.settings.MusicVideoQuality
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
@@ -105,7 +106,9 @@ import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.ui.components.PlayerMenuActionGroup
 import com.metrolist.shared.ui.components.PlayerMenuPrimaryActions
 import com.metrolist.shared.ui.components.PopupVisibility
+import com.metrolist.shared.ui.components.SleepTimerDialog
 import com.metrolist.shared.ui.components.TempoPitchControls
+import com.metrolist.shared.ui.components.isDislikedAsState
 import com.metrolist.shared.ui.components.rememberModalSheetState
 import com.metrolist.shared.ui.equalizer.EqualizerDialog
 import com.metrolist.shared.ui.equalizer.MetroEqSheet
@@ -128,9 +131,7 @@ import com.metrolist.shared.ui.navigation.rememberNavigationMotion
 import com.metrolist.shared.ui.theme.ComponentShapes
 import com.metrolist.shared.utils.formatPlaybackSpeed
 import com.metrolist.shared.viewmodels.PlayerViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
@@ -190,6 +191,23 @@ fun PlayerMenu(
     val menuSheetState = rememberModalSheetState()
     var showPlaybackSpeed by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
+    val playerSession = LocalPlayerSession.current
+    var showSleepTimer by remember { mutableStateOf(false) }
+    if (playerSession != null) {
+        PopupVisibility(visible = showSleepTimer) {
+            val timerState by playerSession.sleepTimerState.collectAsState()
+            SleepTimerDialog(
+                state = timerState,
+                onDismiss = {
+                    showSleepTimer = false
+                    onDismiss()
+                },
+                onStart = playerSession::startSleepTimer,
+                onStopAfterCurrentSong = playerSession::stopAfterCurrentSong,
+                onCancelTimer = playerSession::cancelSleepTimer,
+            )
+        }
+    }
     if (showEqualizer) {
         EqualizerDialog(
             onDismiss = { if (isTv) showEqualizer = false else onDismiss() },
@@ -231,7 +249,7 @@ fun PlayerMenu(
     var showVideoResolution by remember { mutableStateOf(false) }
     var downloadRefreshKey by remember { mutableIntStateOf(0) }
     var isDownloaded by remember(currentSong?.id) { mutableStateOf(false) }
-    val isDisliked = currentSong?.id?.let { SongLikeState.isDisliked(it) } ?: false
+    val isDisliked = currentSong?.id?.let { SongLikeState.isDislikedAsState(it) } ?: false
 
     LaunchedEffect(currentSong?.id, downloadRefreshKey) {
         val songId = currentSong?.id
@@ -239,7 +257,7 @@ fun PlayerMenu(
             if (songId == null) {
                 false
             } else {
-                withContext(Dispatchers.IO) { database.dao().cachedAudio(songId)?.kind == KIND_DOWNLOAD }
+                audioCacheManager.isDownloaded(songId)
             }
     }
 
@@ -570,6 +588,13 @@ fun PlayerMenu(
                                                 }
                                             }),
                                             tempoPitchMenuAction(Settings.shared.varispeed) { showPlaybackSpeed = true },
+                                            playerSession?.takeUnless { isGuest }?.let {
+                                                PlayerMenuAction(
+                                                    icon = MetrolistIcons.Outlined.Bedtime,
+                                                    title = stringResource(Res.string.sleep_timer),
+                                                    onClick = { showSleepTimer = true },
+                                                )
+                                            },
                                         ),
                                 )
                             }

@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.retryWhen
  * applied") and the exception ends the flow for good: on the first iPhone simulator run (5 Dec
  * 2026) it stopped the like watcher for the whole session, so likes would not have reached taste.
  * The state is readable a moment later, so the read is made again, a few times, before giving up.
- * Each new start emits the current value, as the first one does.
+ * Each new start emits the current value, as the first one does. (Upstream's liked songs became a
+ * flow of its own in the merge of the same day; the watchers that still read Compose state use this.)
  */
 internal fun <T> settledSnapshotFlow(block: () -> T): Flow<T> =
     snapshotFlow(block).retryWhen { cause, attempt ->

@@ -148,6 +148,14 @@ object AboutContributors {
     val leads: List<AboutContributor> =
         listOf(
             AboutContributor(
+                name = "Nyx",
+                role = AboutContributorRole.ANDROID_LEAD,
+                githubHandle = "nyxiereal",
+                websiteUrl = "https://nyx.meowery.eu",
+                sponsorUrl = "https://github.com/sponsors/nyxiereal",
+                avatarShape = AboutAvatarShape.COOKIE_9_SIDED,
+            ),
+            AboutContributor(
                 name = "Lamp",
                 role = AboutContributorRole.DESKTOP_LEAD,
                 githubHandle = "l6t9",
@@ -156,18 +164,6 @@ object AboutContributors {
                 avatarShape = AboutAvatarShape.COOKIE_9_SIDED,
             ),
             AboutContributor(
-                name = "Nyx",
-                role = AboutContributorRole.ANDROID_LEAD,
-                githubHandle = "nyxiereal",
-                websiteUrl = "https://nyx.meowery.eu",
-                sponsorUrl = "https://github.com/sponsors/nyxiereal",
-                avatarShape = AboutAvatarShape.COOKIE_9_SIDED,
-            ),
-        ).sortedBy { it.name.lowercase() }
-
-    val collaborators: List<AboutContributor> =
-        listOf(
-            AboutContributor(
                 name = "Adriel O'Connel",
                 role = AboutContributorRole.MULTIPLATFORM_DEVELOPMENT,
                 githubHandle = "adrielGGmotion",
@@ -175,6 +171,10 @@ object AboutContributors {
                 avatarShape = AboutAvatarShape.COOKIE_4_SIDED,
                 favoriteSongVideoId = "m2zUrruKjDQ",
             ),
+        )
+
+    val collaborators: List<AboutContributor> =
+        listOf(
             AboutContributor(
                 name = "Show",
                 role = AboutContributorRole.ANDROID_DESIGNER,

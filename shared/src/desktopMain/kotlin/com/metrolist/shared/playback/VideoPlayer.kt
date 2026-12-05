@@ -1,6 +1,5 @@
 package com.metrolist.shared.playback
 
-import androidx.compose.runtime.snapshots.Snapshot
 import com.metrolist.shared.playback.ffmpeg.FFmpegFrameGrabber
 import com.metrolist.shared.playback.ffmpeg.Frame
 import com.metrolist.shared.playback.ffmpeg.HttpRangeInputStream
@@ -40,6 +39,9 @@ import org.jetbrains.skia.ImageInfo
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+
+private val videoIdPattern = Regex("[?&]v=([a-zA-Z0-9_-]+)")
+private val mediaLengthPattern = Regex("[?&]clen=([0-9]+)")
 
 enum class VideoPixelFormat {
     NV12,
@@ -390,7 +392,7 @@ actual class VideoPlayer actual constructor(
         if (url.startsWith("sabr-video://", ignoreCase = true)) {
             return false
         }
-        currentVideoId = Regex("[?&]v=([a-zA-Z0-9_-]+)").find(url)?.groupValues?.get(1) ?: ""
+        currentVideoId = videoIdPattern.find(url)?.groupValues?.get(1) ?: ""
         val useRangeStream = shouldUseRangeStreamForVideoUrl(url)
         streamSourceDescription =
             when {
@@ -402,7 +404,7 @@ actual class VideoPlayer actual constructor(
         val grabberInput: SeekableMediaSource? =
             if (useRangeStream) {
                 val clen =
-                    Regex("[?&]clen=([0-9]+)")
+                    mediaLengthPattern
                         .find(url)
                         ?.groupValues
                         ?.get(1)
@@ -591,7 +593,7 @@ actual class VideoPlayer actual constructor(
             } catch (e: Exception) {
                 if (loadJobId == currentLoadJobId) {
                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video preparation failed", e)
-                    Logger.w("VideoPlayer", "prepare failed type=${e::class.simpleName ?: "unknown"}")
+                    Logger.w("VideoPlayer", "prepare failed type=${e::class.simpleName ?: "unknown"}", e)
                 }
                 synchronized(lifecycleLock) {
                     if (loadJobId == currentLoadJobId) close()
@@ -638,7 +640,7 @@ actual class VideoPlayer actual constructor(
                                     }
                                 } catch (e: Exception) {
                                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Initial video seek failed", e)
-                                    Logger.w("VideoPlayer", "Initial seek failed type=${e::class.simpleName ?: "unknown"}")
+                                    Logger.w("VideoPlayer", "Initial seek failed type=${e::class.simpleName ?: "unknown"}", e)
                                 }
                             }
                             if (looping) resetLoopClock(startMs)
@@ -663,7 +665,7 @@ actual class VideoPlayer actual constructor(
                                     Logger.d("VideoPlayer", "User seek landed at ${landedMs}ms")
                                 } catch (e: Exception) {
                                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video seek failed", e)
-                                    Logger.w("VideoPlayer", "Seek failed type=${e::class.simpleName ?: "unknown"}")
+                                    Logger.w("VideoPlayer", "Seek failed type=${e::class.simpleName ?: "unknown"}", e)
                                 }
                                 synchronized(lifecycleLock) {
                                     if (loadJobId == playbackLoadJobId) onSeekLanded?.invoke(landedMs)
@@ -685,7 +687,7 @@ actual class VideoPlayer actual constructor(
                                         initialVideoFrameRendered = false
                                     } catch (e: Exception) {
                                         PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video loop restart failed", e)
-                                        Logger.w("VideoPlayer", "Loop restart failed type=${e::class.simpleName ?: "unknown"}")
+                                        Logger.w("VideoPlayer", "Loop restart failed type=${e::class.simpleName ?: "unknown"}", e)
                                     }
                                 }
                                 if (frame == null && isRunning && !isPaused) {
@@ -758,7 +760,7 @@ actual class VideoPlayer actual constructor(
                         Logger.d("VideoPlayer", "Decode loop interrupted")
                     } catch (e: Exception) {
                         PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video decode loop failed", e)
-                        Logger.e("VideoPlayer", "Decode loop failed type=${e::class.simpleName ?: "unknown"}")
+                        Logger.e("VideoPlayer", "Decode loop failed type=${e::class.simpleName ?: "unknown"}", e)
                     } finally {
                         Logger.i("VideoPlayer", "decodeThread exiting (loadJobId matches=${loadJobId == playbackLoadJobId})")
                         synchronized(lifecycleLock) {
@@ -834,9 +836,6 @@ actual class VideoPlayer actual constructor(
             requestedTargetHeight = viewportHeight
             requestedFillViewport = fillViewport
         }
-    }
-
-    actual fun setSurface(surface: Any?) {
     }
 
     actual fun close() {
@@ -1044,9 +1043,9 @@ actual class VideoPlayer actual constructor(
                 videoFrame.close()
                 return false
             }
-            Snapshot.withMutableSnapshot {
-                onFrame(videoFrame)
-            }
+            // A global state write lets Compose send the change from the UI thread. Applying a snapshot here
+            // sent it from the decoder thread, and Compose then crashed on cross-thread layer observation.
+            onFrame(videoFrame)
         }
         val renderDuration = processDuration + (System.nanoTime() - emitStartNanos)
 
@@ -1189,7 +1188,8 @@ actual class VideoPlayer actual constructor(
         }
     }
 
-    private val frameHolders = Array(8) { FrameBitmapHolder() }
+    // Keep room for a draw, the published frame and the decoder's next write.
+    private val frameHolders = Array(3) { FrameBitmapHolder() }
     private var nextFrameHolderIndex = 0
     private var cachedW = 0
     private var cachedH = 0

@@ -7,6 +7,7 @@ package com.metrolist.desktop.utils
 
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.XdgUtils
+import com.metrolist.shared.utils.headlessDisplaySizes
 import com.sun.jna.Library
 import com.sun.jna.Native
 import kotlinx.coroutines.runBlocking
@@ -20,14 +21,22 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 object WaylandScale {
     private const val MAX_COMMAND_OUTPUT_CHARS = 64 * 1_024
+    private const val MONITOR_REFRESH_NANOS = 60_000_000_000L
     private val TRUSTED_EXECUTABLE_DIRECTORIES = listOf("/usr/bin", "/bin", "/usr/local/bin")
     private val LOG_FILE: File = File(XdgUtils.getXdgCacheHome(), "metrolist/wayland_scale.log")
     private var applied = false
+
+    @Volatile
+    private var nativeWaylandActive = false
     private val probeBudget = ThreadLocal<ProbeBudget>()
     private val monitorCache = AtomicReference<List<Monitor>>(emptyList())
     private val fallbackScale = AtomicReference<Float?>(null)
@@ -56,6 +65,13 @@ object WaylandScale {
 
     fun detectAndApply() {
         if (applied) return
+
+        if (configureNativeWaylandBackend()) {
+            applied = true
+            log("Applied native Wayland backend (Tao)")
+            return
+        }
+
         if (isWayland() && Settings.shared.disableWaylandScaleFix) {
             log("Wayland scale fix disabled by settings")
             applied = true
@@ -64,19 +80,10 @@ object WaylandScale {
 
         val forceScale = forcedScale()
 
-        if (isWayland() && usesNativeWayland()) {
-            System.setProperty("awt.toolkit.name", "WLToolkit")
-            System.setProperty("jdk.gtk.version", "3")
-            System.setProperty("sun.java2d.uiScale.enabled", "true")
-            if (forceScale != null) System.setProperty("sun.java2d.uiScale", forceScale.toString())
-            applied = true
-            return
-        }
-
         val scale =
             withProbeBudget {
                 val detectedScale = forceScale ?: detectScale()
-                if (isWayland()) applyCursorTheme()
+                if (isWayland()) applyCursorTheme(detectedScale)
                 detectedScale
             }
         if (scale != null && scale in 0.1f..10.0f) {
@@ -104,8 +111,65 @@ object WaylandScale {
         properties.setProperty("skiko.uiScale", scale.toString())
     }
 
-    private fun usesNativeWayland(): Boolean =
-        System.getProperty("metrolist.useWakefield") == "true" || System.getenv("METROLIST_USE_WAKEFIELD") == "1"
+    fun isNativeWaylandActive(): Boolean = nativeWaylandActive
+
+    internal fun hasWaylandDisplay(
+        environment: Map<String, String> = System.getenv(),
+        defaultSocketExists: (File) -> Boolean = File::exists,
+    ): Boolean {
+        if (!environment["WAYLAND_DISPLAY"].isNullOrBlank()) return true
+        val runtimeDir = environment["XDG_RUNTIME_DIR"]?.takeIf(String::isNotBlank) ?: return false
+        return defaultSocketExists(File(runtimeDir, "wayland-0"))
+    }
+
+    internal fun shouldUseNativeWayland(
+        environment: Map<String, String> = System.getenv(),
+        properties: Properties = System.getProperties(),
+        waylandDisplayAvailable: Boolean = hasWaylandDisplay(environment),
+    ): Boolean {
+        if (properties.getProperty("metrolist.useWayland") == "false") return false
+        if (properties.getProperty("metrolist.useWakefield") == "false") return false
+        if (environment["METROLIST_USE_WAYLAND"] == "0" || environment["METROLIST_USE_WAKEFIELD"] == "0") return false
+        if (!waylandDisplayAvailable) return false
+
+        val explicitlyRequested =
+            properties.getProperty("metrolist.useWayland") == "true" ||
+                properties.getProperty("metrolist.useWakefield") == "true" ||
+                environment["METROLIST_USE_WAYLAND"] == "1" ||
+                environment["METROLIST_USE_WAKEFIELD"] == "1"
+        return explicitlyRequested || environment["DISPLAY"].isNullOrBlank()
+    }
+
+    fun configureNativeWaylandBackend(): Boolean {
+        if (!shouldUseNativeWayland()) return false
+        // Keep AWT headless so accidental Swing/AWT lookups never attempt an X11 connection.
+        System.setProperty("java.awt.headless", "true")
+        nativeWaylandActive = true
+        // Headless AWT cannot measure displays, so the automatic video cap reads the compositor's monitors.
+        // shortcut: KDE reports no per-monitor sizes here, so it keeps the 2160p default; read GdkMonitor if that matters.
+        // Probes spawn compositor commands, so they run on their own thread and callers read the last result.
+        val refreshing = AtomicBoolean(false)
+        val lastRefresh = AtomicLong(0L)
+
+        fun refreshInBackground() {
+            if (!refreshing.compareAndSet(false, true)) return
+            lastRefresh.set(System.nanoTime())
+            thread(isDaemon = true, name = "WaylandMonitorRefresh") {
+                try {
+                    runCatching { refreshMonitorCache() }
+                } finally {
+                    refreshing.set(false)
+                }
+            }
+        }
+        refreshInBackground()
+        headlessDisplaySizes = {
+            // Re-read at most once a minute so a monitor change reaches a later stream.
+            if (System.nanoTime() - lastRefresh.get() >= MONITOR_REFRESH_NANOS) refreshInBackground()
+            monitorCache.get().map { (it.w * it.scale).roundToInt() to (it.h * it.scale).roundToInt() }
+        }
+        return true
+    }
 
     private fun forcedScale(): Float? =
         parseScale(System.getProperty("metrolist.forceScale")) ?: parseScale(System.getenv("METROLIST_FORCE_SCALE"))
@@ -117,6 +181,7 @@ object WaylandScale {
     }
 
     fun ensureDisplay(): Boolean {
+        if (configureNativeWaylandBackend()) return true
         System.setProperty("java.awt.headless", "false")
 
         val currentDisplay = System.getenv("DISPLAY")
@@ -125,7 +190,6 @@ object WaylandScale {
             return true
         }
 
-        if (System.getProperty("metrolist.useWakefield") == "true" || System.getenv("METROLIST_USE_WAKEFIELD") == "1") return true
         val detectedDisplay =
             resolveSessionDisplay(
                 runtimeDirectory = System.getenv("XDG_RUNTIME_DIR")?.takeIf(String::isNotBlank)?.let(::File),
@@ -176,9 +240,21 @@ object WaylandScale {
             val processEnvClass = Class.forName("java.lang.ProcessEnvironment")
             val theEnvironmentField = processEnvClass.getDeclaredField("theEnvironment")
             theEnvironmentField.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            val env = theEnvironmentField.get(null) as MutableMap<String, String>
-            env[name] = value
+            val rawEnv = theEnvironmentField.get(null)
+
+            val stringEnvClass =
+                runCatching { Class.forName("java.lang.ProcessEnvironment\$StringEnvironment") }.getOrNull()
+            if (stringEnvClass != null && rawEnv is MutableMap<*, *>) {
+                val ctor = stringEnvClass.getDeclaredConstructor(MutableMap::class.java)
+                ctor.isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                val stringEnv = ctor.newInstance(rawEnv) as MutableMap<String, String>
+                stringEnv[name] = value
+            } else {
+                @Suppress("UNCHECKED_CAST")
+                val env = rawEnv as MutableMap<String, String>
+                env[name] = value
+            }
 
             val theCaseInsensitiveEnvironmentField =
                 runCatching { processEnvClass.getDeclaredField("theCaseInsensitiveEnvironment") }.getOrNull()
@@ -206,7 +282,7 @@ object WaylandScale {
         windowWidth: Int,
         windowHeight: Int,
     ): Float? {
-        if (isWayland() && (Settings.shared.disableWaylandScaleFix || usesNativeWayland())) return null
+        if (nativeWaylandActive || (isWayland() && (Settings.shared.disableWaylandScaleFix || shouldUseNativeWayland()))) return null
 
         forcedScale()?.let { return it }
 
@@ -260,7 +336,22 @@ object WaylandScale {
     fun refreshMonitorCache() {
         val desktop = System.getenv("XDG_CURRENT_DESKTOP")?.lowercase() ?: ""
         if (desktop.contains("gnome")) {
-            queryGnomeState()?.let { updateMonitorCache(parseGnomeMonitors(it)) }
+            queryGnomeState()?.let { state ->
+                val monitors = parseGnomeMonitors(state)
+                val adjusted =
+                    if (nativeWaylandActive || !isGnomeLogicalLayout(state)) {
+                        monitors
+                    } else {
+                        val xwaylandScale =
+                            monitors.maxOfOrNull { it.scale }?.let { resolveGnomeXwaylandScale(it) }
+                        if (xwaylandScale != null) {
+                            monitors.map { it.copy(scale = xwaylandScale) }
+                        } else {
+                            monitors
+                        }
+                    }
+                updateMonitorCache(adjusted)
+            }
             return
         }
         if (desktop.contains("kde") || desktop.contains("plasma")) {
@@ -348,13 +439,35 @@ object WaylandScale {
         environment: Map<String, String>,
         query: (String) -> String?,
         readConfig: () -> String?,
+        scale: Float? = null,
+        xrdbQuery: (() -> String?)? = null,
     ): Pair<String?, Int?> {
         val needsTheme = environment["XCURSOR_THEME"].isNullOrBlank()
         val needsSize = environment["XCURSOR_SIZE"].isNullOrBlank()
         if (!needsTheme && !needsSize) return null to null
         val alreadyProbed = environment["METROLIST_CURSOR_CONFIGURED"] == "1"
         var theme = if (needsTheme && !alreadyProbed) query("cursor-theme")?.trim()?.removeSurrounding("'") else null
-        var size = if (needsSize && !alreadyProbed) query("cursor-size")?.trim()?.toIntOrNull()?.takeIf { it > 0 } else null
+        var size =
+            if (needsSize && !alreadyProbed) {
+                xrdbQuery?.invoke()?.let { xrdbOutput ->
+                    Regex("""(?m)^Xcursor\.size:\s*(\d+)\s*$""")
+                        .find(xrdbOutput)
+                        ?.groupValues
+                        ?.get(1)
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                }
+            } else {
+                null
+            }
+        if (needsSize && size == null && !alreadyProbed) {
+            val rawSize = query("cursor-size")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            size =
+                rawSize?.let { baseSize ->
+                    val effectiveScale = scale?.takeIf { it > 0f } ?: 1f
+                    (baseSize * effectiveScale).roundToInt().coerceAtLeast(1)
+                }
+        }
         if ((needsTheme && theme.isNullOrBlank()) || (needsSize && size == null)) {
             val config = readConfig().orEmpty()
             if (needsTheme && theme.isNullOrBlank()) {
@@ -385,22 +498,31 @@ object WaylandScale {
     internal fun readKdeCursorConfig(environment: Map<String, String> = System.getenv()): String? =
         File(kdeConfigHome(environment), "kcminputrc").takeIf(File::isFile)?.readText()
 
-    private fun applyCursorTheme() {
+    private fun applyCursorTheme(scale: Float? = null) {
         try {
             val (theme, size) =
                 resolveCursorSettings(
                     environment = System.getenv(),
                     query = { runCommand("gsettings", "get", "org.gnome.desktop.interface", it) },
                     readConfig = { readKdeCursorConfig() },
+                    scale = scale,
+                    xrdbQuery = { runCommand("xrdb", "-query") },
                 )
+            log("Resolved cursor settings: theme=$theme, size=$size, scale=$scale")
             if (theme == null && size == null) return
             val libc = Native.load("c", LibC::class.java) as LibC
             if (theme != null) {
                 libc.setenv("XCURSOR_THEME", theme, 1)
                 libc.setenv("GDK_CURSOR_THEME", theme, 1)
+                updateJavaEnv("XCURSOR_THEME", theme)
+                updateJavaEnv("GDK_CURSOR_THEME", theme)
             }
-            if (size != null) libc.setenv("XCURSOR_SIZE", size.toString(), 1)
-        } catch (_: Throwable) {
+            if (size != null) {
+                libc.setenv("XCURSOR_SIZE", size.toString(), 1)
+                updateJavaEnv("XCURSOR_SIZE", size.toString())
+            }
+        } catch (e: Throwable) {
+            log("Failed to apply cursor theme: ${e.message}")
         }
     }
 
@@ -519,7 +641,43 @@ object WaylandScale {
 
     internal fun detectScaleFromGnome(
         query: (String, List<String>) -> String? = { command, arguments -> runCommand(command, *arguments.toTypedArray()) },
-    ): Float? = queryGnomeState(query)?.let(::parseGnomeScale)
+    ): Float? {
+        val state = queryGnomeState(query) ?: return null
+        val gnomeScale = parseGnomeScale(state) ?: return null
+        if (!isGnomeLogicalLayout(state)) return gnomeScale
+        val maxMonitorScale = parseGnomeMonitors(state).maxOfOrNull { it.scale } ?: gnomeScale
+        return resolveGnomeXwaylandScale(maxMonitorScale, query) ?: gnomeScale
+    }
+
+    private fun isGnomeLogicalLayout(output: String): Boolean = Regex("""'layout-mode':\s*<(?:uint32\s+)?1>""").containsMatchIn(output)
+
+    internal fun resolveGnomeXwaylandScale(
+        gnomeScale: Float,
+        query: (String, List<String>) -> String? = { command, arguments -> runCommand(command, *arguments.toTypedArray()) },
+    ): Float? {
+        val xwaylandFactor =
+            query("gsettings", listOf("get", "org.gnome.mutter.wayland", "xwayland-scaling-factor"))
+                ?.trim()
+                ?.toFloatOrNull()
+        if (xwaylandFactor != null) {
+            return if (xwaylandFactor > 0f) {
+                xwaylandFactor.roundToInt().coerceIn(1, 10).toFloat()
+            } else {
+                ceil(gnomeScale.toDouble()).toFloat()
+            }
+        }
+        val experimentalFeatures =
+            query("gsettings", listOf("get", "org.gnome.mutter", "experimental-features"))
+                ?: return null
+        return if (
+            experimentalFeatures.contains("xwayland-native-scaling") &&
+            experimentalFeatures.contains("scale-monitor-framebuffer")
+        ) {
+            ceil(gnomeScale.toDouble()).toFloat()
+        } else {
+            1f
+        }
+    }
 
     private fun queryGnomeState(
         query: (String, List<String>) -> String? = { command, arguments ->

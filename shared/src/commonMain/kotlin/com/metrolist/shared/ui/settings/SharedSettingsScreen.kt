@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -61,6 +61,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -103,8 +105,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import com.metrolist.shared.generated.resources.*
+import com.metrolist.shared.playlistimport.PlaylistImportProgressIndicator
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.ExpressiveSwitch
+import com.metrolist.shared.ui.components.RefreshIndicator
 import com.metrolist.shared.ui.components.SwipeBackLayout
 import com.metrolist.shared.ui.components.focusOutline
 import com.metrolist.shared.ui.components.singleLineMarquee
@@ -113,11 +117,16 @@ import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.menu.ExpressiveSelectionMenu
 import com.metrolist.shared.ui.menu.trackPressPosition
+import com.metrolist.shared.ui.navigation.AdaptivePanes
+import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
 import com.metrolist.shared.ui.navigation.PredictiveNavigationContent
+import com.metrolist.shared.ui.navigation.rememberHingeSplitState
 import com.metrolist.shared.ui.navigation.rememberNavigationMotion
+import com.metrolist.shared.ui.navigation.widthBreakpoint
 import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.desktopArrowScroll
 import com.metrolist.shared.ui.utils.segmentedGroupShape
+import com.metrolist.shared.utils.isPullToRefreshSupported
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.absoluteValue
@@ -149,6 +158,9 @@ fun SharedSettingsScreen(
         rememberMetrolistSettingsRegistry(settingsHost, settingsRevision)
     }
 }
+
+private fun SharedSettingsHost.pageRefresh(pageId: SettingsPageId): (() -> Unit)? =
+    if (pageId in refreshablePages) ({ onPageRefresh(pageId) }) else null
 
 val LocalSettingsPageBottomPadding = compositionLocalOf { 0.dp }
 
@@ -210,93 +222,106 @@ internal fun SharedSettingsRegistryScreen(
     }
 
     var containerWidth by remember { mutableIntStateOf(0) }
+    val hingeSplit = rememberHingeSplitState()
     val expanded =
-        !host.singlePane && with(LocalDensity.current) { containerWidth.toDp() >= 840.dp }
+        !host.singlePane &&
+            (
+                with(LocalDensity.current) { containerWidth.toDp() }.widthBreakpoint >= AdaptiveWidthBreakpoint.EXPANDED ||
+                    hingeSplit.splitsPanes
+            )
     Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .onSizeChanged { containerWidth = it.width },
+                .onSizeChanged { containerWidth = it.width }
+                .then(hingeSplit.modifier),
     ) {
         val previousPageId = pageStack.dropLast(1).lastOrNull()?.let { runCatching { SettingsPageId.valueOf(it) }.getOrNull() }
         if (expanded) {
             val detailPageId = selectedPageId ?: registry.pages.firstOrNull { !it.custom }?.id
-            Row(
+            AdaptivePanes(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.surface)
                         .windowInsetsPadding(WindowInsets.safeDrawing),
-            ) {
-                SettingsNavigationPane(
-                    registry = registry,
-                    selectedPageId = registry.pages.firstOrNull { it.id.name == pageStack.firstOrNull() }?.id ?: detailPageId,
-                    bottomContentPadding = host.bottomContentPadding,
-                    onPageSelected = { openPage(it) },
-                    onSearchResultSelected = { pageId, itemId ->
-                        openPage(pageId, highlightedId = itemId)
-                    },
-                    modifier = Modifier.width(360.dp).fillMaxHeight(),
-                )
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 12.dp, bottom = 12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(80.dp).padding(start = 32.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                spacing = 0.dp,
+                firstPane = {
+                    SettingsNavigationPane(
+                        registry = registry,
+                        selectedPageId = registry.pages.firstOrNull { it.id.name == pageStack.firstOrNull() }?.id ?: detailPageId,
+                        bottomContentPadding = host.bottomContentPadding,
+                        onPageSelected = { openPage(it) },
+                        onSearchResultSelected = { pageId, itemId ->
+                            openPage(pageId, highlightedId = itemId)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                },
+                secondPane = {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(end = 12.dp, bottom = 12.dp),
                     ) {
-                        if (canNavigateBackFromSettings(pageStack, expanded = true)) {
-                            IconButton(onClick = ::closePage, shapes = IconButtonDefaults.shapes()) {
-                                Icon(MetrolistIcons.AutoMirrored.Filled.ArrowBack, stringResource(Res.string.back))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(80.dp).padding(start = 32.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (canNavigateBackFromSettings(pageStack, expanded = true)) {
+                                IconButton(onClick = ::closePage, shapes = IconButtonDefaults.shapes()) {
+                                    Icon(MetrolistIcons.AutoMirrored.Filled.ArrowBack, stringResource(Res.string.back))
+                                }
+                            }
+                            AnimatedContent(
+                                targetState = detailPageId,
+                                transitionSpec = { navigationMotion.transition() },
+                                contentAlignment = Alignment.CenterStart,
+                                label = "desktopSettingsTitle",
+                                modifier = Modifier.weight(1f),
+                            ) { pageId ->
+                                Text(
+                                    text = pageId?.let(registry::get)?.title.orEmpty(),
+                                    style = MaterialTheme.typography.headlineMediumEmphasized,
+                                    maxLines = 1,
+                                    modifier = Modifier.singleLineMarquee(),
+                                )
+                            }
+                            if (host.platform == SettingsPlatform.DESKTOP) {
+                                PlaylistImportProgressIndicator()
+                            }
+                            IconButton(onClick = host.onClose, shapes = IconButtonDefaults.shapes()) {
+                                Icon(MetrolistIcons.Default.Close, stringResource(Res.string.close))
                             }
                         }
-                        AnimatedContent(
-                            targetState = detailPageId,
-                            transitionSpec = { navigationMotion.transition() },
-                            contentAlignment = Alignment.CenterStart,
-                            label = "desktopSettingsTitle",
-                            modifier = Modifier.weight(1f),
-                        ) { pageId ->
-                            Text(
-                                text = pageId?.let(registry::get)?.title.orEmpty(),
-                                style = MaterialTheme.typography.headlineMediumEmphasized,
-                                maxLines = 1,
-                                modifier = Modifier.singleLineMarquee(),
-                            )
-                        }
-                        IconButton(onClick = host.onClose, shapes = IconButtonDefaults.shapes()) {
-                            Icon(MetrolistIcons.Default.Close, stringResource(Res.string.close))
-                        }
-                    }
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ) {
-                        PredictiveNavigationContent(
-                            targetState = detailPageId,
-                            previousState = previousPageId ?: registry.pages.firstOrNull { !it.custom }?.id,
-                            backEnabled = canNavigateBackFromSettings(pageStack, expanded = true),
-                            onBack = ::closePage,
-                            modifier = Modifier.fillMaxSize(),
-                        ) { pageId ->
-                            Box(Modifier.fillMaxSize()) {
-                                pageId?.let(registry::get)?.let { page ->
-                                    SettingsDetailPane(
-                                        page = page,
-                                        listState = pageListStates.getValue(page.id),
-                                        host = host,
-                                        onBack = ::closePage,
-                                        highlightedItemId = highlightedItemId,
-                                        onNavigate = { openPage(it, parentPageId = page.id) },
-                                        onSettingValueChanged = { settingsRevision++ },
-                                    )
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            shape = RoundedCornerShape(28.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            PredictiveNavigationContent(
+                                targetState = detailPageId,
+                                previousState = previousPageId ?: registry.pages.firstOrNull { !it.custom }?.id,
+                                backEnabled = canNavigateBackFromSettings(pageStack, expanded = true),
+                                onBack = ::closePage,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { pageId ->
+                                Box(Modifier.fillMaxSize()) {
+                                    pageId?.let(registry::get)?.let { page ->
+                                        SettingsDetailPane(
+                                            page = page,
+                                            listState = pageListStates.getValue(page.id),
+                                            host = host,
+                                            onBack = ::closePage,
+                                            highlightedItemId = highlightedItemId,
+                                            onNavigate = { openPage(it, parentPageId = page.id) },
+                                            onSettingValueChanged = { settingsRevision++ },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
+                },
+            )
         } else {
             val compactContent: @Composable (SettingsPageId?, String?) -> Unit = { pageId, itemId ->
                 if (pageId == null) {
@@ -321,6 +346,8 @@ internal fun SharedSettingsRegistryScreen(
                             onBack = ::closePage,
                             onNavigate = { openPage(it, parentPageId = page.id) },
                             onSettingValueChanged = { settingsRevision++ },
+                            onRefresh = host.pageRefresh(page.id),
+                            platform = host.platform,
                         )
                     }
                 }
@@ -401,6 +428,7 @@ private fun CompactSettingsHome(
                 },
                 actions = {
                     if (host.platform == SettingsPlatform.DESKTOP) {
+                        PlaylistImportProgressIndicator()
                         IconButton(onClick = host.onClose, shapes = IconButtonDefaults.shapes()) {
                             Icon(MetrolistIcons.Default.Close, stringResource(Res.string.close))
                         }
@@ -461,6 +489,8 @@ private fun CompactSettingsDetail(
     onBack: () -> Unit,
     onNavigate: (SettingsPageId) -> Unit,
     onSettingValueChanged: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    platform: SettingsPlatform? = null,
 ) {
     val isTv = LocalIsTv.current
     val contentFocusRequester = remember { FocusRequester() }
@@ -481,6 +511,11 @@ private fun CompactSettingsDetail(
                         shapes = IconButtonDefaults.shapes(),
                     ) {
                         Icon(MetrolistIcons.AutoMirrored.Filled.ArrowBack, stringResource(Res.string.back))
+                    }
+                },
+                actions = {
+                    if (platform == SettingsPlatform.DESKTOP) {
+                        PlaylistImportProgressIndicator()
                     }
                 },
                 colors =
@@ -520,6 +555,7 @@ private fun CompactSettingsDetail(
                             top = padding.calculateTopPadding() + 12.dp,
                             bottom = 24.dp + bottomContentPadding,
                         ),
+                    onRefresh = onRefresh,
                 )
             }
         }
@@ -659,6 +695,7 @@ private fun SettingsDetailPane(
             onNavigate = onNavigate,
             onSettingValueChanged = onSettingValueChanged,
             contentPadding = PaddingValues(top = 28.dp, bottom = 28.dp + host.bottomContentPadding),
+            onRefresh = host.pageRefresh(page.id),
         )
     }
 }
@@ -672,6 +709,7 @@ private fun SettingsPageList(
     onNavigate: (SettingsPageId) -> Unit,
     onSettingValueChanged: () -> Unit,
     contentPadding: PaddingValues,
+    onRefresh: (() -> Unit)? = null,
 ) {
     var dialogItem by remember { mutableStateOf<SettingsItemRegistration?>(null) }
     val groups = page.groups.filter { it.items.isNotEmpty() }
@@ -704,142 +742,162 @@ private fun SettingsPageList(
     }
     val hasPreview = page.id == SettingsPageId.LYRICS
     val fixedPreview = hasPreview && !LocalIsTv.current
+    val effectiveOnRefresh = onRefresh.takeIf { isPullToRefreshSupported && !LocalIsTv.current }
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (fixedPreview) contentPadding.calculateTopPadding() else 0.dp)) {
         val previewHeight = minOf(300.dp, maxHeight * 0.4f)
+        val listContent: LazyListScope.() -> Unit = {
+            groups.forEachIndexed { groupIndex, group ->
+                item("heading_${group.id}", contentType = "heading") {
+                    AnimatedVisibility(
+                        visible = mainSwitch?.checked != false || groupIndex == 0,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Box(
+                            Modifier.padding(
+                                top =
+                                    if (group.title.isBlank()) {
+                                        0.dp
+                                    } else if (groupIndex == 0) {
+                                        8.dp
+                                    } else {
+                                        24.dp
+                                    },
+                            ),
+                        ) {
+                            SettingsItemGroup(group.copy(items = emptyList()), highlightedItemId, onSettingValueChanged, {})
+                        }
+                    }
+                }
+                items(
+                    group.items.size,
+                    key = { "${group.id}:${group.items[it].id}" },
+                    contentType = { group.items[it].control },
+                ) { index ->
+                    val item = group.items[index]
+                    AnimatedVisibility(
+                        visible = mainSwitch?.checked != false || groupIndex == 0,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Box(
+                            Modifier
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = if (index == group.items.lastIndex) 0.dp else 4.dp),
+                        ) {
+                            SettingsItemRow(
+                                item =
+                                    if (group.enabled &&
+                                        (mainSwitch?.checked != false || groupIndex == 0)
+                                    ) {
+                                        item
+                                    } else {
+                                        item.copy(enabled = false)
+                                    },
+                                first = index == 0,
+                                last = index == group.items.lastIndex,
+                                highlighted = item.id == highlightedItemId,
+                                onSettingValueChanged = onSettingValueChanged,
+                                onClick = {
+                                    when (item.control) {
+                                        SettingsControl.SWITCH, SettingsControl.MAIN_SWITCH -> {
+                                            item.onCheckedChange?.invoke(item.checked != true)
+                                            onSettingValueChanged()
+                                        }
+
+                                        SettingsControl.SLIDER, SettingsControl.TEXT -> {
+                                            dialogItem = item
+                                        }
+
+                                        SettingsControl.CHOICE -> {
+                                        }
+
+                                        SettingsControl.NAVIGATION -> {
+                                            item.destination?.let(onNavigate)
+                                        }
+
+                                        SettingsControl.ACTION -> {
+                                            if (item.confirmationMessage == null) {
+                                                item.onClick?.invoke()
+                                                onSettingValueChanged()
+                                            } else {
+                                                dialogItem = item
+                                            }
+                                        }
+
+                                        SettingsControl.CUSTOM -> {
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                if (groupIndex == 0 && mainSwitch != null) {
+                    item("integration_description") {
+                        AnimatedVisibility(
+                            visible = mainSwitch.checked == false,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Text(
+                                text = mainSwitch.description.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (hasPreview && !fixedPreview) {
+                item("lyrics_preview") {
+                    lyricsPreview(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp)
+                            .height(previewHeight)
+                            .padding(horizontal = 16.dp),
+                    )
+                }
+            }
+        }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (fixedPreview) 16.dp else 0.dp)) {
             if (fixedPreview) {
                 lyricsPreview(Modifier.fillMaxWidth().height(previewHeight).padding(horizontal = 16.dp))
             }
-            DragScrollableColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().desktopArrowScroll(listState),
-                contentPadding =
-                    if (fixedPreview) {
-                        PaddingValues(
-                            bottom = contentPadding.calculateBottomPadding(),
-                        )
-                    } else {
-                        contentPadding
-                    },
-            ) {
-                groups.forEachIndexed { groupIndex, group ->
-                    item("heading_${group.id}", contentType = "heading") {
-                        AnimatedVisibility(
-                            visible = mainSwitch?.checked != false || groupIndex == 0,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Box(
-                                Modifier.padding(
-                                    top =
-                                        if (group.title.isBlank()) {
-                                            0.dp
-                                        } else if (groupIndex == 0) {
-                                            8.dp
-                                        } else {
-                                            24.dp
-                                        },
-                                ),
-                            ) {
-                                SettingsItemGroup(group.copy(items = emptyList()), highlightedItemId, onSettingValueChanged, {})
-                            }
-                        }
-                    }
-                    items(
-                        group.items.size,
-                        key = { "${group.id}:${group.items[it].id}" },
-                        contentType = { group.items[it].control },
-                    ) { index ->
-                        val item = group.items[index]
-                        AnimatedVisibility(
-                            visible = mainSwitch?.checked != false || groupIndex == 0,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Box(
-                                Modifier
-                                    .padding(horizontal = 16.dp)
-                                    .padding(bottom = if (index == group.items.lastIndex) 0.dp else 4.dp),
-                            ) {
-                                SettingsItemRow(
-                                    item =
-                                        if (group.enabled &&
-                                            (mainSwitch?.checked != false || groupIndex == 0)
-                                        ) {
-                                            item
-                                        } else {
-                                            item.copy(enabled = false)
-                                        },
-                                    first = index == 0,
-                                    last = index == group.items.lastIndex,
-                                    highlighted = item.id == highlightedItemId,
-                                    onSettingValueChanged = onSettingValueChanged,
-                                    onClick = {
-                                        when (item.control) {
-                                            SettingsControl.SWITCH, SettingsControl.MAIN_SWITCH -> {
-                                                item.onCheckedChange?.invoke(item.checked != true)
-                                                onSettingValueChanged()
-                                            }
-
-                                            SettingsControl.SLIDER, SettingsControl.TEXT -> {
-                                                dialogItem = item
-                                            }
-
-                                            SettingsControl.CHOICE -> {
-                                            }
-
-                                            SettingsControl.NAVIGATION -> {
-                                                item.destination?.let(onNavigate)
-                                            }
-
-                                            SettingsControl.ACTION -> {
-                                                if (item.confirmationMessage == null) {
-                                                    item.onClick?.invoke()
-                                                    onSettingValueChanged()
-                                                } else {
-                                                    dialogItem = item
-                                                }
-                                            }
-
-                                            SettingsControl.CUSTOM -> {
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    if (groupIndex == 0 && mainSwitch != null) {
-                        item("integration_description") {
-                            AnimatedVisibility(
-                                visible = mainSwitch.checked == false,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut(),
-                            ) {
-                                Text(
-                                    text = mainSwitch.description.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (hasPreview && !fixedPreview) {
-                    item("lyrics_preview") {
-                        lyricsPreview(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 16.dp)
-                                .height(previewHeight)
-                                .padding(horizontal = 16.dp),
-                        )
-                    }
-                }
+            if (effectiveOnRefresh != null) {
+                SettingsPullToRefreshPageList(
+                    effectiveOnRefresh,
+                    listState,
+                    contentPadding =
+                        if (fixedPreview) {
+                            PaddingValues(
+                                bottom = contentPadding.calculateBottomPadding(),
+                            )
+                        } else {
+                            contentPadding
+                        },
+                    content = listContent,
+                )
+            } else {
+                DragScrollableColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().desktopArrowScroll(listState),
+                    contentPadding =
+                        if (fixedPreview) {
+                            PaddingValues(
+                                bottom = contentPadding.calculateBottomPadding(),
+                            )
+                        } else {
+                            contentPadding
+                        },
+                    content = listContent,
+                )
             }
         }
     }
+
     val activeDialogItem =
         dialogItem?.let { dialog ->
             groups
@@ -878,6 +936,46 @@ private fun SettingsPageList(
             else -> {
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsPullToRefreshPageList(
+    onRefresh: () -> Unit,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    content: LazyListScope.() -> Unit,
+) {
+    val pullToRefreshState = rememberPullToRefreshState()
+    var refreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshing) {
+        if (!refreshing) return@LaunchedEffect
+        delay(700.milliseconds)
+        refreshing = false
+    }
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            onRefresh()
+        },
+        state = pullToRefreshState,
+        indicator = {
+            // Keep the indicator below the top bar, which overlays the box on compact screens.
+            RefreshIndicator(
+                state = pullToRefreshState,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = contentPadding.calculateTopPadding()),
+            )
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        DragScrollableColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().desktopArrowScroll(listState),
+            contentPadding = contentPadding,
+            content = content,
+        )
     }
 }
 

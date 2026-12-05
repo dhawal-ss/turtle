@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -33,8 +34,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
@@ -47,13 +46,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ScrollField
+import androidx.compose.material3.ScrollFieldDefaults
+import androidx.compose.material3.ScrollFieldState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberScrollFieldState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,19 +63,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.metrolist.shared.generated.resources.Res
@@ -100,8 +97,6 @@ import com.metrolist.shared.generated.resources.sleep_timer_separator
 import com.metrolist.shared.generated.resources.sleep_timer_set_default
 import com.metrolist.shared.playback.SleepTimerDefaults
 import com.metrolist.shared.playback.SleepTimerState
-import com.metrolist.shared.playback.sleepTimerDurationMs
-import com.metrolist.shared.playback.sleepTimerFieldValue
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.icons.MetrolistIcons
@@ -120,13 +115,18 @@ fun SleepTimerDialog(
     onCancelTimer: () -> Unit,
     allowEndOfSong: Boolean = true,
 ) {
+    val popupSession = LocalPopupSession.current
+    var displayedState by remember { mutableStateOf(state) }
+    if (popupSession == null || popupSession.state.targetVisible) {
+        displayedState = state
+    }
     val defaults = remember { Settings.shared.sleepTimerDefaults }
-    var hours by rememberSaveable { mutableStateOf((defaults.durationMinutes / 60).toString().padStart(2, '0')) }
-    var minutes by rememberSaveable { mutableStateOf((defaults.durationMinutes % 60).toString().padStart(2, '0')) }
+    val hours = rememberScrollFieldState(24, defaults.durationMinutes / 60)
+    val minutes = rememberScrollFieldState(60, defaults.durationMinutes % 60)
     var finishCurrentSong by rememberSaveable { mutableStateOf(defaults.finishCurrentSong) }
     var fadeOut by rememberSaveable { mutableStateOf(defaults.fadeOut) }
     var expanded by rememberSaveable { mutableStateOf(true) }
-    val durationMs = sleepTimerDurationMs(hours, minutes)
+    val durationMs = ((hours.targetOption * 60L + minutes.targetOption) * 60_000L).takeIf { it > 0L }
 
     SleepTimerDialogWindow(onDismiss) {
         Surface(
@@ -147,37 +147,28 @@ fun SleepTimerDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    if (state.isActive) {
+                    if (displayedState.isActive) {
                         Text(
-                            if (state.stopAfterCurrentSong) {
+                            if (displayedState.stopAfterCurrentSong) {
                                 stringResource(Res.string.sleep_timer_end_current_song)
                             } else {
-                                stringResource(Res.string.sleep_timer_remaining, formatSleepTimerRemaining(state.remainingMs))
+                                stringResource(Res.string.sleep_timer_remaining, formatSleepTimerRemaining(displayedState.remainingMs))
                             },
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        if (state.finishCurrentSong) Text(stringResource(Res.string.sleep_timer_finish_current_song))
-                        if (state.fadeOut) Text(stringResource(Res.string.sleep_timer_fade_out_enabled))
+                        if (displayedState.finishCurrentSong) Text(stringResource(Res.string.sleep_timer_finish_current_song))
+                        if (displayedState.fadeOut) Text(stringResource(Res.string.sleep_timer_fade_out_enabled))
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            DurationField(hours, { hours = it }, stringResource(Res.string.sleep_timer_hour), 23, Modifier.weight(1f))
-                            Text(
-                                stringResource(Res.string.sleep_timer_separator),
-                                modifier = Modifier.padding(top = 12.dp),
-                                style = MaterialTheme.typography.displayMedium,
-                            )
-                            DurationField(
-                                minutes,
-                                { minutes = it },
-                                stringResource(Res.string.sleep_timer_minute),
-                                59,
-                                Modifier.weight(1f),
-                                last = true,
-                            )
+                            DurationField(hours, stringResource(Res.string.sleep_timer_hour), Modifier.weight(1f))
+                            Box(Modifier.height(ScrollFieldDefaults.ScrollFieldHeight), contentAlignment = Alignment.Center) {
+                                Text(stringResource(Res.string.sleep_timer_separator), style = MaterialTheme.typography.displayMedium)
+                            }
+                            DurationField(minutes, stringResource(Res.string.sleep_timer_minute), Modifier.weight(1f))
                         }
                         if (allowEndOfSong) {
                             FilledTonalButton(
@@ -272,12 +263,12 @@ fun SleepTimerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!state.isActive) {
+                    if (!displayedState.isActive) {
                         OutlinedButton(
                             onClick = {
                                 val saved = Settings.shared.sleepTimerDefaults
-                                hours = (saved.durationMinutes / 60).toString().padStart(2, '0')
-                                minutes = (saved.durationMinutes % 60).toString().padStart(2, '0')
+                                hours.selectedOption = saved.durationMinutes / 60
+                                minutes.selectedOption = saved.durationMinutes % 60
                                 finishCurrentSong = saved.finishCurrentSong
                                 fadeOut = saved.fadeOut
                             },
@@ -291,11 +282,11 @@ fun SleepTimerDialog(
                         modifier = Modifier.tvFocusHighlight(CircleShape),
                         shapes = ButtonDefaults.shapes(),
                     ) {
-                        Text(stringResource(if (state.isActive) Res.string.close else Res.string.cancel))
+                        Text(stringResource(if (displayedState.isActive) Res.string.close else Res.string.cancel))
                     }
                     Button(
                         onClick = {
-                            if (state.isActive) {
+                            if (displayedState.isActive) {
                                 onCancelTimer()
                             } else {
                                 durationMs?.let {
@@ -308,10 +299,10 @@ fun SleepTimerDialog(
                             }
                             onDismiss()
                         },
-                        enabled = state.isActive || durationMs != null,
+                        enabled = displayedState.isActive || durationMs != null,
                         modifier = Modifier.tvFocusHighlight(CircleShape),
                         shapes = ButtonDefaults.shapes(),
-                    ) { Text(stringResource(if (state.isActive) Res.string.sleep_timer_cancel else Res.string.ok)) }
+                    ) { Text(stringResource(if (displayedState.isActive) Res.string.sleep_timer_cancel else Res.string.ok)) }
                 }
             }
         }
@@ -356,56 +347,26 @@ private fun SleepTimerDialogWindow(
 
 @Composable
 private fun DurationField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: ScrollFieldState,
     label: String,
-    maximum: Int,
     modifier: Modifier,
-    last: Boolean = false,
 ) {
     val focusManager = LocalFocusManager.current
-    var input by remember { mutableStateOf(TextFieldValue(value)) }
-    LaunchedEffect(value) {
-        if (input.text != value) input = TextFieldValue(value, TextRange(0, value.length))
-    }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = {
-                if (sleepTimerFieldValue(it.text) != null) {
-                    input = it
-                    onValueChange(it.text)
-                }
-            },
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ScrollField(
+            state = state,
+            contentDescription = label,
             modifier =
                 Modifier
                     .fillMaxWidth()
+                    .height(ScrollFieldDefaults.ScrollFieldHeight)
                     .retainPlaybackKeyFocus()
-                    .onFocusChanged {
-                        if (it.isFocused) input = input.copy(selection = TextRange(0, input.text.length))
-                    }.semantics { contentDescription = label },
-            textStyle = MaterialTheme.typography.displayMedium.copy(textAlign = TextAlign.Center),
-            singleLine = true,
-            isError = sleepTimerFieldValue(value)?.let { it > maximum } == true,
-            shape = MaterialTheme.shapes.small,
-            colors =
-                OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    focusedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = Color.Transparent,
-                ),
-            keyboardOptions =
-                KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = if (last) ImeAction.Done else ImeAction.Next,
-                ),
-            keyboardActions =
-                KeyboardActions(
-                    onNext = { focusManager.moveFocus(FocusDirection.Next) },
-                    onDone = { focusManager.clearFocus() },
-                ),
+                    // ScrollField consumes Up and Down, so the select key is the way out for D-pad users.
+                    .onKeyEvent { event ->
+                        if (event.key != Key.DirectionCenter && event.key != Key.Enter) return@onKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) focusManager.moveFocus(FocusDirection.Down)
+                        true
+                    },
         )
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

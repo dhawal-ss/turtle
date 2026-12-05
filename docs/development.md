@@ -2,7 +2,9 @@
 
 ## Set up a checkout
 
-Use Eclipse Temurin 25, including for the IDE's Gradle JVM. The build requires the `ADOPTIUM` vendor. Java and Kotlin bytecode target 21; the desktop runtime is Java 25. For a custom JDK location, set Gradle's `org.gradle.java.installations.paths`.
+Use Eclipse Temurin 25.0.5.1+2 or a newer Java 25 update, including for the IDE's Gradle JVM. The build requires the `ADOPTIUM` vendor. Java and Kotlin bytecode target 21; the desktop runtime is Java 25. For a custom JDK location, set Gradle's `org.gradle.java.installations.paths`.
+
+Gradle and desktop packaging reject Java 25 builds older than 25.0.5.1 because of [CVE-2026-114938](https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell/). Upgrade an installed older JDK before building. Daemon provisioning downloads and `scripts/deps.sh` install the patched release; CI checks for the latest Java 25 update instead of accepting an older runner cache entry.
 
 JVM tests and desktop launchers enable native access for Skiko, JNA, SQLite and Conscrypt. They allow the Unsafe memory access that protobuf and DataStore use on Java 25.
 
@@ -21,7 +23,7 @@ git submodule update --init --recursive
 
 `metroproto` supplies the shared protocol definitions; coordinate schema changes in its upstream repository. `opusDecoder` needs its `libopus` submodule for native builds.
 
-Install the Android SDK required by `androidApp/build.gradle.kts`, accept its licenses and set `sdk.dir` in the untracked `local.properties`. `./scripts/deps.sh` can provision Temurin 25 and an Android SDK on Linux and macOS. On Windows, install both manually; the script rejects Windows. With SDK command-line tools available, `buildOpusJni` installs its pinned NDK and CMake when missing.
+Install Android SDK Platform 37.2, as required by the Android modules and Navigation3, accept its licenses and set `sdk.dir` in the untracked `local.properties`. `./scripts/deps.sh` can provision Temurin 25 and the Android SDK on Linux and macOS. On Windows, install both manually; the script rejects Windows. With SDK command-line tools available, `buildOpusJni` installs its pinned NDK and CMake when missing.
 
 ## Build and run
 
@@ -85,9 +87,19 @@ For example, Android's `ui/screens/HomeScreen.kt` uses the Android `HomeViewMode
 - Run the affected platform's [checks](checks.md). Format changed Kotlin with `ktlint --format` or the module's `ktlintFormat` task, then review the result.
 - Use Conventional Commits and `<type>/<short-kebab-case-description>` branch names. Do not bump `appVersion` in a feature or fix; it triggers releases.
 
+## PR disclosure
+
+Every PR body must include a visible `AI usage:` line naming all AI models used to author or modify its code or documentation, including later agent edits. Include model versions when known. An editor or agent name alone, such as Cursor or Codex, does not identify the model. Do not guess an identity that the tool does not expose. If no AI authored any changes, write `AI usage: No AI was used.`
+
+The [PR disclosure workflow](../.github/workflows/pr-ai-disclosure.yml) comments when the declaration is missing or unfilled and updates its existing comment when a declaration is provided. Do not approve or merge until the required disclosure is present and complete. The automated check verifies the declaration's presence, not whether the author named the models truthfully.
+
 ## Icons
 
-Gradient app icon sources live in `assets/app-icons/gradient/`. Its foreground, monochrome and full SVGs center the glyph in a 52 dp box on the 108 dp adaptive canvas, matching the visual size of Android's Original glyph. Render `foreground.svg` and `full.svg` with `rsvg-convert -w 512 -h 512`, then encode them as lossless WebP for Android's `drawable-nodpi` resources. Keep the Android monochrome vector's transform in sync with `monochrome.svg`. Render `full.svg` at 1024 px and convert it to an RGB PNG for iOS's `GRADIENT.appiconset/AppIcon.png`. Gradient is an optional Android and iOS icon; desktop has no alternate-icon selector.
+Metromallow is a bundled alternate icon on Android and iOS. It keeps the original artwork, the `METROMALLOW` preference and the Android `MainActivityMetromallow` launcher alias.
+
+Gradient Dark, Gradient Light, Train Black and Train White are bundled alternate icons on Android and iOS. Their original files from the user-supplied `Metrolist Iconist.zip` pack live in `assets/app-icons/gradient/{dark,light}/` and `assets/app-icons/train/{black,white}/`. Train White's supplied background is a PDF; its full SVG also contains the white background used by the app. Gradient Dark keeps the `GRADIENT` preference, Android `MainActivityGradient` alias and iOS `GRADIENT.appiconset` so existing selections survive an upgrade. Desktop has no alternate-icon selector.
+
+Render each `foreground.svg` and `full.svg` with `rsvg-convert -w 512 -h 512`, then encode them as lossless WebP for Android's `drawable-nodpi` resources. Adaptive and legacy launcher foregrounds use 12% insets for Gradient and 14% for Train to keep the main glyph about 52 dp tall on the 108 dp canvas; picker previews use the full artwork. Keep each monochrome vector's scale and translation in sync with those insets. Render each `full.svg` at 1024 px and convert it to an RGB PNG for the matching iOS app icon set.
 
 Android's Original icon matches the README icon (`fastlane/metadata/android/en-US/images/icon.png`). The picker, the adaptive icon and the legacy launcher icon share `ic_launcher_foreground.xml` and `app_icon_original_background.xml`; themed icons use `ic_launcher_monochrome.xml`. Below API 31 it is a white glyph on black. On API 31+ `values-v31/colors.xml` uses the wallpaper's primary container and on-primary-container colors, like the About screen logo. Desktop's `logo.*` files and iOS's `AppIcon.appiconset` use separate artwork.
 
@@ -101,7 +113,9 @@ The `taskbar` command refreshes Windows' four 75 px ICO glyphs under `desktopApp
 
 Android's standard and retained-root navigation hosts scope Playlist, Album, Artist, Browse and About Artist ViewModels, and the built-in history playlist's HistoryViewModel, to their entries. Back keeps their stores and saved UI state for Forward. New navigation discards forward history and clears abandoned stores after outgoing content leaves composition. Root and player ViewModels use the activity scope. Forward history saves each route's source tab across recreation. Discarding a detail entry cancels loading and collectors. Playlist and history edits, artist subscriptions and automatic download preparation run in the application scope; their result callbacks stop when the ViewModel clears. Clearing a playlist entry commits its pending drag reorder. Queued downloads belong to the download manager.
 
-The Android build rewrites navigation3-ui's `NavDisplay` so a scene without a recorded z-index animates as z-index 0. In 1.3.0-alpha04, `NavDisplay` drops the z-indices of settled scenes that `AnimatedContent` can still build transitions for, and the lookup crashed with `There is no key AnimatedSceneKey`. Remove `NavDisplayZIndexFallback` from `androidApp/build.gradle.kts` once a navigation3 release fixes this.
+New album routes save the album ID and artwork source. The unused gallery field stays readable for existing saved routes.
+
+The Android build rewrites navigation3-ui's `NavDisplay` so a scene without a recorded z-index animates as z-index 0. In 1.3.0-alpha05, `NavDisplay` still drops the z-indices of settled scenes that `AnimatedContent` can still build transitions for, and the lookup crashed with `There is no key AnimatedSceneKey`. Remove `NavDisplayZIndexFallback` from `androidApp/build.gradle.kts` once a navigation3 release fixes this.
 
 Desktop uses the same navigator with a separate page host. Neither desktop nor iOS calls `toEntries`. iOS artist, album and browse loaders belong to live back-stack entries, so Back reuses loaded pages; popping an entry cancels its work, and session or content-locale changes replace retained detail state. Desktop reuses a retained album only when its ID and session match; explicit refresh reloads it.
 
@@ -110,6 +124,14 @@ Android requires a second completed Back within two seconds to exit from the sta
 Appearance settings offer Home, Search, Library, Tracks, Favorites, Artists, Albums and Playlists as launch destinations on Android and desktop. Favorites opens the liked-song collection above Library in the navigation stack. Launching a library filter starts with that filter; restoration within a running session keeps the current destination.
 
 Slim bottom navigation hides every tab label, including the selected tab, and uses a 56 dp content height above system insets. Screen readers keep each tab's name and selected state. Wide navigation rails keep their labels.
+
+## Adaptive layout
+
+Layouts follow Material 3 breakpoints: compact below 600 dp, medium from 600 dp, expanded from 840 dp, large from 1200 dp and extra-large from 1600 dp, with compact height below 480 dp. `calculateAdaptiveLayout` in `AdaptiveNavigationScaffold.kt` picks the navigation for Android, desktop and iOS from the window's breakpoints, not its orientation. Compact widths get a bottom bar. Tabletop posture keeps a bar on the flat half. Every other width, including a short landscape phone, gets a rail. Force bottom navigation and slim navigation apply on top of that choice.
+
+Screens read the breakpoint of their own container with `Dp.widthBreakpoint`, so a screen inside a pane or beside a rail lays out for the width it actually has. Avoid raw dp thresholds for layout changes; component fit checks, such as whether a search field has room for its wide variant, may keep their own sizes. `ContentMaxWidth` caps wide content at 1400 dp.
+
+`AdaptivePanes` places two co-planar panes, either a fixed 360 dp pane beside a flexible one or an even split. When a separating vertical hinge crosses the row, as on a book-posture foldable, the panes meet at the hinge. Settings, album and playlist headers, their loading placeholders and Listen Together use it. `hasRoomForTwoPanes` allows two panes from expanded width, and from medium width when the height is compact. `HingeSplitState.splitsPanes` also allows them wherever a separating hinge leaves 280 dp of the container on each side. `prefersHorizontalShelves` gives Home a horizontally scrolling speed dial from medium width or at compact height. The library grid uses its fixed column count only at compact width and adds columns of the same cell size above it.
 
 ## Input and focus
 
@@ -122,6 +144,8 @@ Android media menus follow the invoking input, not the navigation layout: mouse 
 Song and artwork carousels have no horizontal scrollbars. Only desktop Home rows show previous/next buttons. Desktop rows support Shift+wheel, horizontal touchpad scrolling, mouse dragging and keyboard navigation; unmodified vertical input scrolls the page. See [desktop scrolling](desktop.md#scrolling) for platform checks.
 
 Android selects desktop mode for desk/DeX windows and for large windows with a mouse. Touchpad-only keyboard covers keep tablets on the mobile layout. Desktop mode uses the desktop player bar when the window's smallest width reaches Material's 600 dp medium-width breakpoint. Landscape phones keep the mobile mini-player even when Android reports a pointer device.
+
+The Android manifest retains v13's audio app category and explicit `resizeableActivity="true"` on `MainActivity`. Android distinguishes declared resizing from resizing inferred from the target SDK. [Samsung recommends an explicit declaration for multi-window support](https://developer.samsung.com/samsung-dex/modify-optimizing.html). Launcher aliases inherit the target activity's resizing support. Keep these declarations when changing Android entry points.
 
 Android 15+ windows with a mouse or touchpad place search and the account menu in the transparent system caption bar at every width; narrow captions use a search icon. Touch-only floating windows keep the account menu in the app bar and place content below the caption. Home and Library count the caption inset once. The layout reserves the system-reported app-menu and window-control bounds; only interactive app controls exclude caption drag gestures.
 
@@ -145,7 +169,7 @@ Android and the shared iOS host keep the mini player and full player in one pers
 
 Android and iOS full players show Cast in the top bar when available and Queue and Lyrics at the bottom. Android TV hides Cast and player Share controls in every layout. Song menus on TV omit Share and divide the primary row between the remaining actions. Standard and Vintage put Sleep timer, Shuffle and Repeat in connected bottom buttons. Classic puts Repeat, Previous, Play/Pause, Next and Like in its main row, Sleep timer between Queue and Lyrics, and Shuffle in the queue. Tablet layouts and the narrow pane beside a landscape queue use the connected buttons, omitting Shuffle for Classic. All timer buttons open the same dialog and control the same session state. The iOS host disables casting.
 
-Touch windows at least 600 dp wide and 320 dp tall use the two-pane player when wider than tall, including tablets whose height exceeds 600 dp. Artwork and bottom actions occupy the left pane; metadata, the seek bar, transport controls and overflow occupy the right. Artwork fits the space above the action row. In touch windows at least 600 dp tall, metadata, the seek bar and transport controls form one vertically centered group. Short landscape windows keep their previous spacing. The phone sheet background fills the cutout area, with safe insets on content and the mini player. TV keeps its existing layout selection. Landscape and tablet layouts reserve the bottom row outside the scrolling player content. Connected buttons overflow when the row is too narrow; Classic measures its labels and fits an active countdown into the remaining space. Rotation resets layout-dependent visibility offsets, and cancelled sheet drags return to the current anchor dimensions.
+Touch windows at least 600 dp wide and 320 dp tall use the two-pane player when wider than tall, including tablets whose height exceeds 600 dp. Artwork and bottom actions occupy the left pane; metadata, the seek bar, transport controls and overflow occupy the right. Artwork fits the space above the action row. In touch windows, metadata, the seek bar and transport controls form one vertically centered group, with a smaller gap in windows under 520 dp tall. The phone sheet background fills the cutout area, with safe insets on content and the mini player. TV keeps its existing layout selection. Landscape and tablet layouts reserve the bottom row outside the scrolling player content. Connected buttons overflow when the row is too narrow; Classic measures its labels and fits an active countdown into the remaining space. Rotation resets layout-dependent visibility offsets, and cancelled sheet drags return to the current anchor dimensions.
 
 The portrait player moves one animated album-cover renderer between the artwork and lyrics thumbnail inside the shared element. Static and animated artwork keep the same bounds transition. Lyrics thumbnails use `ComponentShapes.SmallThumbnailShape`, and lyrics action buttons have transparent containers. The collapsed phone queue toolbar keeps its drag and tap region without a visible handle.
 
@@ -185,6 +209,8 @@ Tapping a search result inside a playlist, album or stored collection queues the
 
 Start radio for the current song keeps its audio and position while replacing the queue. It resumes a paused song unless **Keep paused when changing songs** is on; the system media Start radio action always resumes it. While casting, the receiver keeps its playback state. A different seed starts from the beginning. On Android, Start radio turns repeat off so recommendations can populate the queue.
 
+With **Classic recommendations** enabled, radio first asks `/next` with the video id alone and retries with the song's mix only if the response contains just the seed and has no continuation. It keeps YouTube's recommendation order without skipping previously recommended songs, and serves the rest of a fetched page before requesting the next one. Continuations belong to the mode that fetched them; changing the setting mid-queue restarts the feed in the selected mode. Songs related to qualified plays are stored locally to feed Home Quick picks; seeds without a YouTube id, such as local files, skip that fetch.
+
 Desktop manual Next can promote an already prepared successor with the chosen play/pause intent. Active crossfades and podcasts use ordinary advancement so cancellation and resume positions apply.
 
 Android and desktop **Add to queue** and **Play next** respect **Prevent duplicate tracks in queue** when starting an empty or dismissed queue: the first occurrence of each track is kept in batch order. The first track is prepared paused.
@@ -203,6 +229,8 @@ The **Quick-add playlist** setting selects an editable saved playlist for the no
 
 Auto playback requests keep their resolved metadata until the session applies them, even if the metadata cache evicts it. Indexed queue selections cancel pending Auto requests so a late result cannot override them. Queue selection accepts occurrence-specific media IDs. Transport-only controllers can select an existing queue entry but cannot replace the queue or browse. Offline, resuming or selecting a queue entry keeps the whole queue and starts at the next downloaded entry; later transitions skip songs that are not downloaded.
 
+The **Search song playback** setting picks what plays for a song chosen from Android Auto search: the full result queue, only the selected song, or a delayed radio mix. Single-song stamps the coordinator queue session so bootstrap and autoload skip it. Radio starts a mix from the committed playback song once playing. The mode travels in the request gate and applies only when that request installs a queue; rejected or intercepted selections arm nothing, and a newer selection cancels a pending waiter.
+
 The YouTube playlists folder reads saved remote playlists without a network request while offline. If an online listing fails before returning anything, it falls back to stored playlists; a successful empty listing stays empty.
 
 Android voice playlist requests skip unavailable or blocked songs and page until a playable occurrence is found or the cursor ends, keeping duplicates and the unfiltered cursor.
@@ -212,6 +240,8 @@ System media controls place Like beside Previous and Repeat beside Next. Repeat 
 Verify Android Auto changes on a head unit or the Desktop Head Unit.
 
 ## Account
+
+Tapping the version in the account menu or account popup copies a support summary in English. It includes the app version, OS build, device model, sign-in and integration status, saved crash count and Devtools playback override. It contains no account names or credentials. An unreadable crash store is reported as unavailable.
 
 Android YouTube sign-in keeps trusted HTTPS redirects and popup handoffs inside its login WebView. Untrusted hosts and external schemes such as `intent://` and `market://` are blocked. Verify sign-in with Chrome and YouTube Music installed.
 
@@ -231,7 +261,7 @@ Speed Dial tiles resolve song titles through `SongMetadataState`, so metadata ed
 
 Artist and podcast menus offer Hide from Home. It removes them from Home shelves and Speed Dial suggestions, along with tracks and albums whose primary artist is hidden and episodes of hidden podcasts. Explicit Speed Dial pins stay visible. Search, library and account state are unaffected. Privacy settings list hidden items, and settings backups include them.
 
-Android Home's top app bar links to History, which is also in the account menu.
+Android Home and Library top app bars link to History, so the Android account menu omits it. Desktop layouts hide that action when History is in the sidebar. iOS has no History top bar action and keeps History in the account menu.
 
 History shows the latest eligible play per song. Select all uses displayed rows across pages. Deletion removes only those plays, so an older play of the same song can appear afterward. The search field stays visible while a query is active, including empty, loading and failed results; the no-history state applies only to an empty history without a query.
 
@@ -285,13 +315,25 @@ About Artist shares `AboutArtistContent`, `AboutArtistViewModel` and `LastFmArti
 
 Statistics shares one overview and ranked detail layout. Periods are Continuous windows of 7, 30, 90, 180 or 365 local days, Calendar periods from the current week to year, All, or a custom inclusive range. Calendar weeks use the system locale's first weekday. Queries use local boundaries across daylight-saving changes. Summaries label the selected period, and the exported PNG uses the same wording and totals. Desktop saves the image through a file chooser; Android and iOS use the share sheet. Export is unavailable while loading, after a failure or for an empty period.
 
+Metrolist Wrapped opens from Statistics throughout the year and covers the current calendar year through today. From December 3 through December 31, a card under the chips on the Android and iOS Home screens also opens it. Swiping the card away, or reaching Wrapped's last chapter, retires the card until next December and shows a message that Wrapped stays in Statistics until December 31. Desktop Home has no card because it excludes local-history sections. Android and iOS show full-screen poster chapters that advance every 10 seconds. A chapter that is being scrolled advances four times slower, and holding the screen still pauses it. Tapping the leading 30% goes back and tapping elsewhere goes forward; the chapter rail stays selectable for accessibility. Only iOS shows a back button. Android and iOS hide the mini player while Wrapped is visible. Android matches status-bar icons to each poster. Desktop shows the same posters in a scrollable grid. In light theme, posters use the theme's fixed color roles; in dark theme, the light posters switch to the dark container roles. Posters use animated patterns and Material shapes over drifting radial light pools; patterns fade out at their edges. All Wrapped text uses Google Sans Flex, bundled under the SIL Open Font License. The bundled copy is trimmed to the axes Wrapped uses and renamed internally, because some Android ROMs, including crDroid, replace any app font named Google Sans with their system font; headlines spring through its weight and width axes as they enter. Animation scale and reduced-motion settings disable the motion and automatic advance. The shared Wrapped summary image uses the same fixed poster colors, with a lit background, a large Metrolist logo, heavy Google Sans Flex type and a differently colored card for each ranking. All platforms rank songs, artists and albums by play count. For each song and local date group, Wrapped uses the larger count from saved YouTube history or Metrolist history, retaining Metrolist's recorded listening time. This can undercount separate plays. The calculation leaves both stored sources intact and follows existing content exclusions.
+
+The first launch of v14.1.0 or a later version clears the previous Wrapped Home card dismissal once. The card returns during its December availability window, and later swipes or completed recaps retire it normally.
+
+When Last.fm is signed in, Wrapped pages through `user.getRecentTracks` with fixed calendar-year timestamp bounds and 200 scrobbles per page. It verifies the page totals and limits the combined response size to 64 MiB. If the limit is exceeded or refresh fails, it keeps the last complete result in the current screen session. Scrobbles match by case-folded artist and complete title, preserving version labels. A uniquely matched song uses the largest daily count across Last.fm and the existing combined history. Unmatched Last.fm tracks add separate plays; ambiguous matches are excluded and counted in the source note. Exclusions still apply. Scrobbles add no measured time and are never written to the history database or used as YouTube playback IDs. For additional Last.fm plays, album rankings use each retained scrobble's own album metadata. The daily maximum keeps the newest extra scrobbles; missing album metadata contributes to song and artist totals only. Metadata differences can leave overlap undetected.
+
+Wrapped uses history saved on the device, including retained imports. Historic local plays do not reliably identify an account, so the recap is not account-specific. Date groups can represent a day or a broader imported period. Wrapped makes no streak or exact-hour claims from them. Time includes recorded durations only; older imports can have incomplete duration metadata. Refresh respects YouTube history sync and privacy settings, and the recap remains usable from saved history when a refresh fails. The YouTube recent-history feed does not establish full-year coverage. The summary PNG carries the period, totals and a compact coverage note beneath the rankings.
+
+Wrapped includes a Listening Age chapter before the summary when release-year metadata is available for at least three played songs (or two albums as fallback). It resolves release years from all local song and album entries in batches first and fetches up to 15 missing valid album header years on demand via `getAlbumYear` without loading playlist tracks. History and album-relation IDs keep their remote lookup priority; IDs found only on stored song entries use the remaining slots. It weights valid years (`1920` through the Wrapped year) by measured listening time when positive (falling back to play count only when measured time is unavailable), derives the listening age as `wrappedYear - averageYear + 18` clamped to `13..99`, and selects the dominant decade separately by summing weights per decade.
+
+The soundtrack starts by itself once when Wrapped opens, if playback allows it, and stays off after the user turns it off. Each chapter has its own song: the top song for the song and summary chapters, the top artist's and top album's most-played songs for theirs, the second artist's for the artist mix, and the next-ranked songs for the cover, time, and listening age chapters. When asynchronous metadata adds chapters after startup, newly introduced chapter songs are appended and prepared on the active soundtrack session. The opening song downloads alone while regular playback continues, then regular playback pauses and the soundtrack starts. The remaining songs download two at a time with a 32 MiB limit per song. Mobile switches songs when a chapter settles and its song is ready, otherwise the current song keeps playing; desktop cycles 15-second excerpts. Two temporary players crossfade over 800 milliseconds and follow the regular volume, while the regular queue remains loaded and paused. Soundtrack playback submits no history or scrobbles. Temporary files are deleted on exit. Disabling it or leaving Wrapped resumes the original playback only while the session still owns that paused state. Changes to normal playback, remote playback and interruptions take precedence. See [Wrapped research](wrapped-research.md) for the source research and design decisions.
+
 ## Settings
 
 To unlock Devtools, open Settings, About and tap the logo three times. Devtools then appears in Settings and the Android account menu.
 
 The shared playback log keeps the latest 500 events in a ring buffer. Recording assigns an ID and timestamp without copying the log. Export reads a snapshot; the visible log refreshes at most four times per second. Clearing keeps event IDs increasing.
 
-Android, desktop and iOS use the shared settings registry. The settings shell owns navigation for registered pages, including platform-rendered ones, which reuse its title and Back action. At 840 dp and wider, category selection and search replace the detail pane, and nested pages show Back inside it. Search and reopening restore a page's registered parent path. Hosts mark external actions explicitly. Only a visible collapsing toolbar attaches its own nested-scroll connection. Custom pages register localized action labels in `SettingsPageRegistration.searchTerms` so search can find them.
+Android, desktop and iOS use the shared settings registry. The settings shell owns navigation for registered pages, including platform-rendered ones, which reuse its title and Back action. At the expanded breakpoint (840 dp) and wider, category selection and search replace the detail pane, and nested pages show Back inside it. Search and reopening restore a page's registered parent path. Hosts mark external actions explicitly. Only a visible collapsing toolbar attaches its own nested-scroll connection. Custom pages register localized action labels in `SettingsPageRegistration.searchTerms` so search can find them.
 
 Search highlights pair `primaryContainer` with `onPrimaryContainer` for row text and icons. Foreground colors animate with the highlight background and retain disabled opacity.
 
@@ -303,7 +345,11 @@ Android accepts TTF and OTF imports from document providers regardless of their 
 
 ### Lookup
 
-Automatic lookup uses the first usable source in the configured provider order, even when a later source has richer timing. With Prefer word-synced lyrics (off by default), lookup continues until it finds word timing, keeping provider order within each timing type and falling back to line-synced or plain lyrics. User edits and explicit source choices always take priority. Cached automatic results are used offline only while their provider is enabled and cannot outrank an earlier provider. Changing the source order reloads the current song's lyrics.
+Prefer word-synced lyrics is on by default. Automatic lookup searches enabled Lyprio, lrc.red and LRCLIB in that order, then the remaining enabled providers in their configured order. It displays usable lyrics as soon as they arrive, including plain text and line timing, while continuing to search for word timing. The first word-synced result stops all further provider lookups. If none has word timing, lookup keeps the best result, preferring line timing over plain text and provider order for ties.
+
+This primary order also applies to live-lyrics videos. `preferVideoProviders` moves caption and YouTube sources ahead of only the remaining providers, after Lyprio, lrc.red and LRCLIB.
+
+Automatic lrc.red and LRCLIB lookups each make one attempt, without retrying failed requests or broadening their metadata query. Turning off Prefer word-synced lyrics allows lookup to stop at line timing. User edits and explicit source choices always take priority. Cached automatic results are used offline only while their provider is enabled. Changing the source order reloads the current song's lyrics.
 
 Automatic searches wait for Lyprio within its 50-second timeout before trying lower providers. If a completed Lyprio search returns nothing, it retries once with the picker's full provider set within the same budget. Errors and cancellation are not cached as misses. The final selection is cached after the search completes, including refetches. Video-specific sources used for retiming also follow provider priority.
 
@@ -313,7 +359,11 @@ Lines that share one start and have no word timing count as unsynced. Lookup kee
 
 Room stores confirmed misses with their lookup identity for seven days. Metadata, enabled providers, provider order, video context and explicit refresh trigger a new lookup. Provider failures are never saved as misses.
 
-Shared lyrics HTTP reads retry a 503 twice with 500 ms and 1 s backoff, honoring Retry-After within a five-second budget.
+While the shared network state reports no connection, lookup returns saved lyrics without asking providers and caches no miss. Songwriter lookups and AI translation are skipped too, except translation through an AI endpoint on localhost. A song played after the connection returns is looked up as usual.
+
+**Clear fetched lyrics** in Lyrics > Sources deletes saved provider results so the next play fetches them again. It keeps User lyrics and drafts, protected 13.x lyrics, sources picked for a song, and per-song offsets.
+
+Shared lyrics HTTP reads retry a 503 twice with 500 ms and 1 s backoff, honoring Retry-After within a five-second budget. Automatic lrc.red and LRCLIB lookups use one attempt instead.
 
 Lyprio fetches remove a leading title-and-artist header only when the whole line matches the requested metadata, separated by a spaced hyphen, en dash or em dash in either order, and another nonblank line follows. Matching ignores case and repeated whitespace.
 
@@ -335,7 +385,7 @@ Activation uses scroll lookahead and per-line overlap handling unless "Highlight
 
 ### Manual search and editing
 
-Manual search opens a title and artist dialog, then a provider picker. All providers search in parallel, including disabled ones and the fixed User and YouTube sources; completed groups with results appear in settings order. Dismissing, selecting or changing tracks cancels pending requests. Custom queries omit the track's video ID, album and duration.
+Manual search opens a title and artist dialog, then a provider picker. On Android, the dialog's Search online button sends the artist and title as a localized lyrics query to the system web search app. Desktop and iOS have no system web search, so the button is hidden there. All providers search in parallel, including disabled ones and the fixed User and YouTube sources; completed groups with results appear in settings order. Dismissing, selecting or changing tracks cancels pending requests. Custom queries omit the track's video ID, album and duration.
 
 The shared full-screen editor opens the active lyrics as MLX v2 JSON behind a timestamped text field: `[mm:ss.cc] text`, or three fractional digits for millisecond sources. Word-synced lines use inline tags such as `[00:08.20] <00:08.20>word <00:08.51>tags`. `\n`, `\r`, `\\`, `\<` and `\>` are escapes. Timing buttons shift selected lines by half a second.
 
@@ -359,7 +409,11 @@ The lyrics settings preview uses the current song's lyrics only during active pl
 
 Google romanization fails if any batch request fails or returns missing or misaligned lines. Failed batches must not substitute source text and enter the completed translation cache.
 
-Automatic translation uses glyphmind's bundled language detector for each main and background vocal. It checks whole lines, script runs and overlapping three-word passages. Confident foreign passages trigger translation through the selected provider; unknown lines remain unchanged unless translation is forced. There are no detection HTTP requests or detector model setting. Short phrases and names can be missed or misclassified. See [romanization and detection](romanization.md) for the model, downloads and behavior changes. Completed translations survive detector-policy changes when source, target, translation mode and provider configuration match. Negative decisions require the same detection policy and never block a forced request.
+Automatic translation prepares glyphmind's downloaded core pack before local detection for each main and background vocal. It shares persistent storage and the bounded Ktor transport with romanization. Core contains all lookup tables, Unicode data and the detector model; Japanese and Mandarin also download their dictionaries when needed. Preparation failures retry through the detection-failure path and never create negative translation cache entries. Cancellation propagates.
+
+Detection checks whole lines, script runs and overlapping three-word passages. Confident foreign passages trigger translation through the selected provider; unknown lines remain unchanged unless translation is forced. There are no per-lyric detection HTTP requests or detector model setting. Short phrases and names can be missed or misclassified. See [romanization and detection](romanization.md) for the model, downloads and behavior changes.
+
+Completed translations survive detector-policy changes when source, target, translation mode and provider configuration match. Glyphmind 0.2.0 invalidates old generated romanization and negative decisions while preserving user lyrics and translations. Negative decisions require the same detection policy and never block a forced request.
 
 Translation retries once after a failure, except for cancellation, missing credentials, HTTP 401/403 and 429. A final failure keeps the original lyrics and shows a short snackbar naming the cause. HTTP 200 alone does not prove a usable translation. Playback exports record the stage, provider, model, failure category, output lengths, finish reason and reasoning presence, but never lyrics, response bodies or credentials. Gemini thought parts are excluded. Manual translation enriches displayed lyrics without refetching and keeps the source, offset and video retiming.
 
@@ -374,6 +428,8 @@ OpenRouter free translations combine detection and translation in one batch. Pre
 A 429 never retries. Explicit upstream throttling moves to the next free model and remembers busy models per account for the server's retry interval, or one minute. Account daily limits stop automatic inference until the reset header or the next UTC day; a setup retry first checks `GET /api/v1/key` and resumes only if quota remains. Minute limits and ambiguous 429s stop the current operation. No fallback uses a paid model.
 
 See OpenRouter's [model catalog](https://openrouter.ai/api/v1/models), [limits](https://openrouter.ai/docs/api_reference/limits), [reasoning tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens), [structured outputs](https://openrouter.ai/docs/guides/features/structured-outputs), [provider selection](https://openrouter.ai/docs/guides/routing/provider-selection) and [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging). Account privacy policies can filter out every provider and cause a 404; setup links to the privacy settings for that case.
+
+Kilo (`https://ai-gateway.kilo.ai/api/v1/chat/completions`) is a keyless OpenAI-compatible gateway preset whose `Authorization` header is omitted when the API key is left blank. Its default model `kilo-auto/free` is rotated server-side across active free models (anonymous limit: 200 requests/hour/IP), while free models from its public `/models` catalog remain selectable and an optional key unlocks paid models.
 
 iOS lyrics support long-press selection and the shared image editor. Images are shared as temporary PNG files that are removed when sharing finishes.
 
@@ -401,13 +457,15 @@ Legacy database conversion removes dangling children covered by cascading foreig
 
 ### Casting
 
-Android and desktop share the JVM cast sessions. Connecting and replacing media preserve receiver volume for Google Cast, DLNA/Sonos and FCast; only explicit adjustments send volume commands. Receiver reports supply remote volume state. Song changes replace media in the existing session. The stream proxy keeps TCP port `57643` and changes its URL token for each song. It follows googlevideo redirects to other trusted `/videoplayback` endpoints, because uncached tracks are often served from another edge. See the [Linux firewall setup](install/linux.md#sonos-and-dlna-with-firewalld) for SSDP reply and stream rules. Discovery lists each Sonos group once, at its coordinator from `ZoneGroupTopology`, because grouped, bonded and satellite speakers reject transport commands. Unreadable DLNA device descriptions are logged once per location in the playback log.
+Android and desktop share the JVM cast sessions. Connecting and replacing media preserve receiver volume for Google Cast, DLNA/Sonos and FCast; only explicit adjustments send volume commands. On Android, each volume button press changes receiver volume by the Cast volume step setting, 5 of 100 by default. Receiver reports supply remote volume state. Song changes replace media in the existing session. The stream proxy keeps TCP port `57643` and changes its URL token for each song. It follows googlevideo redirects to other trusted `/videoplayback` endpoints, because uncached tracks are often served from another edge. See the [Linux firewall setup](install/linux.md#sonos-and-dlna-with-firewalld) for SSDP reply and stream rules. Discovery lists each Sonos group once, at its coordinator from `ZoneGroupTopology`, because grouped, bonded and satellite speakers reject transport commands. Unreadable DLNA device descriptions are logged once per location in the playback log.
 
-Desktop song selection, skips, receiver EOF and Radio use one transition owner. A new selection cancels the pending job, and EOF waits while a selection resolves. Media replacement keeps the receiver connected and publishes the loaded queue occurrence. Failed resolution stops the old receiver before selecting the failed song. Disconnect cancels cast resolution and continues the selected occurrence locally. Starting Radio from the current cast song keeps its receiver position and playback intent. DLNA/Sonos completion uses the last PLAYING position and the measured poll interval when STOPPED resets RelTime. Explicit Stop requests do not advance the queue.
+Desktop song selection, skips, receiver EOF and Radio use one transition owner. A new selection cancels the pending job, and EOF waits while a selection resolves. Media replacement keeps the receiver connected and publishes the loaded queue occurrence. Failed resolution stops the old receiver before selecting the failed song. Disconnect cancels cast resolution and continues the selected occurrence locally. Starting Radio from the current cast song keeps its receiver position and playback intent. DLNA/Sonos completion uses the last PLAYING position and the measured poll interval when STOPPED resets RelTime. When duration is unknown, completion requires observed PLAYING progress followed by STOPPED with an explicit OK transport status. Explicit Stop requests do not advance the queue.
 
 ### Discord
 
-Discord initializes only once the integration is enabled or its settings open; Android OAuth callbacks also initialize it. Clearing presence starts a 30-second idle grace period, after which the gateway closes but credentials stay. Playback reconnects. Known offline state suspends retries until the network monitor reports connectivity. Handshakes time out after 15 seconds and retry with capped backoff.
+Discord initializes only once the integration is enabled or its settings open; Android OAuth callbacks also initialize it. Song changes and pauses keep the gateway connected. Paused tracks show a paused label without a running timestamp. After two minutes paused, presence clears only if the app is in the background; returning to the foreground restores it. Dismissing playback shows Browsing while the app is visible, including desktop player windows. Browsing clears when the app goes into the background. Once presence clears, a 30-second idle grace period closes the gateway but keeps credentials. Playback or foreground use reconnects. Known offline state suspends retries until the network monitor reports connectivity. Handshakes time out after 15 seconds and retry with capped backoff.
+
+The Discord settings page shows a live preview of the rendered activity, including the album artwork text. Its edit mode maps each preview line to a template editor with placeholder highlighting and a rendered preview of the playing song. When playback is paused or empty, the preview uses Never Gonna Give You Up by Rick Astley; this example is never sent to Discord. Saving a template enables advanced mode; opening or canceling an editor leaves the settings unchanged. A pull-to-refresh gesture on touch platforms resends the current presence, with the same result message as the manual Refresh RPC action.
 
 ### SponsorBlock
 
@@ -417,9 +475,13 @@ Android and desktop offer an opt-in **SponsorBlock (podcasts)** switch. Only ite
 
 Only stable releases offer Sentry reporting. Builds whose app version contains `+` build metadata, including nightlies, never initialize Sentry or send crashes, ANRs, sessions or playback reports. These builds hide Sentry consent in onboarding and Privacy settings and preserve the saved consent for stable releases. Local crash logs and manual report sharing remain available.
 
-Every platform passes reports and breadcrumbs through `redactDiagnosticText` and `redactDiagnosticUrl` in `beforeSend` and `beforeBreadcrumb`, removing credentials, tokens, cookies, query strings, long opaque path segments and IP addresses. Playback reports attach the last 200 playback events. Android and desktop report playback failures only after recovery is exhausted or a track cannot start. iOS releases are named `com.metrolist.ios@<appVersion>` because sideloaded builds get random bundle IDs, and release workflows upload dSYMs. iOS reports HTTP 5xx automatically only for HTTPS on port 443 to `metrolist.cc`, its subdomains and `metroserverx.meowery.eu`; see [HTTP client errors](https://docs.sentry.io/platforms/apple/configuration/http-client-errors/).
+Android and desktop share Sentry event scrubbing, client statistics and playback error capture in `jvmSharedMain`. Sentry is a compile-only dependency there; Android debug builds keep their no-op reporting adapters and do not package the SDK. Platform adapters retain consent and release gating, Android breadcrumb deduplication and desktop local-file handling.
+
+Every platform passes reports and breadcrumbs through `redactDiagnosticText` and `redactDiagnosticUrl` in `beforeSend` and `beforeBreadcrumb`, removing credentials, tokens, cookies, query strings, long opaque path segments and IP addresses. Android and desktop send the last 200 playback events, capped at 65,536 characters, as a redacted [Sentry log](https://docs.sentry.io/platforms/java/logs/) with `playback.event_id` linking it to the error, instead of a file attachment. They report playback failures only after recovery is exhausted or a track cannot start. iOS releases are named `com.metrolist.ios@<appVersion>` because sideloaded builds get random bundle IDs, and release workflows upload dSYMs. iOS reports HTTP 5xx automatically only for HTTPS on port 443 to `metrolist.cc`, its subdomains and `metroserverx.meowery.eu`; see [HTTP client errors](https://docs.sentry.io/platforms/apple/configuration/http-client-errors/).
 
 ### Imports and scrobbling
+
+Android, desktop and iOS prepare pasted playlist links and text through `PlaylistImportManager.prepareFromInput`. It detects YouTube hosts without regard to case, keeps playlist occurrences and source identifiers, and validates empty results and track limits before destination selection. Other providers retain their parser progress callbacks and CSV mapping data.
 
 Android account imports from Deezer, Tidal and Amazon Music handle one playlist or liked-songs collection at a time. Back from destination selection returns to the previous step, keeping CSV rows and mappings. Batches over `PlaylistImportManager.MAX_PLAYLIST_TRACKS` fail instead of truncating; Spotify reports skipped playlists. The desktop Spotify import can target Favorites, a new synced playlist or an editable synced playlist. On Android, a CSV, TSV, M3U, M3U8, JSON or TXT file picked from **Restore** opens the playlist file import instead of failing as a backup. When importing a named `.m3u` or `.m3u8` file, paths and URLs are read one per line even without an extended M3U header. Playlist file imports keep explicitly supplied titles as local custom metadata; bare URLs and filenames do not become titles, and local edits win on reimport. Persisted import matches distinguish supplied albums as well as explicit video IDs, so reimporting same-title tracks from different albums preserves their resolved versions. Old album-ambiguous entries are resolved again rather than reused.
 
@@ -435,6 +497,8 @@ Android Spotify and Apple Music library imports open the destination picker for 
 
 Last.fm and ListenBrainz login dialogs link to account registration; ListenBrainz also links to its token page.
 
+The ListenBrainz dialog takes an optional server URL for ListenBrainz-compatible servers such as Koito. Enter the API root that ends before `/submit-listens`, for example `https://koito.example/apis/listenbrainz/1`. The dialog validates the token against that server and saves the URL only after it connects; an empty field uses `https://api.listenbrainz.org/1`.
+
 Last.fm session keys only work with the API key that issued them. When Last.fm answers a scrobble or now-playing update with error 9, the account is marked as needing sign-in: Last.fm plays stay queued and are not sent, and the Last.fm settings page offers to sign in again. Signing back into the same account keeps and sends the held plays; another account still clears them.
 
 ## Desktop stored playback
@@ -443,7 +507,7 @@ Queue transitions and preloading prefer downloaded or cached audio, matching man
 
 ## Android music widgets
 
-The music player defaults to 4x2 cells with a 250x110 dp fallback and a 2:1 preview. Shorter placements keep metadata beside the four controls when possible and drop the cover first; smaller ones use the controls-only and square variants. A three-column placement can shrink to 180 dp and uses artwork, metadata, Like and Play/Pause with 48 dp touch targets. Wider short placements retain the four controls and the action label. Short rows use icon controls when scaled metadata does not fit their height. Layout selection uses available dp and font scale, with size-specific RemoteViews on Android 12+ and portrait/landscape layouts before that. Keep existing widget IDs and actions valid.
+The music player defaults to 4x2 cells with a 250x110 dp fallback and a 2:1 preview. Shorter placements keep metadata beside the four controls when possible and drop the cover first; smaller ones use the controls-only and square variants. A three-column placement can shrink to 180 dp and uses artwork, metadata, Like and Play/Pause with 48 dp touch targets. Wider short placements retain the four controls and the action label. Short rows use icon controls when scaled metadata does not fit; at the default font scale, compact and wide rows switch to controls-only below 40 dp and drop the progress bar, then the artist line, when the row is too short for them. Compact rows narrower than 190 dp hide Previous and Next and keep metadata and Play/Pause, with artwork when the width allows it. Layout selection uses available dp and font scale, with size-specific RemoteViews on Android 12+ and portrait/landscape layouts before that. Keep existing widget IDs and actions valid.
 
 Turntable requests a fixed 2x2 placement with 110 dp minimums and draws artwork and controls in a centered square. Recognizer requests 4x1 cells with a 250x40 dp fallback; its card wraps its content so taller hosts do not stretch it, and narrow hosts get the mic-only variant.
 
@@ -457,3 +521,9 @@ Music layouts order Previous, Play/Pause, Next and Like. Play/Pause shows a loca
 - For protobuf errors, initialize `metroproto` and run `./gradlew :shared:desktopTest` to regenerate and test the codecs.
 - If the configuration cache is stale, rerun the failing command with `--no-configuration-cache`.
 - Never commit heap dumps, traces, account tokens or local configuration. They can contain private data.
+
+Automatic backups are opt-in and keep the ten newest local archives. Android uses WorkManager, desktop runs while the app is open, and iOS requests background processing that the system may defer. Backup creation and retention cleanup are serialized. Failed retention cleanup retries without creating another archive.
+
+MLX preserves primary and inline background word groups inside background-marked rows. Sharing retains distinct foreground and background vocals even when they sing the same phrase.
+
+Desktop automatic backups recheck wall-clock deadlines at most five minutes after resume, rather than waiting for a full interval of awake time.

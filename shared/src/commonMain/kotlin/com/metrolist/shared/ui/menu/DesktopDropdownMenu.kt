@@ -65,7 +65,7 @@ internal fun DesktopDropdownMenu(
     ) {
         if (com.metrolist.shared.turtle.TurtleUiSlots.menuSurface?.let { it(com.metrolist.shared.turtle.MenuSurfaceSlot(maxHeight, modifier.blockInput(!expanded), content)); true } == null) Surface( // Turtle: HOOKS.md #53
             shape = ComponentShapes.MenuExteriorShape,
-            color = if (tonalElevation > 0.dp) MaterialTheme.colorScheme.surface else MenuDefaults.containerColor,
+            color = MenuDefaults.containerColor,
             tonalElevation = tonalElevation,
             shadowElevation = MenuDefaults.ShadowElevation,
         ) {

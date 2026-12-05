@@ -188,7 +188,7 @@ internal interface SongVotes {
 
 /** [SongVotes] from upstream's like and dislike state. */
 internal object UpstreamSongVotes : SongVotes {
-    override val liked: Set<String> get() = SongLikeState.likedSongIds
+    override val liked: Set<String> get() = SongLikeState.likedSongIds.value
 
     override fun isDisliked(id: String): Boolean = SongLikeState.isDisliked(id)
 }
