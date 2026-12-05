@@ -35,6 +35,9 @@ class TasteEngineTest {
     private val clock = MutableClock(history.last().startedAtMs + 30 * MINUTE_MS)
     private val representation = TrackRepresentation(world.store)
 
+    /** A song [history] never played: a discovery-tagged play of it is new to the listener. */
+    private val unheard = world.tracks.last { t -> history.none { it.trackKey == t.key } }
+
     private suspend fun engineWithHistory(
         controls: UserControls = UserControls(),
         fresh: FreshReleaseSource? = null,
@@ -136,6 +139,16 @@ class TasteEngineTest {
         val recs = engine.recommendations(300)
         assertTrue(recs.none { it.candidate.key == target.key })
         assertEquals(1f, recs.first { it.track.artistKey == target.track.artistKey }.features[Feature.LESS_LIKE_THIS_MARKS])
+    }
+
+    @Test
+    fun aDismissedSongReasonLeavesTheDaysMixesAtOnce() = runTest {
+        val engine = engineWithHistory()
+        val mix = engine.homeShelves().first { it.kind == ShelfKind.DAILY_MIX }
+        val reason = mix.items.first().reason
+        engine.lessLikeThis(LessLikeThis.ForReason(reason))
+        val after = engine.homeShelves().filter { it.kind == ShelfKind.DAILY_MIX }.flatMap { it.items }
+        assertTrue(after.none { it.reason.key == reason.key }, "songs for ${reason.key} still on the day's mixes")
     }
 
     @Test
@@ -315,7 +328,7 @@ class TasteEngineTest {
 
     @Test
     fun homeShelfTagsAttributeDiscoveryLikeEngineTags() = runTest {
-        val track = world.tracks.last()
+        val track = unheard
         val viaEngine = engineWithHistory()
         val viaHome = engineWithHistory()
         viaEngine.onPlayEvent(play(track, clock.now, EndReason.SKIPPED, msPlayed = 3_000, surfaceDetail = "taste/cf/d"))
@@ -473,9 +486,52 @@ class TasteEngineTest {
             ),
             ExplorationState(3.5, 7.25),
             listOf(TrackKey("yt:1"), TrackKey("yt:2")),
+            weeklyShown = WeeklyShown(mapOf(TrackKey("meta:a|song one") to 20_390L, TrackKey("meta:b|song two|live") to 20_397L), 20_397L, 4),
         )
         assertEquals(state, TasteState.decode(state.encode()))
         assertEquals(TasteState(), TasteState.decode(TasteState().encode()))
+    }
+
+    @Test
+    fun aDamagedWeeklyMemoryEntryCostsOnlyThatEntry() {
+        val good = TrackKey("meta:a|song one")
+        val text = TasteState(
+            UserControls(mutedArtists = setOf(ArtistKey("a"))),
+            weeklyShown = WeeklyShown(mapOf(good to 20_390L, TrackKey("meta:b|two") to 20_391L, TrackKey("meta:c|three") to 20_392L), 20_397L, 2),
+        ).encode()
+        val damaged = text
+            .replace("meta:b|two\u001d20391", "meta:b|two-no-separator") // no separator
+            .replace("meta:c|three\u001d20392", "nocolon\u001d20392") // a key without its scheme
+        assertTrue(damaged != text)
+        val decoded = assertNotNull(TasteState.decode(damaged))
+        assertEquals(mapOf(good to 20_390L), decoded.weeklyShown.shown)
+        assertEquals(2, decoded.weeklyShown.heldBackIn(20_397L))
+        assertEquals(setOf(ArtistKey("a")), decoded.controls.mutedArtists)
+
+        val badPeriod = text.replace("meta:a|song one\u001d20390", "meta:a|song one\u001dmonday")
+        assertEquals(setOf(TrackKey("meta:b|two"), TrackKey("meta:c|three")), TasteState.decode(badPeriod)!!.weeklyShown.shown.keys)
+    }
+
+    @Test
+    fun weeklyMemoryHoldsThreeWeeksKeepsFourAndCaps() {
+        val week = 20_397L // a Monday's local day
+        val a = TrackKey("meta:a|a")
+        val b = TrackKey("meta:b|b")
+        val memory = WeeklyShown().record(week - 21, listOf(a), heldBack = 0).record(week - 7, listOf(b), heldBack = 1)
+        assertEquals(mapOf(a to week - 21, b to week - 7), memory.heldIn(week, 3))
+        assertFalse(b in memory.heldIn(week - 7, 3), "a week never holds its own picks")
+        assertEquals(mapOf(b to week - 7), memory.heldIn(week + 7, 3), "after three weeks a song comes back")
+        assertEquals(1, memory.heldBackIn(week - 7))
+        assertEquals(0, memory.heldBackIn(week))
+        // Recording a later week forgets entries older than four weeks.
+        assertEquals(setOf(b), memory.record(week + 14, emptyList(), heldBack = 0).shown.keys)
+        // Past the cap the oldest weeks go first.
+        val capped = WeeklyShown().record(week - 7, listOf(a, b), 0).record(week, listOf(TrackKey("meta:c|c")), 0, cap = 2)
+        assertEquals(setOf(TrackKey("meta:c|c"), a), capped.shown.keys)
+        // Merging keeps each song's later week and the newer held-back count.
+        val merged = WeeklyShown(mapOf(a to week - 7), week - 7, 3).merge(WeeklyShown(mapOf(a to week, b to week - 14), week, 5))
+        assertEquals(mapOf(a to week, b to week - 14), merged.shown)
+        assertEquals(5, merged.heldBackIn(week))
     }
 
     @Test
@@ -912,7 +968,7 @@ class TasteEngineTest {
     @Test
     fun aReplayOrBackStepOfADiscoveryPickIsNotAnOutcome() = runTest {
         val engine = engineWithHistory()
-        val track = world.tracks.last()
+        val track = unheard
         val start = engine.explorationState
         engine.onPlayEvent(play(track, clock.now, replayed = true, surfaceDetail = discoveryTag))
         engine.onPlayEvent(play(track, clock.now, EndReason.SKIPPED, msPlayed = 3_000, startReason = StartReason.USER_PREVIOUS, surfaceDetail = discoveryTag))
@@ -920,6 +976,66 @@ class TasteEngineTest {
         // Control: the pick's own play, heard to the end, is a success.
         engine.onPlayEvent(play(track, clock.now, surfaceDetail = discoveryTag))
         assertTrue(engine.explorationState.alpha > start.alpha)
+    }
+
+    // ---- Discovery credit only for songs new when played -----------------------------------------
+
+    @Test
+    fun aKeptWeeklyPickPlayedOnTwoDaysMovesThePosteriorOnce() = runTest {
+        val engine = engineWithHistory()
+        val weeklyTag = "home-turtle/cf/d/weekly_discovery:weekly"
+        val start = engine.explorationState
+        engine.onPlayEvent(play(unheard, clock.now, surfaceDetail = weeklyTag))
+        val afterFirst = engine.explorationState
+        assertTrue(afterFirst.alpha > start.alpha, "the first play of a new song is a discovery")
+        // Tuesday: the same kept Weekly item, played to the end again from the same shelf.
+        clock.now += DAY_MS
+        engine.onPlayEvent(play(unheard, clock.now, surfaceDetail = weeklyTag))
+        assertEquals(afterFirst, engine.explorationState, "a song already found is no second discovery")
+    }
+
+    @Test
+    fun discoveryTaggedPlaysOfKnownSongsAreNeutral() = runTest {
+        val engine = engineWithHistory()
+        val played = user.heavyRotation[0]
+        val twin = played.copy(key = TrackKey.youtube("twin-upload"), youtubeId = "twin-upload")
+        engine.setSavedTracks(listOf(SavedTrack(unheard, SavedKind.LIKED, clock.now - DAY_MS)))
+        val start = engine.explorationState
+        // Played many times before, saved the day before, and another upload of a played song.
+        for (t in listOf(played, unheard, twin)) {
+            engine.onPlayEvent(play(t, clock.now, surfaceDetail = discoveryTag))
+            clock.now += 200_000
+        }
+        assertEquals(start, engine.explorationState)
+    }
+
+    @Test
+    fun aLikeDuringTheFirstPlayStillCountsAsADiscovery() = runTest {
+        val engine = engineWithHistory()
+        val start = engine.explorationState
+        val at = clock.now
+        clock.now += 200_000
+        // The library sync saw the like before the play closed.
+        engine.setSavedTracks(listOf(SavedTrack(unheard, SavedKind.LIKED, at + 60_000)))
+        engine.onPlayEvent(play(unheard, at, liked = true, surfaceDetail = discoveryTag))
+        assertTrue(engine.explorationState.alpha > start.alpha)
+    }
+
+    @Test
+    fun creditHoldsWhenARebuildAlreadyReadThePlay() = runTest {
+        val store = InMemoryPlayEventStore().also { it.appendAll(history) }
+        val engine = world.engine(store, clock)
+        engine.profile()
+        val event = play(unheard, clock.now, surfaceDetail = discoveryTag)
+        val stored = event.copy(id = store.append(event))
+        // A rebuild between storing the play and handing it in reads it first.
+        engine.refresh()
+        engine.onPlayEvent(stored)
+
+        val reference = engineWithHistory()
+        reference.onPlayEvent(event)
+        assertTrue(reference.explorationState.alpha > ExplorationState().alpha)
+        assertEquals(reference.explorationState, engine.explorationState, "credited exactly once")
     }
 
     /**

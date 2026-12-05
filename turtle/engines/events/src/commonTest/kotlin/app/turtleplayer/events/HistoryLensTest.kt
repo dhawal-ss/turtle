@@ -2,10 +2,16 @@ package app.turtleplayer.events
 
 import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class HistoryLensTest {
     private var nextId = 1L
@@ -167,5 +173,119 @@ class HistoryLensTest {
         }
         assertEquals(HistoryLens(), HistoryLens.decode(null))
         assertEquals(HistoryLens(), HistoryLens.decode("garbage"))
+    }
+
+    private val songA = TrackMeta(TrackKey.youtube("a1"), "Lullaby", listOf("Sleepy Band - Topic"), durationMs = 200_000, youtubeId = "a1")
+    private val songAImported = TrackMeta(TrackKey.fromMeta("Sleepy Band", "Lullaby"), "Lullaby", listOf("Sleepy Band"))
+    private val songB = TrackMeta(TrackKey.youtube("b1"), "Anthem", listOf("Loud Band"), durationMs = 200_000, youtubeId = "b1")
+
+    /** A finished play of [track], tagged [detail]. */
+    private fun heard(
+        track: TrackMeta,
+        detail: String? = null,
+        source: EventSource = EventSource.LOCAL,
+        end: EndReason = EndReason.COMPLETED,
+        session: String = "x",
+        position: Int = 0,
+        start: StartReason = StartReason.TAPPED,
+        id: Long = nextId++,
+    ) = PlayEvent(
+        id = id,
+        track = track,
+        sessionId = session,
+        position = position,
+        surface = Surface.QUEUE,
+        startReason = start,
+        endReason = end,
+        startedAtMs = nextStart.also { nextStart += 60_000 },
+        msPlayed = if (end == EndReason.SKIPPED) 10_000 else 200_000,
+        durationMs = 200_000,
+        source = source,
+        surfaceDetail = detail,
+    )
+
+    @Test
+    fun anExcludedSongIsLeftOutAcrossUploadsAndImports() {
+        val events = listOf(
+            heard(songA),
+            heard(songAImported, source = EventSource.SPOTIFY_IMPORT),
+            heard(songB),
+            heard(songA),
+        )
+        val lens = HistoryLens(excludedSongs = setOf(listeningIdentity(songA)))
+        assertEquals(listOf(songB.key), lens.read(events).map { it.trackKey })
+        assertEquals(mapOf(listeningIdentity(songA) to 3), lens.excludedCounts(events))
+        assertTrue(lens.dropsRows)
+    }
+
+    @Test
+    fun anExcludedPlaylistLeavesOutOnlyPlaysTaggedWithIt() {
+        val events = listOf(
+            heard(songA, "playlist/-/-/pl:P1"),
+            heard(songA, "shuffle/cluster/d/pl:P1"),
+            heard(songA, "playlist/-/-/pl:P2"),
+            heard(songA, "search/-/-"),
+            heard(songA, "infinity/familiar"),
+            heard(songA, null),
+        )
+        val lens = HistoryLens(excludedPlaylists = setOf("P1"))
+        assertEquals(
+            listOf("playlist/-/-/pl:P2", "search/-/-", "infinity/familiar", null),
+            lens.read(events).map { it.surfaceDetail },
+        )
+        assertEquals(mapOf("P1" to 2), lens.excludedCounts(events))
+    }
+
+    @Test
+    fun playlistOfReadsOnlyAPlaylistRow() {
+        assertEquals("P1", HistoryLens.playlistOf("playlist/-/-/pl:P1"))
+        assertEquals("P1", HistoryLens.playlistOf("shuffle+ranked@2/cluster/d/pl:P1"))
+        assertEquals("pl:P1", HistoryLens.playlistRow("P1"))
+        assertNull(HistoryLens.playlistOf(null))
+        assertNull(HistoryLens.playlistOf(""))
+        assertNull(HistoryLens.playlistOf("playlist/-/-"))
+        assertNull(HistoryLens.playlistOf("playlist/-/-/pl:"))
+        assertNull(HistoryLens.playlistOf("home-yt/-/-/row1"))
+        assertNull(HistoryLens.playlistOf("infinity/familiar"))
+        assertNull(HistoryLens.playlistOf("pl:P1"))
+    }
+
+    @Test
+    fun exclusionsCombineWithTheRepairAndTheReset() {
+        val events = listOf(
+            heard(songB, session = "s1", position = 0), // before the reset
+            // A legacy skip of an excluded song, before an unclassified start: left out, not repaired.
+            heard(songA, end = EndReason.SKIPPED, session = "s2", position = 0),
+            // A legacy skip with no next play: repaired.
+            heard(songB, end = EndReason.SKIPPED, session = "s3", position = 0, start = StartReason.UNKNOWN),
+        )
+        val lens = HistoryLens(
+            repairLegacySkips = true,
+            ignoreThroughId = events[0].id,
+            excludedSongs = setOf(listeningIdentity(songA)),
+        )
+        val read = lens.read(events)
+        assertEquals(listOf(events[2].id), read.map { it.id })
+        assertEquals(EndReason.UNKNOWN, read.single().endReason)
+        assertEquals(1, lens.repairedCount(events))
+        // The count of what an exclusion covers ignores the reset.
+        assertEquals(mapOf(listeningIdentity(songA) to 1), HistoryLens(ignoreThroughId = 99, excludedSongs = setOf(listeningIdentity(songA))).excludedCounts(events))
+        assertFalse(HistoryLens(excludedPlaylists = setOf("P1")).isDefault)
+        assertFalse(HistoryLens(excludedSongs = setOf("meta:x|y")).isDefault)
+        assertEquals(emptyMap(), HistoryLens().excludedCounts(events))
+    }
+
+    @Test
+    fun aLimitedReadSkipsExcludedRowsAndNewPlaysOfAnExcludedSongAreNotEmitted() = runTest {
+        val store = InMemoryPlayEventStore()
+        store.appendAll(listOf(heard(songA, id = 0), heard(songA, id = 0), heard(songB, id = 0), heard(songB, id = 0)))
+        val lens = HistoryLens(excludedSongs = setOf(listeningIdentity(songA)))
+        val lensed = LensedPlayEventStore(store) { lens }
+        assertEquals(listOf(songB.key, songB.key), lensed.since(0, limit = 2).map { it.trackKey })
+
+        val next = async(start = CoroutineStart.UNDISPATCHED) { lensed.newEvents.first() }
+        store.append(heard(songAImported, source = EventSource.LOCAL, id = 0))
+        store.append(heard(songB, id = 0))
+        assertEquals(songB.key, next.await().trackKey)
     }
 }

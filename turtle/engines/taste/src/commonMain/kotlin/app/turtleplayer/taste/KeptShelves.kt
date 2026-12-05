@@ -175,8 +175,8 @@ internal object KeptShelvesCodec {
             Reason.NewForYou -> listOf("new_for_you")
             Reason.FreshForYou -> listOf("fresh_for_you")
             Reason.RediscoverShelf -> listOf("rediscover_shelf")
-            // Never on Home shelves, so never kept.
-            is Reason.RadioFrom, Reason.UpNext -> return null
+            // Never on Home shelves, or (Right now) rebuilt each day part: never kept.
+            is Reason.RadioFrom, Reason.UpNext, is Reason.RightNow -> return null
         }
         return parts.joinToString(PAIR.toString())
     }

@@ -272,7 +272,7 @@ object MoodLexicon {
         "chill", "sad", "happy", "rainy", "rain", "night", "late", "morning", "summer", "winter", "autumn",
         "mellow", "dreamy", "melancholy", "melancholic", "angry", "hype", "cozy", "calm", "relaxing", "relax",
         "upbeat", "energetic", "romantic", "moody", "dark", "nostalgic", "peaceful", "sunny", "uplifting",
-        "emotional", "heartbreak", "feelgood", "lazy", "sunday", "rainy", "stormy", "spring", "evening",
+        "emotional", "heartbreak", "feelgood", "lazy", "sunday", "rainy", "stormy", "spring", "evening", "slow",
     )
     val activities: Set<String> = setOf(
         "workout", "gym", "running", "run", "study", "studying", "focus", "sleep", "sleeping", "party",
@@ -313,6 +313,9 @@ class RuleBasedIntentClassifier : IntentClassifier {
         }
         val lex = input.lexicons
         val prefix = input.lastIsPrefix
+
+        // "focus, no lyrics" asks for instrumental focus music; its trailing "lyrics" is no lyrics cue.
+        noWordsMood(tokens, lex, prefix)?.let { return it }
 
         // Cue words at either end: "thriller album", "lyrics counting satellites".
         var cue: Intent? = null
@@ -419,7 +422,28 @@ class RuleBasedIntentClassifier : IntentClassifier {
         )
     }
 
+    /**
+     * A mood phrase ending in "no lyrics" or "without vocals" ("focus, no lyrics"): MOOD, with
+     * instrumental among its genres. Null for anything else, and for a known title or artist.
+     */
+    private fun noWordsMood(
+        tokens: List<String>,
+        lex: QueryLexicons,
+        prefix: Boolean,
+    ): IntentPrediction? {
+        if (tokens.size < 3) return null
+        if (tokens[tokens.size - 2] !in noWords || tokens.last() !in wordsWords) return null
+        if (lex.titles.lookup(tokens, prefix)?.exact == true || lex.artists.lookup(tokens, prefix)?.exact == true) return null
+        val rest = tokens.dropLast(2)
+        val mood = MoodLexicon.analyze(rest) ?: return null
+        val terms = if ("instrumental" in mood.genres) mood else mood.copy(genres = mood.genres + "instrumental")
+        return IntentPrediction(Intent.MOOD, 0.8f, mapOf(Intent.MOOD to 0.8f), rest, mood = terms)
+    }
+
     private companion object {
+        val noWords = setOf("no", "without")
+        val wordsWords = setOf("lyrics", "vocals")
+
         val cueWords = listOf(
             setOf("album", "ep", "lp") to Intent.ALBUM,
             setOf("lyrics", "lyric") to Intent.LYRICS,

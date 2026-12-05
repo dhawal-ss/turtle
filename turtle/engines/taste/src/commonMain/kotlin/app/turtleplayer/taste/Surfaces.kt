@@ -27,7 +27,19 @@ enum class ShelfKind {
     RADIO,
     /** Their most-finished tracks of the last 30 days, all familiar ([Reason.OnRepeat]). Needs no vectors. Refresh daily. */
     ON_REPEAT,
+    /**
+     * Artists the listener plays more at this time of day and kind of day than at other times
+     * ([Reason.RightNow]). Familiar-led, about 30% unheard tracks by the same artists. Kept per day
+     * part (local day x hour bucket), not saved; hidden when too few artists clear the bar.
+     */
+    RIGHT_NOW,
 }
+
+/**
+ * A coarse time of week: [app.turtleplayer.events.PlayContext.hourBucket] (0 night 0-5 h, 1 morning
+ * 6-11 h, 2 afternoon 12-17 h, 3 evening 18-23 h) and weekday or weekend ([AffinityWeights.weekendDays]).
+ */
+data class DayPart(val hourBucket: Int, val weekend: Boolean)
 
 /**
  * A shelf of recommendations with its typed reason ("Because you replayed X"). Every item carries

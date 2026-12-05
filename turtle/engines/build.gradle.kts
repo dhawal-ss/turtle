@@ -14,10 +14,14 @@ subprojects {
 
     extensions.configure<KotlinMultiplatformExtension> {
         // One JVM target serves both desktop and Android (Android consumes JVM variants of KMP libraries).
-        // iOS targets are added once we build on macOS; keep everything in commonMain.
+        // iPhone and iPad. They compile only on a Mac; on Windows and Linux Gradle skips them, but
+        // their presence makes commonMain compile as truly common code (compileCommonMainKotlinMetadata),
+        // which is what catches a JVM-only call before a Mac ever sees it.
         jvm {
             compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
         }
+        iosArm64()
+        iosSimulatorArm64()
         compilerOptions {
             allWarningsAsErrors.set(false)
             freeCompilerArgs.add("-Xexpect-actual-classes")

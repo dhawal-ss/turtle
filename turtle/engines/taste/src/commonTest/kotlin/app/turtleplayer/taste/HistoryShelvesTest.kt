@@ -231,6 +231,34 @@ class HistoryShelvesTest {
     }
 
     @Test
+    fun steeringATasteClusterReshapesTheDailyMixesOnTheirNextBuild() = runTest {
+        val engine = engine(store = world.store)
+        val profile = engine.profile()
+        assertTrue(profile.clusters.size >= 2, "the fixture learns several clusters")
+        val target = profile.clusters[1]
+        suspend fun mixes() = engine.homeShelves().filter { it.kind == ShelfKind.DAILY_MIX }.map { (it.reason as Reason.DailyMix).topArtists }
+        fun steered(steer: ClusterSteer) =
+            profile.clusters.filter { engine.listenerControls.steerOf(it.centroid) == steer }.map { it.topArtists }
+        assertTrue(target.topArtists in mixes())
+
+        engine.steerCluster(target, ClusterSteer.LESS)
+        engine.refreshShelves()
+        val less = mixes()
+        assertTrue(target.topArtists !in less, "Less of this drops its Daily Mix: $less")
+        assertTrue(less.none { it in steered(ClusterSteer.LESS) })
+        assertTrue(less.isNotEmpty(), "the other corners keep theirs")
+
+        engine.steerCluster(target, ClusterSteer.MORE)
+        engine.refreshShelves()
+        val more = mixes()
+        assertTrue(target.topArtists in more, "More of this brings it back")
+        assertTrue(more.first() in steered(ClusterSteer.MORE), "and its mix comes first: $more")
+        assertEquals(emptyList(), engine.listenerControls.mutedClusters, "More replaced Less")
+
+        assertEquals(TasteConfig().coldStartPlays, engine.coldStartPlays)
+    }
+
+    @Test
     fun displayNamesComeFromTheProfileAndCatalog() = runTest {
         val engine = engine()
         val t = user.heavyRotation[0]
@@ -351,6 +379,97 @@ class HistoryShelvesTest {
         assertTrue(radio.calls.isNotEmpty(), "an empty restored day is built, not pinned empty")
     }
 
+    // ---- Weekly Discovery remembers what it showed ------------------------------------------------
+
+    /** The same few songs for every seed: a source that cannot fill a new shelf every week. */
+    private class FixedRadio(private val pool: List<TrackMeta>) : RecommendationSource {
+        override suspend fun related(seed: TrackMeta, limit: Int): List<TrackMeta> = pool.filter { it.key != seed.key }.take(limit)
+    }
+
+    private val monday = SyntheticWorld.T0 + 10 * 60 * MINUTE_MS // Monday 10:00 UTC
+
+    private suspend fun TasteEngine.weeklyKeys(): List<TrackKey> =
+        homeShelves().ofKind(ShelfKind.WEEKLY_DISCOVERY).flatMap { s -> s.items.map { it.key } }
+
+    @Test
+    fun nextWeeksDiscoveryLeavesOutLastWeeksUnplayedSongs() = runTest {
+        clock.now = monday
+        val engine = engine(upstream = FakeRadio(world))
+        val week1 = engine.weeklyKeys()
+        assertTrue(week1.isNotEmpty())
+        assertEquals(0, engine.weeklyHeldBack(), "the first week holds nothing back")
+
+        clock.now += 7 * DAY_MS // next Monday, nothing played
+        val week2 = engine.weeklyKeys()
+        assertTrue(week2.size >= TasteConfig().minFallbackShelfSize, "still a shelf: $week2")
+        val repeats = week2.filter { it in week1 }
+        val unshown = week2.filterNot { it in week1 }
+        if (repeats.isNotEmpty()) {
+            // Last week's songs only top up a shelf that would fall below the minimum, after every unshown song.
+            assertEquals(TasteConfig().minFallbackShelfSize, week2.size, "repeats beyond a top-up: $week2")
+            assertTrue(week2.indexOfFirst { it in week1 } >= unshown.size, "a repeat before an unshown song: $week2")
+        }
+        val leftOut = week1.count { it !in week2 }
+        assertTrue(engine.weeklyHeldBack() > 0, "the page has a number to show")
+        assertEquals(leftOut, engine.weeklyHeldBack())
+    }
+
+    @Test
+    fun theWeeklyMemorySurvivesARestart() = runTest {
+        clock.now = monday
+        val first = engine(upstream = FakeRadio(world))
+        first.weeklyKeys()
+        val saved = first.exportState()
+
+        clock.now += 7 * DAY_MS
+        first.refresh() // the same profile a fresh start builds now
+        val oneRun = first.weeklyKeys()
+        val oneRunHeld = first.weeklyHeldBack()
+        assertTrue(oneRunHeld > 0)
+
+        val restarted = engine(upstream = FakeRadio(world))
+        assertTrue(restarted.importState(saved))
+        assertEquals(oneRun, restarted.weeklyKeys())
+        assertEquals(oneRunHeld, restarted.weeklyHeldBack())
+        // And the count survives the next restart too, with this week's shelf kept.
+        val again = engine(upstream = FakeRadio(world))
+        assertTrue(again.importState(restarted.exportState()))
+        assertEquals(oneRunHeld, again.weeklyHeldBack())
+        assertEquals(oneRun, again.keptShelves().ofKind(ShelfKind.WEEKLY_DISCOVERY).flatMap { s -> s.items.map { it.key } })
+    }
+
+    @Test
+    fun heldSongsComeBackAfterThreeWeeksAndTopUpAShortShelf() = runTest {
+        val pool = world.tracks.filter { t -> history.none { it.trackKey == t.key } }.distinctBy { it.artistKey }.take(8)
+        val min = TasteConfig().minFallbackShelfSize
+
+        clock.now = monday
+        val engine = engine(upstream = FixedRadio(pool))
+        val week1 = engine.weeklyKeys()
+        assertEquals(pool.map { it.key }.toSet(), week1.toSet(), "the whole pool is new in week 1")
+
+        // Week 2: everything was shown, so the shelf is only topped up to the minimum.
+        clock.now += 7 * DAY_MS
+        val week2 = engine.weeklyKeys()
+        assertEquals(min, week2.size)
+        assertEquals(week1.size - min, engine.weeklyHeldBack())
+
+        // Week 3: the songs shown longest ago lead.
+        clock.now += 7 * DAY_MS
+        val week3 = engine.weeklyKeys()
+        assertEquals(min, week3.size)
+        val onlyWeek1 = week1.filterNot { it in week2 }.toSet()
+        assertEquals(onlyWeek1, week3.take(onlyWeek1.size).toSet(), "oldest shown first: $week3")
+
+        // A song shown only in week 1 is free again four weeks later: the whole pool comes back.
+        val other = engine(upstream = FixedRadio(pool))
+        clock.now = monday
+        assertEquals(week1, other.weeklyKeys())
+        clock.now = monday + 28 * DAY_MS
+        assertEquals(week1.toSet(), other.weeklyKeys().toSet())
+        assertEquals(0, other.weeklyHeldBack())
+    }
+
     @Test
     fun likedSongsAloneGiveANewListenerAHome() = runTest {
         // A first launch: no plays here, but a YouTube Music library with liked songs in their genres.
@@ -386,5 +505,71 @@ class HistoryShelvesTest {
         assertTrue(savedOnly.hasHeard(t.key) && savedOnly.hasHeardArtist(t.artistKey))
         assertEquals(clock.now - DAY_MS, stats.lastPlayedMs)
         assertEquals(0, savedOnly.artist(t.artistKey)!!.plays)
+    }
+
+    @Test
+    fun aSavedLikeThenALikedPlayCountsOnce() = runTest {
+        // Liked while playing: the saved like reaches taste before the play closes.
+        val t = world.tracks[0]
+        val savedFirst = TasteProfileBuilder().apply {
+            addSaved(SavedTrack(t, SavedKind.LIKED, clock.now))
+            add(play(t, clock.now, liked = true))
+        }.snapshot(clock.now, null)
+        val playsFirst = TasteProfileBuilder().apply {
+            add(play(t, clock.now, liked = true))
+            addSaved(SavedTrack(t, SavedKind.LIKED, clock.now))
+        }.snapshot(clock.now, null)
+        assertEquals(playsFirst.track(t.key)!!.affinity, savedFirst.track(t.key)!!.affinity, 1e-9)
+        assertEquals(playsFirst.artist(t.artistKey)!!.affinity, savedFirst.artist(t.artistKey)!!.affinity, 1e-9)
+        assertEquals(1, savedFirst.track(t.key)!!.likes)
+        assertEquals(1, playsFirst.track(t.key)!!.likes)
+    }
+
+    @Test
+    fun anUnlikedSongLosesItsPlayLike() = runTest {
+        val t = world.tracks[0]
+        val unliked = TasteProfileBuilder(currentLikes = emptySet()).apply { add(play(t, clock.now, liked = true)) }.snapshot(clock.now, null)
+        val neverLiked = TasteProfileBuilder().apply { add(play(t, clock.now)) }.snapshot(clock.now, null)
+        assertEquals(0, unliked.track(t.key)!!.likes)
+        assertEquals(neverLiked.track(t.key)!!.affinity, unliked.track(t.key)!!.affinity, 1e-9)
+        assertEquals(neverLiked.artist(t.artistKey)!!.affinity, unliked.artist(t.artistKey)!!.affinity, 1e-9)
+
+        val stillLiked = TasteProfileBuilder(currentLikes = setOf(t.key)).apply { add(play(t, clock.now, liked = true)) }.snapshot(clock.now, null)
+        assertEquals(1, stillLiked.track(t.key)!!.likes)
+        assertTrue(stillLiked.track(t.key)!!.affinity > neverLiked.track(t.key)!!.affinity)
+    }
+
+    @Test
+    fun aLikeLiftsItsArtistInMadeForYou() = runTest {
+        // Three artists played a few times, and artist X once.
+        val (a, b, c) = world.artists.take(3)
+        val x = world.artists[world.artistsPerGenre * 2]
+        val hour = 60 * MINUTE_MS
+        val events = buildList {
+            world.tracksOf(a).take(3).forEachIndexed { i, t -> add(play(t, clock.now - (i + 1) * hour)) }
+            world.tracksOf(b).take(3).forEachIndexed { i, t -> add(play(t, clock.now - (i + 4) * hour)) }
+            world.tracksOf(c).take(2).forEachIndexed { i, t -> add(play(t, clock.now - (i + 7) * hour)) }
+            add(play(world.tracksOf(x).first(), clock.now - 9 * hour))
+        }
+        val engine = engine(events = events)
+
+        fun mixArtists(shelves: List<Shelf>) = shelves.ofKind(ShelfKind.DAILY_MIX).flatMap { (it.reason as Reason.DailyMix).topArtists }
+        suspend fun rankOfX() = engine.profile().topArtists(10).map { it.artist }.indexOf(x)
+
+        assertEquals(3, rankOfX(), "played once, X ranks last")
+        assertFalse(x in mixArtists(engine.homeShelves()))
+
+        // X's songs liked from search: never played, and the like says nothing on a play.
+        engine.setSavedTracks(world.tracksOf(x).map { SavedTrack(it, SavedKind.LIKED, clock.now - MINUTE_MS) }, likesComplete = true)
+        assertEquals(0, rankOfX(), "likes lift X to the top")
+        assertTrue(engine.profile().track(world.tracksOf(x).last().key)!!.likes == 1)
+        engine.refreshShelves()
+        assertTrue(x in mixArtists(engine.homeShelves()), "X gets a Daily mix")
+
+        // Unliked again: X falls back.
+        engine.setSavedTracks(emptyList(), likesComplete = true)
+        assertEquals(3, rankOfX())
+        engine.refreshShelves()
+        assertFalse(x in mixArtists(engine.homeShelves()))
     }
 }

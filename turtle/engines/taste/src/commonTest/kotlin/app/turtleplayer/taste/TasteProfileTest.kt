@@ -209,4 +209,32 @@ class TasteProfileTest {
         }.snapshot(now, rep)
         assertTrue(hiddenAgain.track(a.key)!!.lessLikeThis)
     }
+
+    @Test
+    fun knewBeforeIsDecidedByTimeNotByThePlayBeingJudged() {
+        val (a, b, c, d) = world.tracks.take(4)
+        val at = now - HOUR_MS
+        val builder = TasteProfileBuilder().apply {
+            add(play(a, at - DAY_MS)) // played the day before
+            add(play(b, at)) // this play itself, already added
+            addSaved(SavedTrack(c, SavedKind.LIKED, at + 60_000)) // liked during the play
+            addSaved(SavedTrack(d, SavedKind.LIBRARY, 0)) // saved long ago, date unknown
+        }
+        assertTrue(builder.knewBefore(a, at), "a strictly earlier play")
+        assertFalse(builder.knewBefore(b, at), "the play being judged is not an earlier one")
+        assertFalse(builder.knewBefore(c, at), "a like made during the play")
+        assertTrue(builder.knewBefore(d, at), "a save of unknown date")
+        assertFalse(builder.knewBefore(world.tracks[4], at), "never seen")
+
+        val e = world.tracks[5]
+        builder.addFeedback(TrackFeedback(track = e, kind = TrackFeedbackKind.ADDED_TO_PLAYLIST, atMs = at - DAY_MS))
+        assertTrue(builder.knewBefore(e, at), "added to a playlist before the play")
+
+        // Another upload of a song played before is known too, and a later play of it is not.
+        val video = TrackMeta(TrackKey.youtube("vid"), "Song Name (Official Music Video)", listOf("Some Artist"))
+        val audio = TrackMeta(TrackKey.youtube("aud"), "Song Name", listOf("Some Artist"))
+        builder.add(play(video, at - DAY_MS))
+        assertTrue(builder.knewBefore(audio, at))
+        assertFalse(builder.knewBefore(audio, at - 2 * DAY_MS))
+    }
 }

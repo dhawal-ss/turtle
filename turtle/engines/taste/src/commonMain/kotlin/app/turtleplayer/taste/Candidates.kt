@@ -47,6 +47,8 @@ enum class PlayPlace(val tag: String, val surface: Surface) {
     HOME_RECENT("home-recent", Surface.SHELF),
     /** One of YouTube's rows on Home; the row is its row key. */
     HOME_YOUTUBE("home-yt", Surface.SHELF),
+    /** A playlist page in Shell; the row is [app.turtleplayer.events.HistoryLens.playlistRow] of its id. */
+    PLAYLIST("playlist", Surface.PLAYLIST),
     ;
 
     companion object {
@@ -252,6 +254,15 @@ sealed interface Reason {
     /** Shelf-level: what plays next, driven by the live session. */
     data object UpNext : Reason {
         override val key get() = "up_next"
+    }
+
+    /**
+     * Shelf-level: what the listener plays at this [part] of the week. [artists] are the ones the mix
+     * is built on, best time-of-day lift first. One key for every day part, so dismissing the card
+     * hides the feature, not just one bucket.
+     */
+    data class RightNow(val part: DayPart, val artists: List<ArtistKey>) : Reason {
+        override val key get() = "right_now"
     }
 }
 

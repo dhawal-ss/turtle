@@ -72,6 +72,29 @@ data class UserControls(
     }
 }
 
+/** How the listener steers one taste cluster: More of this, Less of this, or neither. */
+enum class ClusterSteer { MORE, LESS, NONE }
+
+/** The steer on the cluster at [centroid]; Less wins when both kinds of anchor match. */
+fun UserControls.steerOf(centroid: FloatArray): ClusterSteer = when {
+    isInMutedCluster(centroid) -> ClusterSteer.LESS
+    isInBoostedCluster(centroid) -> ClusterSteer.MORE
+    else -> ClusterSteer.NONE
+}
+
+/**
+ * Sets the steer on the cluster at [centroid]: every muted or boosted anchor matching it goes, then
+ * one anchor is added for [to] (none for [ClusterSteer.NONE]). More and Less so cancel each other.
+ */
+fun UserControls.steer(centroid: FloatArray, to: ClusterSteer): UserControls {
+    val muted = mutedClusters.filterNot { it.similarity(centroid) >= UserControls.CLUSTER_MATCH }
+    val boosted = boostedClusters.filterNot { it.similarity(centroid) >= UserControls.CLUSTER_MATCH }
+    return copy(
+        mutedClusters = if (to == ClusterSteer.LESS) muted + ClusterAnchor.of(centroid) else muted,
+        boostedClusters = if (to == ClusterSteer.MORE) boosted + ClusterAnchor.of(centroid) else boosted,
+    )
+}
+
 /** Target of a "less like this" action. */
 sealed interface LessLikeThis {
     data class Track(val track: TrackKey, val artist: ArtistKey) : LessLikeThis
@@ -110,18 +133,25 @@ sealed interface Hidden {
 
     /** A dismissed shelf or mix ([Reason.key]). */
     data class Shelf(val reasonKey: String) : Hidden
+
+    /** A taste cluster marked Less of this. */
+    data class Cluster(val anchor: ClusterAnchor) : Hidden
 }
 
-/** What is hidden: tracks (artist null), then muted artists, then dismissed shelves, each in insertion order. */
+/**
+ * What is hidden: tracks (artist null), then muted artists, then dismissed shelves, then taste
+ * clusters marked Less of this, each in insertion order.
+ */
 fun UserControls.hidden(): List<Hidden> =
     lessLikeThisTracks.map { Hidden.Track(it, null) } +
         mutedArtists.map { Hidden.Artist(it) } +
-        suppressedReasons.map { Hidden.Shelf(it) }
+        suppressedReasons.map { Hidden.Shelf(it) } +
+        mutedClusters.map { Hidden.Cluster(it) }
 
 /**
  * Takes one back: the track leaves lessLikeThisTracks and the mark count of the artist its mark went
  * to (else [Hidden.Track.artist]) drops by one (removed at 0); an artist is unmuted; a shelf reason
- * is no longer suppressed. Undoing a track that is not marked changes nothing, so a repeated undo
+ * is no longer suppressed; a muted cluster anchor is dropped. Undoing a track that is not marked changes nothing, so a repeated undo
  * cannot take a mark another track added.
  */
 fun UserControls.undo(target: Hidden): UserControls = when (target) {
@@ -142,6 +172,7 @@ fun UserControls.undo(target: Hidden): UserControls = when (target) {
     }
     is Hidden.Artist -> copy(mutedArtists = mutedArtists - target.artist)
     is Hidden.Shelf -> copy(suppressedReasons = suppressedReasons - target.reasonKey)
+    is Hidden.Cluster -> copy(mutedClusters = mutedClusters - target.anchor)
 }
 
 /**
