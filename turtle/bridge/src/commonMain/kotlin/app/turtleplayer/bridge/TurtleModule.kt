@@ -1305,12 +1305,19 @@ object TurtleBridge {
 internal expect val warmStreamResolverOnStart: Boolean
 
 /**
+ * Off in tests that fill upstream's database before they start the runtime themselves: an automatic
+ * start that wins that race reads an empty database, and its import and first library read are the
+ * only ones (seen on a two-core Linux runner, never on a faster machine).
+ */
+internal var turtleAutoStart: Boolean = true
+
+/**
  * Created eagerly by Koin; starts the runtime off the UI thread as soon as Koin can resolve it,
  * retrying briefly when it races module loading.
  */
 class TurtleAutoStart(turtleScope: TurtleScope) {
     init {
-        turtleScope.scope.launch {
+        if (turtleAutoStart) turtleScope.scope.launch {
             // Before the runtime starts: no screen may restore a stored Spotify session first.
             TurtleDefaults.applyEveryStart()
             TurtleBridge.startWhenReady()
