@@ -1,0 +1,68 @@
+# Turtle on iPhone and iPad: does our code compile for iOS at all? Kotlin/Native builds iOS targets
+# only on a Mac, so this is the one place the engines, the bridge and Shell meet that compiler. It
+# compiles them for the simulator and runs the engine tests there. It does not build an app yet:
+# the framework that carries Turtle into upstream's Xcode project comes next
+# (turtle/docs/plans/2026-12-04-production-readiness.md, "iPhone and iPad: where it stands").
+name: Turtle iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'turtle/**'
+      - 'shared/src/commonMain/kotlin/com/metrolist/shared/turtle/**'
+      - '.github/workflows/turtle-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turtle-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile Turtle for iOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      GRADLE_OPTS: >-
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-ios
+          persist-configuration-cache: 'false'
+      - name: Xcode and SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-path
+      - name: Cache Kotlin Native
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
+        with:
+          path: ~/.konan
+          key: turtle-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            turtle-konan-${{ runner.os }}-${{ runner.arch }}-
+      - name: Engines on the simulator
+        run: ./gradlew -p turtle/engines iosSimulatorArm64Test --no-daemon --console=plain
+      - name: Bridge and Shell for the simulator
+        run: |
+          set -euo pipefail
+          ./gradlew :turtle-bridge:compileKotlinIosSimulatorArm64 :turtle-ui:compileKotlinIosSimulatorArm64 \
+            --no-daemon --console=plain --continue -Pmetrolist.sourceRevision=
+      - name: Engine test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-ios-engine-test-reports
+          path: turtle/engines/*/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7

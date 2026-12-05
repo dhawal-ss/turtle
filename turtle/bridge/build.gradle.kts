@@ -57,6 +57,10 @@ kotlin {
             implementation(libs.jna)
             implementation(libs.jna.platform)
         }
+        iosMain.dependencies {
+            // turtle.db on the SQLite upstream's iOS database already links (same catalog entry as :shared).
+            implementation(libs.sqlite.bundled)
+        }
         androidMain.dependencies {
             // Auto-resume after a crash or system kill presses play on our own media session.
             implementation(libs.media3.session)
