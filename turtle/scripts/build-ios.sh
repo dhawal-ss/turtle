@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Builds Turtle's unsigned IPA (dist/Turtle.ipa) for sideloading. Needs a Mac with Xcode.
+#
+# The app is upstream's Xcode project. Editing it would cost hook lines (turtle/HOOKS.md) and would
+# conflict at every upstream merge, so this script copies iosApp/ into build/turtle-ios/ and changes
+# the copy: the framework comes from :turtle-ui (which carries Shell and exports :shared), the
+# Compose entry is Turtle's, and the name, id and version are Turtle's. Each change names the exact
+# text it expects, and the build stops when upstream has moved that text.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+work="$root/build/turtle-ios"
+dist="$root/dist"
+app_name="Turtle"
+bundle_id="$(awk -F= '$1 == "androidApplicationId" { print $2; exit }' "$root/turtle/branding.properties")"
+version="$(awk -F= '$1 == "version" { print $2; exit }' "$root/turtle/branding.properties")"
+[[ -n "$bundle_id" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "build-ios: turtle/branding.properties has no id or version" >&2; exit 1; }
+command -v xcodebuild >/dev/null || { echo "build-ios: xcodebuild is missing (this needs macOS)" >&2; exit 1; }
+
+# replace FILE FROM TO: every FROM in FILE becomes TO, as plain text. FROM must be there.
+replace() {
+  local file="$1"
+  grep -qF -- "$2" "$file" || { echo "build-ios: upstream changed ${file#"$work"/}; it no longer has: $2" >&2; exit 1; }
+  FROM="$2" TO="$3" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$file"
+}
+
+rm -rf "$work"
+mkdir -p "$work" "$dist"
+cp -R "$root/iosApp" "$work/iosApp"
+project="$work/iosApp/iosApp.xcodeproj/project.pbxproj"
+
+# The Gradle step runs from the real repository, and builds Turtle's framework.
+replace "$project" 'cd \"$SRCROOT/..\"' "cd \\\"$root\\\""
+replace "$project" ':shared:embedAndSignAppleFrameworkForXcode' ':turtle-ui:embedAndSignAppleFrameworkForXcode'
+replace "$project" '$(SRCROOT)/../shared/build/xcode-frameworks' "$root/turtle/ui/build/xcode-frameworks"
+# Turtle's entry: upstream's root view controller, with Turtle loaded first (TurtleIos.kt).
+replace "$work/iosApp/iosApp.swift" 'MainViewControllerKt.MainViewController()' 'TurtleIosKt.TurtleMainViewController()'
+# Name, id and version.
+replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_NAME = Metrolist' "PRODUCT_NAME = $app_name"
+replace "$work/iosApp/Configuration/Config.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id"
+replace "$work/iosApp/Configuration/Info.plist" '<string>Metrolist</string>' "<string>$app_name</string>"
+replace "$work/iosApp/Configuration/Info.plist" '<string>METROLIST_VERSION</string>' "<string>$version</string>"
+
+archive="$work/$app_name.xcarchive"
+echo "build-ios: archiving $app_name $version ($bundle_id), unsigned"
+xcodebuild archive \
+  -project "$work/iosApp/iosApp.xcodeproj" \
+  -scheme iosApp \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath "$archive" \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" \
+  AD_HOC_CODE_SIGNING_ALLOWED=YES \
+  ENABLE_DEBUG_DYLIB=NO \
+  ARCHS=arm64 \
+  COMPILER_INDEX_STORE_ENABLE=NO
+
+app="$(find "$archive/Products/Applications" -name "*.app" -type d | head -n 1)"
+[[ -n "$app" && -d "$app" ]] || { echo "build-ios: the archive holds no .app" >&2; exit 1; }
+info="$app/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" == "$bundle_id" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" == "$version" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$info")" == "$app_name" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$info")" == "iphoneos" ]]
+lipo "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")" -verify_arch arm64
+
+rm -rf "$work/Payload" "$dist/$app_name.ipa"
+mkdir -p "$work/Payload"
+cp -R "$app" "$work/Payload/"
+(cd "$work" && zip -qr "$dist/$app_name.ipa" Payload)
+unzip -tq "$dist/$app_name.ipa"
+echo "build-ios: $dist/$app_name.ipa"

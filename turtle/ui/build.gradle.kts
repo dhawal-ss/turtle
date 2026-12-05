@@ -29,9 +29,19 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_21)
     }
 
-    // iPhone and iPad: see :turtle-bridge.
-    iosArm64()
-    iosSimulatorArm64()
+    // iPhone and iPad: see :turtle-bridge. This module also builds the framework Xcode links, in
+    // place of the one :shared builds: :shared cannot depend on Turtle, and this module sits on top
+    // of everything. It keeps upstream's name and exports :shared, so the app's Swift (`import
+    // Shared`, `MetrolistPlatform`, `IosCrashRecovery`) compiles unchanged. turtle/scripts/build-ios.sh
+    // points a build-time copy of the Xcode project at it.
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "Shared"
+            isStatic = true
+            export(project(":shared"))
+            freeCompilerArgs += "-Xadd-light-debug=enable"
+        }
+    }
 
     jvmToolchain(25)
 
@@ -47,6 +57,10 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:${libs.versions.kotlinxCoroutines.get()}")
             // In-memory Settings (MapSettings), so tests never write the machine's own preferences.
             implementation(libs.multiplatform.settings.test)
+        }
+        iosMain.dependencies {
+            // Exported from the framework above, which needs it as an api dependency here.
+            api(project(":shared"))
         }
         androidMain.dependencies {
             // TvSignInActivity, the phone's half of signing a TV in: setContent and the permission launcher.
