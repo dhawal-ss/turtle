@@ -232,4 +232,18 @@ class SmartShuffleBridgeTest {
             val run = h.bridge.open(two)
             assertEquals(two.map { it.id }.toSet(), run.head.map { it.id }.toSet())
         }
+
+    @Test
+    fun aFailingPlaylistLoadKeepsTheRecommendations() =
+        runBlocking {
+            // The rest of the playlist fails to load: the loaded songs are shuffled, and the radio
+            // lookups that ran beside the load still bring their recommendations.
+            val h = harness()
+            val run = h.bridge.open(playlist)
+            val rest = h.bridge.rest(run) { error("playlist page refused") }
+            val headIds = run.head.map { it.id }.toSet()
+            val own = rest.filter { it in playlist }
+            assertEquals(playlist.map { it.id }.toSet() - headIds, own.map { it.id }.toSet())
+            assertTrue(rest.size > own.size, "the failed load cancelled the radio: ${rest.map { it.id }}")
+        }
 }

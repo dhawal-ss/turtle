@@ -76,8 +76,9 @@ internal class SmartShuffleBridge(
         val row = playlistId?.let { HistoryLens.playlistRow(notLearnedPlaylistKey(it)) }
         val loaded = songs.filter { it.id.isNotBlank() }.distinctBy { it.id }
         val head = plain(loaded, row).items.take(HEAD).map { it.first }
-        observer.attribute(loaded.associate { it.id to plainTag(row) })
-        return SmartShuffleRun(head, loaded, observer.occurrence(), this, row)
+        // The occurrence this attribution began: read back later, another queue could have begun in between.
+        val gen = observer.attribute(loaded.associate { it.id to plainTag(row) })
+        return SmartShuffleRun(head, loaded, gen, this, row)
     }
 
     /**
@@ -116,7 +117,21 @@ internal class SmartShuffleBridge(
 
     private suspend fun mix(loaded: List<SongItem>, rest: (suspend () -> List<SongItem>?)?, row: String?): Arranged = coroutineScope {
         val started = TimeSource.Monotonic.markNow()
-        val whole = rest?.let { async { it() } }
+        // A failing load is caught in its own coroutine: thrown out of it, it would cancel the radio
+        // lookups beside it and leave a plain shuffle. The loaded songs are used instead.
+        val whole =
+            rest?.let {
+                async {
+                    try {
+                        it()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        TurtleLog.error("smart shuffle: the rest of the playlist failed to load", e)
+                        null
+                    }
+                }
+            }
         // Seeds by different artists, so the mix spans the playlist rather than one corner of it, and never
         // a song whose radio the listener said "Not for this reason" to.
         val suppressed = taste.controls.suppressedReasons
