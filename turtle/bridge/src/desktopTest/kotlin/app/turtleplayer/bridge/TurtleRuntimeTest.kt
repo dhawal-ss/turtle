@@ -1107,4 +1107,53 @@ class TurtleRuntimeTest {
             assertEquals(setOf("studio"), withTimeout(10_000) { next.await() })
             assertEquals(6, reads.get(), "the next keystroke reuses the cancelled read")
         }
+
+    /** YouTube for the Infinity Mix, holding every search until [open] completes; [entered] once one is waiting. */
+    private class GatedInfinitySource : InfinitySource {
+        val entered = CompletableDeferred<Unit>()
+        val open = CompletableDeferred<Unit>()
+
+        override suspend fun search(query: String): List<SongItem> {
+            entered.complete(Unit)
+            open.await()
+            return emptyList()
+        }
+
+        override suspend fun radio(seedId: String): List<SongItem> = emptyList()
+
+        override suspend fun category(browseId: String, params: String?): List<SongItem> = emptyList()
+    }
+
+    @Test
+    fun lessLikeThisDoesNotWaitForAnInfinityRefillAndUndoWaitsForThePass() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val source = GatedInfinitySource()
+            val gated = module { single { InfinityMix(get(), get(), get(), get(), source) } }
+            val db = turtleDb()
+            val koin = startKoin { modules(listOf(upstreamDb(), turtleModule, testStore(db), runtimeWith(30_000), gated)) }.koin
+            val infinity = koin.get<InfinityMix>()
+            val taste = koin.get<TasteEngine>()
+            val s = song("q1", "Quiet One", "Artist Q")
+            val meta = s.toTrackMeta()
+
+            // A refill holds the mix's lock across its network calls.
+            infinity.setGenres(listOf("metal"))
+            val refill = scope.async { infinity.start() }
+            withTimeout(30_000) { source.entered.await() }
+
+            // "Less like this" lands at once: Shell skips after it returns, so it must not wait for the refill.
+            withTimeout(5_000) { TurtleBridge.lessLikeThis(s) }
+            assertTrue(meta.key in taste.controls.lessLikeThisTracks)
+
+            // Undo waits for the mix's pass, so it can never take back a pass that has not landed yet.
+            val undo = scope.async { TurtleBridge.undoLessLikeThis(s) }
+            delay(300)
+            assertFalse(undo.isCompleted, "Undo overtook the pass still waiting for the mix")
+            source.open.complete(Unit)
+            withTimeout(30_000) { undo.await() }
+            refill.await()
+            assertFalse(meta.key in taste.controls.lessLikeThisTracks)
+            assertFalse(meta.artistKey in taste.controls.lessLikeThisArtists)
+        }
 }

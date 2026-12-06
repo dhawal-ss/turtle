@@ -48,6 +48,7 @@ import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.viewmodels.libraryContentSearchOverride
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 
 import kotlinx.coroutines.launch
@@ -118,6 +119,10 @@ class TurtleRuntime(
     private val hiddenLock = Mutex()
     private var hiddenRecords: List<HiddenEntry> = emptyList()
     private val publishLock = Mutex()
+
+    // "Less like this" passes on the Infinity Mix still waiting for its lock, by song id: Undo waits for them.
+    private val passLock = Mutex()
+    private val pendingPasses = HashMap<String, Job>()
 
     // Search's last read of [offlineSongIds], with when it started.
     private class OfflineIds(val atMs: Long, val ids: Set<String>?)
@@ -231,7 +236,13 @@ class TurtleRuntime(
         // moves the exploration state, which is saved with the listener's controls.
         scope.launch {
             store.newEvents.collect {
-                runCatching { infinity.onPlayEvent(it) }
+                try {
+                    infinity.onPlayEvent(it)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TurtleLog.error("infinity: could not read a play", e)
+                }
                 saveTasteState()
             }
         }
@@ -613,15 +624,42 @@ class TurtleRuntime(
     suspend fun lessLikeThis(song: SongItem) {
         // Restoring the saved controls replaces them, so a change made before that would be lost.
         tasteRestored.await()
+        // Read first: nothing below may let the song end before its play is marked. The playing song's
+        // own origin; another song is judged by the live mix's picks alone.
+        val origin = if (observer.currentSong()?.id == song.id) observer.currentOrigin() else null
+        observer.feedbackIfPlaying(song.id, FeedbackKind.LESS_LIKE_THIS)
         val meta = song.toTrackMeta()
         taste.lessLikeThis(LessLikeThis.Track(meta.key, meta.artistKey))
         saveTasteState()
         rememberHidden(songEntry(song))
         publishHidden()
-        // The playing song's own origin; another song is judged by the live mix's picks alone.
-        infinity.feedback(song, liked = false, origin = if (observer.currentSong()?.id == song.id) observer.currentOrigin() else null)
-        if (observer.currentSong()?.id == song.id) observer.feedback(FeedbackKind.LESS_LIKE_THIS)
+        // The Infinity Mix's pass waits for the mix's lock, which a refill holds across network calls
+        // for up to its budget, so it runs in the background and Shell's skip never waits on it.
+        // [undoLessLikeThis] waits for it, so an Undo never overtakes the pass it takes back.
+        passLock.withLock {
+            val before = pendingPasses[song.id]
+            lateinit var pass: Job
+            pass =
+                turtleScope.scope.launch {
+                    try {
+                        before?.join()
+                        infinity.feedback(song, liked = false, origin = origin)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        TurtleLog.error("infinity: could not apply a pass", e)
+                    } finally {
+                        withContext(NonCancellable) { passLock.withLock { if (pendingPasses[song.id] === pass) pendingPasses.remove(song.id) } }
+                    }
+                }
+            pendingPasses[song.id] = pass
+        }
         refreshHome()
+    }
+
+    /** Waits for the Infinity Mix's pass on [songId] that [lessLikeThis] left running, if any. */
+    internal suspend fun awaitPendingPass(songId: String) {
+        passLock.withLock { pendingPasses[songId] }?.join()
     }
 
     /**
@@ -767,6 +805,8 @@ class TurtleRuntime(
      * was marked before) the track and artist marks and the Hidden-list record, as "Show again" does.
      */
     suspend fun undoLessLikeThis(song: SongItem, mark: Boolean = true) {
+        // The pass may still be waiting for the mix's lock: take it back only once it has landed.
+        awaitPendingPass(song.id)
         infinity.undoPass(song)
         if (mark) undoHidden(songEntry(song))
     }
@@ -837,9 +877,12 @@ class TurtleRuntime(
     }
 
     private suspend fun saveHiddenRecords() {
-        val text = hiddenLock.withLock { HiddenRecords.encode(hiddenRecords) }
-        runCatching { store.setPref(PREF_HIDDEN, text) }
-            .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not save the hidden list", it) }
+        // Written under the lock it is read under: two changes saved at once never land older-last.
+        hiddenLock.withLock {
+            val text = HiddenRecords.encode(hiddenRecords)
+            runCatching { store.setPref(PREF_HIDDEN, text) }
+                .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not save the hidden list", it) }
+        }
     }
 
     private suspend fun restoreHidden() {

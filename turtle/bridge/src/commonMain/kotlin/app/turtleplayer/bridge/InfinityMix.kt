@@ -405,7 +405,8 @@ class InfinityMix internal constructor(
         mutex.withLock {
             restored = false
             restoreLocked()
-            pools.keys.retainAll(_state.value.genres.toSet())
+            // The seed's pool too, as [setGenres] keeps it: a restore during a seeded mix keeps its stock.
+            pools.keys.retainAll(_state.value.genres.toSet() + SEED_POOL)
         }
     }
 
@@ -420,6 +421,9 @@ class InfinityMix internal constructor(
             TurtleLog.error("infinity: could not read saved tuning; will retry", e)
             return
         }
+        // Best effort, but read before [restored] is set: a cancelled caller leaves the restore to the next one.
+        val whyText = orNull { store.pref(PREF_WHY) }
+        val seedText = orNull { store.pref(PREF_SEED) }
         restored = true
         categories.clear()
         decodeCategories(savedCategories).forEach { categories[it.id] = it }
@@ -430,8 +434,8 @@ class InfinityMix internal constructor(
             ?.toMap().orEmpty()
         val likes = savedLikes?.toIntOrNull() ?: 0
         val passes = savedPasses?.toIntOrNull() ?: 0
-        savedWhy = decodeWhy(runCatching { store.pref(PREF_WHY) }.getOrNull())
-        savedSeed = runCatching { store.pref(PREF_SEED) }.getOrNull()
+        savedWhy = decodeWhy(whyText)
+        savedSeed = seedText
         _state.value =
             _state.value.copy(
                 genres = genres,
@@ -480,6 +484,16 @@ class InfinityMix internal constructor(
 
     /** One field of a saved line: no tabs or newlines. */
     private fun String.flat(): String = replace('\t', ' ').replace('\n', ' ')
+
+    /** [block]'s value, null when it fails; a cancelled caller stays cancelled rather than reading as a failure. */
+    private inline fun <T> orNull(block: () -> T): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
 
     /**
      * Opens a fresh mix: forgets what this session served, begins a new queue occurrence (the last
@@ -816,7 +830,7 @@ class InfinityMix internal constructor(
         // Familiar 85% of songs at "Familiar", about half at the centre, 10% at "All new".
         val familiarShare = infinityFamiliarShare(dial)
         // The one "not interested" list (Turtle's own and upstream's block list), read once per batch.
-        val profile = runCatching { taste.profile() }.getOrNull()
+        val profile = orNull { taste.profile() }
         val ruled = taste.controls
         val batch = Batch(taken, Exclusions(ruled, ruledSongs(ruled, profile)), profile)
         val familiar = familiarCandidates(batch).toCollection(ArrayDeque())
@@ -1217,7 +1231,7 @@ class InfinityMix internal constructor(
      * the next batch picks. An approximation: artist spacing can leave a batch with fewer.
      */
     suspend fun favouriteCount(): Int {
-        val profile = runCatching { taste.profile() }.getOrNull()
+        val profile = orNull { taste.profile() }
         val ruled = taste.controls
         val keys = SongKeys()
         val excluded = Exclusions(ruled, ruledSongs(ruled, profile, keys), keys, emptySet())
@@ -1272,7 +1286,7 @@ class InfinityMix internal constructor(
         forYou.removeAll { !batch.usable(it.first) }
         if (forYou.isEmpty()) {
             // Read-only picks: refilling never resets the session or Up Next of the queue that is playing.
-            val picks = runCatching { taste.forYou(FOR_YOU_BATCH) }.getOrDefault(emptyList())
+            val picks = orNull { taste.forYou(FOR_YOU_BATCH) } ?: emptyList()
             forYou =
                 picks
                     .mapNotNull { item -> item.track.youtubeId?.let { id -> cache.get(id) }?.let { it to item } }
@@ -1433,7 +1447,7 @@ class InfinityMix internal constructor(
         // A liked song the listener has since ruled out seeds nothing.
         likedSeeds.removeAll { it.song in batch.excluded }
         val seed = likedSeeds.removeLastOrNull() ?: return
-        val radio = runCatching { source.radio(seed.song.id) }.getOrDefault(emptyList())
+        val radio = orNull { source.radio(seed.song.id) } ?: emptyList()
         cache.putAll(radio)
         batch.excluded.learn(radio)
         val skip = moreLike.mapTo(hashSetOf(songOf(seed.song))) { songOf(it.first) }
