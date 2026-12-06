@@ -719,9 +719,11 @@ Only the owner can unblock these three (from the audit's decisions):
 
 1. **Release secrets.** Add `TURTLE_SYNC_TOKEN` and commit `turtle/release/signing-cert.sha256`
    from the offline key. Without them there is no upstream sync and no v0.1.0.
-2. **The hook budget.** One remains (89 of 90: the 5 Dec upstream merge gave back three, and two
-   went to the Android app's own theme the same day; before the merge the last 2 had gone to the
-   iOS mini player and radio ranking). The iOS app
+2. **The hook budget.** None remain (92 of 92 since the owner's raise of 5 Dec for first run's
+   privacy link, #80 and #81. Before that, 90 of 90: the 5 Dec upstream merge gave back three, two went
+   to the Android app's own theme the same day, and the last one to the owner's Ko-fi line in
+   `.github/FUNDING.yml`; before the merge the last 2 had gone to the iOS mini player and radio
+   ranking). The next hook needs a raise or a line given back. The iOS app
    itself cost 0, by building from a changed copy of upstream's Xcode
    project. Linux and Android Auto still need lines. The audit's
    recommendation is to move code into owned overlays first, then raise the cap to about 125 for

@@ -48,15 +48,33 @@ class TurtleReleaseTest {
     }
 
     @Test
-    fun thePrivacyPolicyLinkPointsAtAFileInThisRepository() {
+    fun thePrivacyPolicyLinkPointsAtTurtlesOwnPage() {
+        assertEquals("https://dhawal.org/turtle/privacy/", TurtleRelease.PRIVACY_POLICY)
+        // The page that address serves is built from this file; the Markdown copy is the same policy.
+        val page = File(repoDir, "turtle/site/privacy/index.html")
         val policy = File(repoDir, "turtle/docs/privacy.md")
-        assertTrue(policy.isFile, "turtle/docs/privacy.md must exist: Shell's Privacy settings link to it")
-        assertTrue(TurtleRelease.PRIVACY_POLICY.endsWith("/blob/main/turtle/docs/privacy.md"), TurtleRelease.PRIVACY_POLICY)
-        assertTrue(TurtleRelease.REPOSITORY in TurtleRelease.PRIVACY_POLICY, TurtleRelease.PRIVACY_POLICY)
-        // The policy names what the updater calls and where crash reports go.
-        val text = policy.readText()
-        assertTrue("api.github.com/repos/${TurtleRelease.REPOSITORY}" in text, "privacy.md must name the update check's endpoint")
-        assertTrue("Sentry" in text, "privacy.md must name the crash-report receiver")
+        assertTrue(page.isFile, "turtle/site/privacy/index.html must exist: the app links to the page built from it")
+        assertTrue(policy.isFile, "turtle/docs/privacy.md must exist")
+        // Both name what the updater calls and where crash reports go.
+        for (file in listOf(page, policy)) {
+            val text = file.readText()
+            assertTrue("api.github.com/repos/${TurtleRelease.REPOSITORY}" in text, "${file.name} must name the update check's endpoint")
+            assertTrue("Sentry" in text, "${file.name} must name the crash-report receiver")
+        }
+    }
+
+    @Test
+    fun firstRunOpensTurtlesPrivacyPolicyOnEveryPlatform() {
+        // Upstream's first-run screens carry the link themselves (HOOKS.md #80, #81).
+        val screens = listOf(
+            "shared/src/commonMain/kotlin/com/metrolist/shared/ui/onboarding/OnboardingContent.kt",
+            "desktopApp/src/jvmMain/kotlin/com/metrolist/desktop/ui/screens/DesktopOnboarding.kt",
+        )
+        for (path in screens) {
+            val text = File(repoDir, path).readText()
+            assertFalse("metrolist.cc/privacy" in text, "$path still opens upstream's privacy policy")
+            assertTrue("TurtleLinks.PRIVACY_POLICY" in text, "$path must open Turtle's privacy policy")
+        }
     }
 
     @Test

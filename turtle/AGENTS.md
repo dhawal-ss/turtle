@@ -11,7 +11,7 @@ The product and engineering plan is the source of truth for what we build and wh
 - Build features in our modules under `turtle/`. Never edit upstream files to add behavior.
 - When an upstream file must change, keep it to a one-line call into our code and add a row to
   `turtle/HOOKS.md` in the same PR. CI (Turtle verify) fails the push or PR otherwise. Budget:
-  under 90 hook lines (raised from 75 on 23 Nov 2026 for Turtle's own release identity; the ledger
+  92 hook lines, all used (raised from 90 on 5 Dec 2026 for first run's privacy link; the ledger
   records each raise and the running total; reconcile with the owner before adding one). Release identity lives in
   `turtle/branding.properties` and `TurtleRelease`; see `turtle/docs/release.md`.
 - Write hook lines with fully qualified names (`com.metrolist.shared.turtle.TurtleUiSlots...`)
@@ -54,6 +54,30 @@ on their quality.
 - No Namida code. No MusicBrainz genre or tag data (non-commercial license). Check every model,
   dataset and font license before shipping.
 - We never scrape Spotify; imports read only files the user downloads themselves.
+
+## How we write
+
+Everything people read about Turtle should sound like a person wrote it. That covers the README,
+release notes, the changelog, issues, discussions, PR text and the words in the app. The owner set
+this on 5 Dec 2026 and it applies to the whole repo.
+
+- Say what the thing does and skip the pitch. No "seamless", "powerful", "blazing fast", "elevate",
+  "unlock" or "reimagined", no taglines, no exclamation marks to sound excited.
+- Write it the way you'd tell a friend who uses the app. Short sentences, normal words, contractions
+  are fine.
+- Be straight about what doesn't work yet. "The Mac build isn't signed, so right-click and choose
+  Open the first time" is better than pretending it's polished.
+- Go easy on formatting. No emoji headings, no bold on every other phrase. A feature list is fine
+  when each line says something real.
+- Don't pad. No intro that restates the title, no closing summary, no "we're excited to".
+- Release notes and the changelog say what changed, in the order people will notice it.
+- In issues and discussions: answer the question, say what you tried or what you need from them, be
+  friendly, stop.
+- Turtle has its own identity. Say once that it is a fork of Metrolist and thank the Metrolist team
+  (the README's Thanks section does), and leave it at that. Elsewhere write "upstream" when the code
+  needs naming, and name Metrolist only where a fact needs it, such as who receives crash reports in
+  the privacy policy. The owner set this on 5 Dec 2026.
+- Don't oversell it.
 
 ## Commands
 

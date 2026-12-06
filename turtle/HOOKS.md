@@ -4,7 +4,9 @@ Every line we change in an upstream (Metrolist) file is listed here, with the re
 else we build lives under `turtle/` or in new files. CI (`turtle/scripts/check-hooks.sh`) fails a PR
 that edits an upstream path without also updating this file.
 
-Budget: **under 90 hook lines in total**, counting the import lines a hook needs. (Raised from 75 to
+Budget: **92 hook lines in total**, counting the import lines a hook needs. (Raised from 90 to 92 on
+5 Dec 2026 for #80 and #81: the owner asked that the app's privacy links open Turtle's own policy,
+and upstream's two first-run screens carry the address as a literal. Raised from 75 to
 90 on 23 Nov 2026 by the product owner so Turtle can ship under its own identity (roadmap step 5b):
 its own Android app id and versionCode (#63), in-app updaters on both platforms that check Turtle's
 releases (#64, #65), its own Windows taskbar identity (#66) and its own desktop data folder with a
@@ -19,7 +21,7 @@ with Turtle DJ on 22 Nov 2026);
 every further screen takeover goes
 through `shared/.../turtle/TurtleUiSlots.kt` as a single line with fully qualified names, so it
 needs no import lines.)
-Current total: **89** hook lines (three came back on 5 Dec 2026, when upstream folded `XdgUtils`' four fallbacks into one function and #67 went from four lines to one, and #77 and #78 took two of them the same day for the Android app's own theme, with the owner's yes; the sum of the Lines column below; it read 69 while #60 sat
+Current total: **92** hook lines, the whole budget (#80 and #81, first run's privacy link, took the two lines of the 5 Dec 2026 raise; #79, the owner's Ko-fi line in `.github/FUNDING.yml`, took the last of the 90 the same day; three came back on 5 Dec 2026, when upstream folded `XdgUtils`' four fallbacks into one function and #67 went from four lines to one, and #77 and #78 took two of them the same day for the Android app's own theme, with the owner's yes; the sum of the Lines column below; it read 69 while #60 sat
 outside the table, #61 was added 23 Nov 2026 with the owner's approval, and #63 to #71 added 14 the
 same day for release identity, #72 for the listening page on 29 Nov 2026, #73 for the themes button in the phone's top bar on 4 Dec 2026, at the owner's request, and #74 for the TV's floating buttons the same day, with the owner's yes, and #75 and #76 for the iPhone and iPad app on 5 Dec 2026, with the owner's yes, which filled the budget until the upstream merge of 5 Dec 2026), plus about 160 lines
 of behavior patches below (#15 amended 29 Nov and 1 Dec 2026, #17 amended 29 Nov 2026). Behavior patches do not count toward the hook budget.
@@ -99,6 +101,9 @@ Paths below abbreviate `androidApp/src/main/kotlin/com/metrolist/android/` as `a
 | 76 | `shared/src/iosMain/.../playback/IosPlaybackController.kt` | 1 | End of `loadRadioRecommendations`: `)` becomes `)?.let { TurtleUiSlots.rankRadio?.invoke(it, seedSongId, recommendationsSongsOnly) ?: it }`, fully qualified | Taste ranking of radio pages on iPhone and iPad, as #10 and #11 do on Android and desktop. The iOS player is in `:shared`, which cannot see the bridge, so the call goes through a slot that `TurtleIos.kt` fills. Owner approved the hook on 5 Dec 2026 | iOS lead |
 | 77 | `androidApp/.../ui/theme/Theme.kt` | 1 | `val baseColorScheme =` becomes `val baseColorScheme = TurtleUiSlots.colorScheme?.invoke(darkTheme) ?:`, fully qualified, so upstream's `if` that follows is the fallback | Shell's palette for the Android app's own theme, as #29 gives desktop and iOS. Android's `MetrolistTheme` is a separate file from `CommonTheme`, so without it the first-run screens and every upstream Android page, dialog and sheet took the wallpaper's colours. Owner approved the hook on 5 Dec 2026 | Product designer |
 | 78 | `androidApp/.../ui/theme/Theme.kt` | 1 | `typography = TurtleUiSlots.typography?.invoke() ?: getAppTypography()`, fully qualified | Shell's type (Space Grotesk headings, Inter text) for the Android app's own theme, as #32 gives desktop and iOS, so first run and upstream's Android pages read as Turtle. Upstream's font setting has no effect while Shell is installed, as on desktop. Owner approved the hook on 5 Dec 2026 | Product designer |
+| 79 | `.github/FUNDING.yml` | 1 | New last line: `ko_fi: H2N72BO3IY` | The owner's Ko-fi link in the repository's Sponsor button, asked for by the owner on 5 Dec 2026. GitHub reads this file only from `.github/`, the root or `docs/`, and upstream's copy in `.github/` wins, so it cannot live in a file of our own. Upstream's own sponsor links stay above it | Product designer |
+| 80 | `shared/.../ui/onboarding/OnboardingContent.kt` | 1 | `val privacyUrl = com.metrolist.shared.turtle.TurtleLinks.PRIVACY_POLICY`, fully qualified | First run on Android, iPhone and iPad opened upstream Metrolist's privacy policy, which does not describe Turtle. It now opens Turtle's (`https://dhawal.org/turtle/privacy/`), the page Settings › Privacy opens. The constant lives in `:shared` (`TurtleLinks`) because this screen cannot see the bridge. Asked for by the owner on 5 Dec 2026 | Product designer |
+| 81 | `desktopApp/.../ui/screens/DesktopOnboarding.kt` | 1 | The privacy button's `openUri` argument is `com.metrolist.shared.turtle.TurtleLinks.PRIVACY_POLICY`, fully qualified | The same link on desktop's first run, which is a separate upstream screen with its own literal. Asked for by the owner on 5 Dec 2026 | Product designer |
 
 ## Behavior patches
 
@@ -132,7 +137,7 @@ muted taste clusters need ranking and are not applied then.
 ## Planned hooks (not yet applied)
 
 App identity (#63), the update channel (#64, #65) and the desktop data folder (#66 to #70) were
-applied on 23 Nov 2026. Deferred, with no lines left under the budget of 90 (see
+applied on 23 Nov 2026. Deferred, with no lines left in the budget (see
 `turtle/docs/release.md`):
 
 | Seam | Upstream location | Why deferred |
