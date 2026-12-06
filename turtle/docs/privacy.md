@@ -9,7 +9,8 @@ opens.
 - Turtle has no server. I get nothing from your copy of the app: no account, no analytics, no
   listening data.
 - What Turtle learns from your listening (for Infinity Mix, Steer, Your listening and the mixes on
-  Home) never leaves your device.
+  Home) isn't sent anywhere by Turtle. The one exception is Android's own app backup, if it's on
+  for your phone; see "What stays on your device".
 - Turtle does talk to other services to play music: YouTube Music above all, lyrics providers, and
   GitHub to check for updates. Each one is listed below, with what is sent and how to stop it.
 - Crash reports are off unless you turn them on. If you do, they go to the Sentry project run by the
@@ -24,8 +25,9 @@ opens.
   `%LOCALAPPDATA%\TurtlePlayer` on Windows, `~/.turtleplayer` on macOS and Linux.
 - **The library database.** Your library, playlists, downloads and the player's own play history, in
   the same places.
-- **The Android drive log.** `files/turtle-drive.log` and `turtle-drive.1.log` in the app's private
-  data, together at most about 6 MB, with the oldest part deleted as it grows. It records playback
+- **The Android drive log.** `no_backup/turtle-drive.log` and `turtle-drive.1.log` in the app's
+  private data, together at most about 6 MB, with the oldest part deleted as it grows. Android's own
+  backup and phone-to-phone transfer skip that folder. It records playback
   events and device signals (screen on or off, charging, Bluetooth and audio devices, network, and why
   the app last closed) so playback problems in the car can be diagnosed. It is never sent anywhere;
   you would have to copy it off the phone yourself. Other platforms have no drive log.
@@ -35,6 +37,12 @@ opens.
 
 Turtle's database is not part of the app's backup (Settings, Backup and restore), so a backup file
 you make or share holds none of it.
+
+Android's own backup is a different thing. Today `turtle.db` and the library database are included
+in it, so if your phone backs up apps to your Google account, or you move to a new phone with
+Android's transfer, your plays and taste go along. That backup is tied to your account and, on
+Android 9 and later with a screen lock, encrypted so Google can't read it, but it does leave the
+phone. Turn off app backup in Android's settings if you don't want that.
 
 ## Your controls
 

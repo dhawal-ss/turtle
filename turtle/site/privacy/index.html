@@ -41,7 +41,7 @@
   <p class="tag">The short version</p>
   <ul>
     <li>Turtle has no server. I get nothing from your copy of the app: no account, no analytics, no listening data.</li>
-    <li>What Turtle learns from your listening (for Infinity Mix, Steer, Your listening and the mixes on Home) never leaves your device.</li>
+    <li>What Turtle learns from your listening (for Infinity Mix, Steer, Your listening and the mixes on Home) isn't sent anywhere by Turtle. The one exception is Android's own app backup, if it's on for your phone; see <a href="#stays">What stays on your device</a>.</li>
     <li>Turtle does talk to other services to play music: YouTube Music above all, lyrics providers, and GitHub to check for updates. Each one is listed below, with what is sent and how to stop it.</li>
     <li>Crash reports are off unless you turn them on. If you do, they go to the Sentry project run by the developers of Metrolist, the app Turtle is forked from. They don't come to me.</li>
   </ul>
@@ -51,10 +51,12 @@
 <ul>
   <li><b>Turtle's database (<code>turtle.db</code>).</b> Every play with its time, whether you skipped or finished it, likes, Not interested and Never play, your taste profile, what Turtle learns from radio pages about which songs go together, your artist picks, saved shelves and the state of Infinity Mix. On Android and iOS it is in the app's private data. On desktop it is in Turtle's data folder: <code>%LOCALAPPDATA%\TurtlePlayer</code> on Windows, <code>~/.turtleplayer</code> on macOS and Linux.</li>
   <li><b>The library database.</b> Your library, playlists, downloads and the player's own play history, in the same places.</li>
-  <li><b>The Android drive log.</b> <code>files/turtle-drive.log</code> and <code>turtle-drive.1.log</code> in the app's private data, together at most about 6 MB, with the oldest part deleted as it grows. It records playback events and device signals (screen on or off, charging, Bluetooth and audio devices, network, and why the app last closed) so playback problems in the car can be diagnosed. It is never sent anywhere; you would have to copy it off the phone yourself. Other platforms have no drive log.</li>
+  <li><b>The Android drive log.</b> <code>no_backup/turtle-drive.log</code> and <code>turtle-drive.1.log</code> in the app's private data, together at most about 6 MB, with the oldest part deleted as it grows. Android's own backup and phone-to-phone transfer skip that folder. It records playback events and device signals (screen on or off, charging, Bluetooth and audio devices, network, and why the app last closed) so playback problems in the car can be diagnosed. It is never sent anywhere; you would have to copy it off the phone yourself. Other platforms have no drive log.</li>
   <li><b>The desktop migration log.</b> If Metrolist was already on the computer, Turtle copies its library, settings and sign-in into its own folder on first start. <code>data-migration.log</code> in Turtle's data folder records which folders were copied, not what was in them.</li>
 </ul>
 <p>Turtle's database is not part of the app's backup (Settings, Backup and restore), so a backup file you make or share holds none of it.</p>
+
+<p>Android's own backup is a different thing. Today <code>turtle.db</code> and the library database are included in it, so if your phone backs up apps to your Google account, or you move to a new phone with Android's transfer, your plays and taste go along. That backup is tied to your account and, on Android 9 and later with a screen lock, encrypted so Google can't read it, but it does leave the phone. Turn off app backup in Android's settings if you don't want that.</p>
 
 <h2 id="controls">Your controls</h2>
 <ul>
