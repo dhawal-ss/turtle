@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turtle: a music player that learns from what you play</title>
+<meta name="description" content="Turtle plays YouTube Music. It builds mixes from your likes and skips, runs one endless queue you can steer, and tells you why each song is there. Free, for Android, Android TV, Windows, macOS, Linux, iPhone and iPad.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="canonical" href="https://dhawal.org/turtle/">
+<link rel="icon" href="icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Turtle">
+<meta property="og:description" content="A music player that learns from what you play, and tells you why each song is in the queue.">
+<meta property="og:url" content="https://dhawal.org/turtle/">
+<meta property="og:image" content="https://dhawal.org/turtle/images/hero.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="edge">
+  <div class="bar">
+    <a class="mark tag" href="./"><img src="icon.png" alt="" width="28" height="28"><span>Music player, free, open source</span></a>
+    <nav class="pills" aria-label="Main">
+      <a href="#download">Download</a>
+      <a href="privacy/">Privacy</a>
+      <a href="https://github.com/dhawal-ss/turtle-player">GitHub</a>
+    </nav>
+  </div>
+  <h1 class="wordmark" aria-label="Turtle">
+    <svg viewBox="0 0 1000 226" aria-hidden="true" focusable="false">
+      <defs>
+        <pattern id="half" width="7" height="7" patternUnits="userSpaceOnUse">
+          <rect width="7" height="7" fill="#d4f55a"/>
+          <circle cx="3.5" cy="3.5" r="1.05" fill="#0b0b0c" fill-opacity=".5"/>
+        </pattern>
+      </defs>
+      <text x="0" y="222" textLength="1000" lengthAdjust="spacingAndGlyphs" font-family="Space Grotesk, Inter, sans-serif" font-weight="700" font-size="312" fill="url(#half)">TURTLE</text>
+    </svg>
+  </h1>
+  <ul class="runs tag" aria-label="Runs on">
+    <li>Android</li><li>Android TV</li><li>Windows</li><li>macOS</li><li>Linux</li><li>iPhone &amp; iPad</li>
+  </ul>
+</header>
+
+<main>
+
+<section class="edge open">
+  <svg class="shell" viewBox="8 29 84 42" aria-hidden="true" focusable="false"><defs><pattern id="half-s" width="1.6" height="1.6" patternUnits="userSpaceOnUse"><rect width="1.6" height="1.6" fill="#d4f55a"/><circle cx=".8" cy=".8" r=".24" fill="#0b0b0c" fill-opacity=".5"/></pattern></defs><path fill="url(#half-s)" d="M16,56a26,26 0 0 1 52,0v1a3,3 0 0 1 -3,3H19a3,3 0 0 1 -3,-3z"/><circle fill="#d4f55a" cx="77" cy="53.5" r="6.5"/><path fill="#d4f55a" fill-opacity=".3" d="M11,65.5H89a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/><path fill="#d4f55a" d="M11,65.5H45a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/></svg>
+  <div class="say">
+    <p class="big">A music player that <em>learns</em> from what you play.</p>
+    <p class="lede">Turtle plays YouTube Music. It builds mixes from your likes and skips, runs one endless queue you can steer, and tells you why each song is there. No account needed.</p>
+    <div class="actions">
+      <a class="btn" href="#download">Download</a>
+      <a class="btn line" href="https://github.com/dhawal-ss/turtle-player">Source on GitHub</a>
+    </div>
+  </div>
+</section>
+
+<section class="edge steer">
+  <div class="row"><span class="tag" id="steer-label">Steer your mix</span><span class="tag level" aria-hidden="true"></span></div>
+  <div class="bars" role="radiogroup" aria-labelledby="steer-label">
+    <label><input type="radio" name="steer" value="0"><span>Safe</span></label>
+    <label><input type="radio" name="steer" value="1"><span>Mostly you</span></label>
+    <label><input type="radio" name="steer" value="2" checked><span>Balanced</span></label>
+    <label><input type="radio" name="steer" value="3"><span>Adventurous</span></label>
+    <label><input type="radio" name="steer" value="4"><span>All new</span></label>
+  </div>
+  <div class="row ends" aria-hidden="true"><span class="tag">Familiar</span><span class="tag">New</span></div>
+  <p>This is the Steer bar from the player, and you can click it. Left is songs you know, right is all new. In the app the queue changes within a song.</p>
+</section>
+
+<section class="edge pinned">
+  <div class="stage">
+    <div class="dome" aria-hidden="true"></div>
+    <img class="desk" src="images/desktop-queue.png" width="1440" height="792" alt="Turtle on a desktop: Home, the player bar, and the queue with each song tagged with why it is there">
+    <img class="ph a" src="images/phone-now.png" width="480" height="1017" alt="The player on a phone">
+    <img class="ph b" src="images/phone-queue.png" width="480" height="1017" alt="The queue on a phone, each song tagged with why it is there">
+    <span class="sticker s1" aria-hidden="true">From your favourites</span>
+    <span class="sticker s2" aria-hidden="true">New · Energize</span>
+    <span class="sticker s3" aria-hidden="true">Never stops ∞</span>
+  </div>
+</section>
+
+<section class="paper" id="what">
+  <div class="edge">
+    <h2 class="shout">What it does differently</h2>
+    <div class="mosaic">
+      <article class="b black m1">
+        <h3>Infinity Mix</h3>
+        <p>One queue that doesn't end. Pick moods and genres, set how adventurous it gets, and change your mind whenever. It picks up where it left off after a restart.</p>
+      </article>
+      <article class="b lime m2">
+        <h3>It says why</h3>
+        <p>Every song in the queue carries a reason: new to you, a favourite, because you replayed something. You never have to guess what it's doing.</p>
+      </article>
+      <article class="b violet m3">
+        <h3>Thumbs that do something</h3>
+        <p>"Less like this" skips the song and steers the mix away from it. "More like this" pulls the mix toward it.</p>
+      </article>
+      <article class="b black m4">
+        <h3>Your taste stays with you</h3>
+        <p>What Turtle learns about your listening never leaves your device. No Turtle account, no analytics, no server. The <a href="privacy/">privacy page</a> lists everything that does go over the network.</p>
+      </article>
+      <div class="b cut m5"><svg class="" viewBox="8 29 84 42" aria-hidden="true" focusable="false"><path fill="#0b0b0c" d="M16,56a26,26 0 0 1 52,0v1a3,3 0 0 1 -3,3H19a3,3 0 0 1 -3,-3z"/><circle fill="#0b0b0c" cx="77" cy="53.5" r="6.5"/><path fill="#0b0b0c" fill-opacity=".3" d="M11,65.5H89a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/><path fill="#0b0b0c" d="M11,65.5H45a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/></svg></div>
+    </div>
+  </div>
+</section>
+
+<section class="edge phones" id="look">
+  <h2 class="shout">On a phone</h2>
+  <div class="stagger">
+    <figure><img src="images/phone-home.png" width="480" height="1017" loading="lazy" alt="Home, with quick picks and Made for you mixes"><figcaption><b>Home</b>Mixes built from what you play</figcaption></figure>
+    <figure><img src="images/phone-now.png" width="480" height="1017" loading="lazy" alt="The player"><figcaption><b>Now playing</b>More like this, less like this</figcaption></figure>
+    <figure><img src="images/phone-queue.png" width="480" height="1017" loading="lazy" alt="The queue, each song tagged with why it is there"><figcaption><b>Up next</b>Every song says why it's there</figcaption></figure>
+    <figure><img src="images/phone-explore.png" width="480" height="1017" loading="lazy" alt="Explore, with moods and genres"><figcaption><b>Explore</b>Moods, genres and charts</figcaption></figure>
+  </div>
+  <p class="also">Also in there: search that forgives typos and looks through your library and YouTube Music at once, synced lyrics, podcasts and audiobooks, downloads for offline, casting, and a set of themes including one that takes its colour from the cover art.</p>
+</section>
+
+<div class="strip" aria-hidden="true"><div><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span><span>Never stops ∞</span></div></div>
+
+<section class="edge tv" id="tv">
+  <div class="split">
+    <h2 class="shout">On a TV</h2>
+    <p>Kept simple on purpose. Find something, play it, and have it look good from the couch. Made for a remote, and you can sign in by scanning a code with your phone.</p>
+  </div>
+  <div class="shots">
+    <img src="images/tv-home.png" width="880" height="502" loading="lazy" alt="Home in the TV layout">
+    <img src="images/tv-now.png" width="880" height="502" loading="lazy" alt="The player in the TV layout">
+  </div>
+</section>
+
+<section class="get" id="download">
+  <div class="edge">
+    <h2 class="shout">Get Turtle</h2>
+    <p class="tape" id="prerelease">0.1.0 isn't out yet. These links won't work until it is.</p>
+    <ul class="files">
+      <li>
+        <div><h3>Android</h3><span class="tag">Android 7 or newer</span></div>
+        <p>Open the APK and allow the install. Updates install from inside the app.</p>
+        <div class="dl"><a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/androidApp-release.apk">androidApp-release.apk ↓</a></div>
+      </li>
+      <li>
+        <div><h3>TV</h3><span class="tag">Android TV, Google TV</span></div>
+        <p>The same APK. Sideload it with the Downloader app or <code>adb install</code>. TVs get their own layout.</p>
+        <div class="dl"><a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/androidApp-release.apk">androidApp-release.apk ↓</a></div>
+      </li>
+      <li>
+        <div><h3>Windows</h3><span class="tag">Windows 10 and 11</span></div>
+        <p>Unzip it anywhere and run it. Nothing to install.</p>
+        <div class="dl"><a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-windows-x64.zip">Turtle-windows-x64.zip ↓</a></div>
+      </li>
+      <li>
+        <div><h3>Mac</h3><span class="tag">macOS 15 or newer</span></div>
+        <p>It isn't signed, so the first time right-click the app and choose Open.</p>
+        <div class="dl">
+          <a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-macos-arm64.dmg">Turtle-macos-arm64.dmg ↓ Apple silicon</a>
+          <a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-macos-x64.dmg">Turtle-macos-x64.dmg ↓ Intel</a>
+        </div>
+      </li>
+      <li>
+        <div><h3>Linux</h3><span class="tag">x64</span></div>
+        <p><code>chmod +x</code> it, then run it.</p>
+        <div class="dl"><a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-linux-x64.AppImage">Turtle-linux-x64.AppImage ↓</a></div>
+      </li>
+      <li>
+        <div><h3>iPhone, iPad</h3><span class="tag">iOS 15 or newer</span></div>
+        <p>Unsigned. Install it with SideStore, AltStore or the sideloading tool you already use. It isn't on the App Store.</p>
+        <div class="dl"><a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-ios.ipa">Turtle-ios.ipa ↓</a></div>
+      </li>
+    </ul>
+    <p class="after">Every release is on <a href="https://github.com/dhawal-ss/turtle-player/releases">GitHub</a>, with a <code>SHA256SUMS</code> file if you want to check your download. Android, Android TV and Windows have had the most testing. The Mac and Linux builds haven't been used much, and the iPhone build hasn't been run on a real phone yet.</p>
+  </div>
+</section>
+
+<section class="edge talk" id="say">
+  <a href="https://github.com/dhawal-ss/turtle-player/issues">Report a bug <span>Say what you did <br>and what happened</span></a>
+  <a href="https://github.com/dhawal-ss/turtle-player/discussions">Share an idea <span>Ideas and questions <br>go in Discussions</span></a>
+  <a href="https://ko-fi.com/H2N72BO3IY">Buy me a coffee <span>Turtle is free <br>and stays free</span></a>
+</section>
+
+</main>
+
+<footer>
+  <div class="edge row">
+    <p>Turtle is a fork of <a href="https://github.com/MetrolistGroup/Metrolist">Metrolist</a>. Thank you to the Metrolist team for their work. GPL-3.0.</p>
+    <nav aria-label="Footer">
+      <a href="privacy/">Privacy</a>
+      <a href="https://github.com/dhawal-ss/turtle-player">GitHub</a>
+      <a href="https://github.com/dhawal-ss/turtle-player/releases">Releases</a>
+      <a href="/">dhawal.org</a>
+    </nav>
+  </div>
+  <div class="dome" aria-hidden="true"></div>
+</footer>
+
+</body>
+</html>
