@@ -106,7 +106,9 @@ jobs:
           set -euo pipefail
           # Only the old zip: dist/ffmpeg holds the jar "Prepare desktop FFmpeg" just handed to Gradle.
           rm -f dist/Metrolist-Desktop-Windows.zip
-          ./gradlew :desktopApp:assembleWindowsRelease \
+          # Turtle's own version, as a release builds it (turtle/branding.properties).
+          version=$(sed -n 's/^version=//p' turtle/branding.properties | tr -d '\r' | head -n1)
+          ./gradlew :desktopApp:assembleWindowsRelease "-PappVersion=$version" \
             -Pmetrolist.debug=false \
             -Pmetrolist.desktop.arch=x86_64 \
             --no-configuration-cache --no-daemon --console=plain
@@ -160,7 +162,10 @@ jobs:
         run: |
           set -euo pipefail
           # Each architecture builds on a runner of its own kind, so the packaging JDK is the runner's.
-          ./gradlew :desktopApp:packageReleaseDmg \
+          # Turtle's own version, as a release builds it (turtle/branding.properties).
+          version=$(sed -n 's/^version=//p' turtle/branding.properties | tr -d '\r' | head -n1)
+          # The init script gives the bundle a version macOS packaging accepts while Turtle is at 0.x.
+          ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$version"             --init-script turtle/scripts/mac-package-version.init.gradle \
             -Pmetrolist.debug=false \
             -Pmetrolist.verifyPackaging=false \
             --no-configuration-cache --no-daemon --console=plain
@@ -205,7 +210,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./scripts/build_appimage.sh -Pmetrolist.verifyPackaging=false
+          # Turtle's own version, as a release builds it (turtle/branding.properties).
+          version=$(sed -n 's/^version=//p' turtle/branding.properties | tr -d '\r' | head -n1)
+          ./scripts/build_appimage.sh "-PappVersion=$version" -Pmetrolist.verifyPackaging=false
           test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
           mkdir -p out
           # Named after upstream by the packaging script, as on Windows.

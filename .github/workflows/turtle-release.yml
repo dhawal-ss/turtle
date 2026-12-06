@@ -1,5 +1,5 @@
-# Turtle's own release: builds a signed Android APK, the Windows portable zip and the unsigned iOS
-# app (for sideloading) from a v<version> tag
+# Turtle's own release: builds a signed Android APK, the Windows portable zip, the macOS DMGs, the
+# Linux AppImage and the unsigned iOS app (for sideloading) from a v<version> tag
 # and attaches them, with SHA256SUMS, to a DRAFT release in this repository. A maintainer reviews the
 # draft and publishes it by hand. Procedure, secrets and rollback: turtle/docs/release.md.
 #
@@ -361,7 +361,7 @@ jobs:
             --no-configuration-cache --no-daemon --console=plain
           mkdir -p release-assets
           # The packaging task still names the zip after upstream (the exe rename is deferred, HOOKS.md).
-          mv dist/Metrolist-Desktop-Windows.zip "release-assets/Turtle-windows-x64-$VERSION.zip"
+          mv dist/Metrolist-Desktop-Windows.zip release-assets/Turtle-windows-x64.zip
 
       - name: Keep the zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
@@ -447,7 +447,7 @@ jobs:
           set -euo pipefail
           bash turtle/scripts/build-ios.sh
           mkdir -p release-assets
-          cp dist/Turtle.ipa "release-assets/Turtle-ios-$VERSION.ipa"
+          cp dist/Turtle.ipa release-assets/Turtle-ios.ipa
           ls -l release-assets
 
       - name: Keep the app
@@ -458,10 +458,121 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Mac and Linux apps, built the way turtle-builds.yml builds them. Like the iOS app they join
+  # the draft when their job passed and never hold it back: neither has been through a release yet.
+  macos:
+    name: macOS ${{ matrix.arch }} DMG
+    needs: [prepare, engines, bridge]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120 # room for a first build of the FFmpeg cache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # Upstream's desktop build stops in CI without the FFmpeg jar this action restores, or
+      # builds on a first run (turtle/docs/release.md, "Desktop FFmpeg").
+      - name: Prepare desktop FFmpeg
+        uses: ./.github/actions/desktop-ffmpeg
+        with:
+          platform: macosx-${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-release-macos-${{ matrix.arch }}
+          persist-configuration-cache: 'false'
+
+      - name: Build the DMG
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
+          LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+        run: |
+          set -euo pipefail
+          # The init script gives the bundle a version macOS packaging accepts while Turtle is at 0.x.
+          ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$VERSION"             --init-script turtle/scripts/mac-package-version.init.gradle             -Pmetrolist.debug=false             -Pmetrolist.verifyPackaging=false             --no-configuration-cache --no-daemon --console=plain
+          shopt -s nullglob
+          files=(desktopApp/build/compose/binaries/main-release/dmg/*.dmg)
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one DMG, found ${#files[@]}: ${files[*]}"; exit 1; }
+          mkdir -p release-assets
+          cp "${files[0]}" "release-assets/Turtle-macos-$ARCH.dmg"
+
+      - name: Keep the DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
+        with:
+          name: turtle-macos-${{ matrix.arch }}
+          path: release-assets/*.dmg
+          retention-days: 7
+
+  linux:
+    name: Linux AppImage
+    needs: [prepare, engines, bridge]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120 # room for a first build of the FFmpeg cache
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # Upstream's desktop build stops in CI without the FFmpeg jar this action restores, or
+      # builds on a first run (turtle/docs/release.md, "Desktop FFmpeg").
+      - name: Prepare desktop FFmpeg
+        uses: ./.github/actions/desktop-ffmpeg
+        with:
+          platform: linux-x86_64
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: turtle-release-linux
+          persist-configuration-cache: 'false'
+
+      - name: Build the AppImage
+        shell: bash
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
+          LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+        run: |
+          set -euo pipefail
+          ./scripts/build_appimage.sh "-PappVersion=$VERSION" -Pmetrolist.verifyPackaging=false
+          test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
+          mkdir -p release-assets
+          # Named after upstream by the packaging script, as on Windows.
+          mv dist/Metrolist.AppImage release-assets/Turtle-linux-x64.AppImage
+
+      - name: Keep the AppImage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
+        with:
+          name: turtle-linux
+          path: release-assets/Turtle-linux-x64.AppImage
+          retention-days: 7
+
   publish:
     name: Draft release
-    needs: [prepare, android, windows, ios]
-    # The Android and Windows apps are the release; the iOS app joins it when its job passed.
+    needs: [prepare, android, windows, macos, linux, ios]
+    # The Android and Windows apps are the release; the Mac, Linux and iOS apps join it when their jobs passed.
     if: ${{ !cancelled() && needs.android.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -483,11 +594,18 @@ jobs:
           mkdir -p release-assets
           cp artifacts/turtle-android/androidApp-release.apk release-assets/
           cp artifacts/turtle-windows/*.zip release-assets/
-          if compgen -G "artifacts/turtle-ios/*.ipa" > /dev/null; then
-            cp artifacts/turtle-ios/*.ipa release-assets/
-          else
-            echo "::warning::The iOS app did not build, so this draft has no Turtle .ipa. Re-run the iOS job and attach its file (and add its line to SHA256SUMS) before publishing, or publish without it."
-          fi
+          # The rest join when their job passed. The README's download buttons link to these names.
+          optional() { # <artifact folder> <file name>
+            if [[ -f "artifacts/$1/$2" ]]; then
+              cp "artifacts/$1/$2" release-assets/
+            else
+              echo "::warning::$2 did not build, so this draft does not have it. Re-run its job and attach the file (and add its line to SHA256SUMS) before publishing, or publish without it: its download button in the README will 404 until a release has the file."
+            fi
+          }
+          optional turtle-macos-arm64 Turtle-macos-arm64.dmg
+          optional turtle-macos-x64 Turtle-macos-x64.dmg
+          optional turtle-linux Turtle-linux-x64.AppImage
+          optional turtle-ios Turtle-ios.ipa
           cp artifacts/turtle-release-notes/release-notes.md .
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           cat release-assets/SHA256SUMS

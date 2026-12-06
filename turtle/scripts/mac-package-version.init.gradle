@@ -1,0 +1,14 @@
+// macOS packaging refuses an app version that starts with 0, and Turtle is at 0.x.
+// Passed to Gradle with --init-script by the macOS jobs, this gives the DMG and the app bundle
+// 1.<minor>.<patch> instead. Only the bundle's own version changes: the version Turtle shows and
+// compares against its releases still comes from -PappVersion. From 1.0.0 on this does nothing.
+gradle.afterProject { project ->
+    if (project.path != ':desktopApp') return
+    def match = (project.version.toString() =~ /^0\.(\d+)\.(\d+)/)
+    if (!match.find()) return
+    def bundleVersion = "1.${match.group(1)}.${match.group(2)}"
+    def mac = project.extensions.getByName('compose').extensions.getByName('desktop').application.nativeDistributions.macOS
+    mac.packageVersion = bundleVersion
+    mac.dmgPackageVersion = bundleVersion
+    project.logger.lifecycle("Turtle: macOS bundle version ${bundleVersion} for app version ${project.version}")
+}
