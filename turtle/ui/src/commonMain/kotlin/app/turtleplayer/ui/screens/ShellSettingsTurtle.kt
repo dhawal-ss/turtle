@@ -692,7 +692,8 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
 
     // The crash-report switch is upstream's; its toggle reaches SentryManager.setEnabled through the host.
     // Upstream's description doesn't say who receives the reports: Metrolist's Sentry project, until
-    // Turtle has its own DSN.
+    // Turtle has its own DSN. While behavior patch #86 turns crash reporting off, upstream doesn't
+    // register the switch at all, so this only applies once it comes back.
     val crashReportsBody = stringResource(Res.string.shell_set_crash_reports_body)
 
     fun SettingsItemRegistration.turtleDescribed() =
