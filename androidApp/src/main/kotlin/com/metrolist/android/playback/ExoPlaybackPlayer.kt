@@ -609,6 +609,7 @@ class ExoPlaybackPlayer(
             if (value > 0L) playerInstanceIds[exo] = value
         }
     private var recoveryReportingFloor: RecoveryReportingFloor? = null
+    private var lastStall: TurtlePlaybackStall.Stall? = null // Turtle: HOOKS.md #84
 
     private var minimumPositionMs = 0L
     private var currentSongValue: SongItem? = null
@@ -3287,12 +3288,14 @@ class ExoPlaybackPlayer(
         maybeRecoverAudioOutput()
         if (!offloadRequested()) offloadSleepStallTracker.reset()
         val expectProgress =
-            shouldMonitorPlaybackProgress(
+            // Turtle: also watch a player that buffers with plenty loaded (HOOKS.md #84).
+            TurtlePlaybackStall.shouldMonitorProgress(
                 playWhenReady = exo.playWhenReady,
                 suppressionReason = exo.playbackSuppressionReason,
                 playbackState = exo.playbackState,
                 transitionPending = playbackTransitions.pending.value,
                 offloadRequested = offloadRequested(),
+                bufferedAheadMs = exo.bufferedPosition - exo.currentPosition,
             )
         val playbackProgressTimedOut =
             progressWatchdog.observe(
@@ -3319,13 +3322,20 @@ class ExoPlaybackPlayer(
                 mapOf("progressStalledMs" to playbackProgressStalledMs.toString()),
             )
         } else if (playbackProgressTimedOut) {
-            reportPlaybackFailure(
+            val error =
                 PlaybackException(
                     "Playback output stopped advancing",
                     PlaybackProgressTimeoutException(),
                     PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
-                ),
-            )
+                )
+            // Turtle: a song whose replacement stalls too is given up on, not rebuilt again (HOOKS.md #84).
+            val stall = TurtlePlaybackStall.Stall(currentResource?.videoId, currentInstance, progressPosition, now)
+            if (TurtlePlaybackStall.stalledAgain(lastStall, stall)) {
+                emitPlaybackFailure(TurtlePlaybackStall.giveUp(context, stall, error, wantsPlayback))
+            } else {
+                reportPlaybackFailure(error)
+            }
+            lastStall = stall
         }
     }
 
