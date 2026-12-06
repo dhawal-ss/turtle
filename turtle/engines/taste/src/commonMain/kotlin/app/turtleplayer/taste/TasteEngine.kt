@@ -661,6 +661,8 @@ class TasteEngine(
     private fun keptLocked(cadence: ShelfCadence, nowMs: Long): List<Shelf>? {
         val (period, shelves) = stable[cadence] ?: return null
         if (period != periodOf(cadence, nowMs)) return null
+        // A "Because you liked X" kept before a like needed a play here (moreLikePickLocked) is built again.
+        if (shelves.any { s -> (s.reason as? Reason.BecauseYouLiked)?.let { profile.track(it.track)?.plays == 0 } == true }) return null
         return shelves.map { shelf ->
             // A song's own reason dismissed ("Not for this reason" in the queue) takes its songs out too.
             shelf.copy(
@@ -1179,10 +1181,14 @@ class TasteEngine(
     /**
      * The track they most recently kept coming back to (replayed, else liked, in the last 30 days);
      * failing that, their most-finished recent track ("Because you listened to X").
+     *
+     * Only songs played here count. A like with no play is dated by when it reached us, and a first
+     * sign-in brings every old like on the account in at once, all dated today: years-old likes
+     * would pass for this month's.
      */
     private fun moreLikePickLocked(): MoreLikePick? {
         val recentCutoff = clock.nowMs() - 30 * DAY_MS
-        val eligible = profile.tracks.values.filter { it.lastPlayedMs >= recentCutoff && usable(it) }
+        val eligible = profile.tracks.values.filter { it.plays > 0 && it.lastPlayedMs >= recentCutoff && usable(it) }
         // Order: replayed, then a song found this week (its first play held a minute), then liked.
         val foundCutoff = clock.nowMs() - 7 * DAY_MS
         val found = eligible.filter { it.replays == 0 && it.plays <= 3 && (it.foundMs ?: Long.MIN_VALUE) >= foundCutoff && it.affinity > 0 }
