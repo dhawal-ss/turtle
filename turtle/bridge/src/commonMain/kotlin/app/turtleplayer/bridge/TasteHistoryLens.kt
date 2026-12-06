@@ -62,7 +62,7 @@ class TasteHistoryLens(
     /** Reads the saved options and counts the older skips the repair would read as neutral, and what each exclusion leaves out. */
     suspend fun load(): TasteRepairState =
         lock.withLock {
-            val count = HistoryLens.legacySkipCount(store.localPlays())
+            val count = store.legacySkipCount()
             countNotLearned(records())
             publish(lens(), count)
         }

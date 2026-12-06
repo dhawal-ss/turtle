@@ -10,6 +10,7 @@ import app.turtleplayer.core.TrackMeta
 import app.turtleplayer.events.DeviceType
 import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.EventSource
+import app.turtleplayer.events.HistoryLens
 import app.turtleplayer.events.NetworkType
 import app.turtleplayer.events.OpenPlayCheckpoint
 import app.turtleplayer.events.PlayContext
@@ -771,6 +772,55 @@ class SqlitePlayEventStore(
         }
     }
 
+    /**
+     * [HistoryLens.legacySkipCount] over the plays recorded on this device, without loading them
+     * whole. Plays stored since end reasons were versioned are never legacy skips, so a history with
+     * no unversioned skip answers 0 from one query; otherwise only the columns the count reads are
+     * loaded (no titles or artists), and it is counted after the store's lock is let go.
+     */
+    suspend fun legacySkipCount(): Int {
+        val rows =
+            db {
+                val any =
+                    connection.prepare(
+                        "SELECT EXISTS(SELECT 1 FROM play_event WHERE source = ? AND label_version IS NULL AND end_reason = ?)",
+                    ).use {
+                        it.bindText(1, EventSource.LOCAL.name)
+                        it.bindText(2, EndReason.SKIPPED.name)
+                        it.step() && it.getLong(0) != 0L
+                    }
+                if (!any) return@db emptyList()
+                connection.prepare(
+                    """
+                    SELECT id, session_id, position, start_reason, end_reason, started_at_ms, label_version
+                    FROM play_event WHERE source = ? ORDER BY started_at_ms ASC, id ASC
+                    """.trimIndent(),
+                ).use { s ->
+                    s.bindText(1, EventSource.LOCAL.name)
+                    val out = ArrayList<PlayEvent>()
+                    while (s.step()) {
+                        out +=
+                            PlayEvent(
+                                id = s.getLong(0),
+                                track = SKIP_COUNT_TRACK,
+                                sessionId = s.getText(1),
+                                position = s.getLong(2).toInt(),
+                                surface = Surface.UNKNOWN,
+                                startReason = enumOr(s.getText(3), StartReason.UNKNOWN),
+                                endReason = enumOr(s.getText(4), EndReason.UNKNOWN),
+                                startedAtMs = s.getLong(5),
+                                msPlayed = 0,
+                                durationMs = null,
+                                source = EventSource.LOCAL,
+                                labelVersion = if (s.isNull(6)) null else s.getLong(6).toInt(),
+                            )
+                    }
+                    out
+                }
+            }
+        return if (rows.isEmpty()) 0 else HistoryLens.legacySkipCount(rows)
+    }
+
     override suspend fun count(): Long = db {
         connection.prepare("SELECT COUNT(*) FROM play_event").use { if (it.step()) it.getLong(0) else 0L }
     }
@@ -981,6 +1031,9 @@ class SqlitePlayEventStore(
         private fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
 
         private const val ARTIST_SEPARATOR = "\u001f"
+
+        /** The one track every row [legacySkipCount] reads stands for: the count never looks at it. */
+        private val SKIP_COUNT_TRACK = TrackMeta(TrackKey("count:legacy-skips"), "", emptyList())
         private val INSERT_FEEDBACK =
             """
             INSERT INTO track_feedback (

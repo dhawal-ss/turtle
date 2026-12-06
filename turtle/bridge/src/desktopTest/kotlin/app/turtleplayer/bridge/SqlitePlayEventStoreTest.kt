@@ -531,4 +531,41 @@ class SqlitePlayEventStoreTest {
             assertEquals(open, store.take())
             store.close()
         }
+
+    @Test
+    fun legacySkipsAreCountedWithoutLoadingWholePlays() =
+        runTest {
+            val file =
+                File.createTempFile("turtle", ".db").apply {
+                    delete()
+                    deleteOnExit()
+                }
+            val store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            fun play(id: String, at: Long, session: String, position: Int, start: StartReason, end: EndReason, version: Int?, source: EventSource = EventSource.LOCAL) =
+                event(id, at, source).copy(sessionId = session, position = position, startReason = start, endReason = end, labelVersion = version)
+
+            // Only versioned plays: nothing to repair, answered without reading the plays.
+            store.appendAll(listOf(play("v1", 1_000, "s0", 0, StartReason.TAPPED, EndReason.SKIPPED, PlayEvent.LABEL_VERSION)))
+            assertEquals(0, store.legacySkipCount())
+
+            store.appendAll(
+                listOf(
+                    // An old skip whose next song in the session started for an unknown reason: suspect.
+                    play("a", 2_000, "s1", 0, StartReason.TAPPED, EndReason.SKIPPED, null),
+                    play("b", 3_000, "s1", 1, StartReason.UNKNOWN, EndReason.COMPLETED, null),
+                    // An old skip followed by a play that says why it started: a real skip.
+                    play("c", 4_000, "s2", 0, StartReason.TAPPED, EndReason.SKIPPED, null),
+                    play("d", 5_000, "s2", 1, StartReason.USER_NEXT, EndReason.COMPLETED, null),
+                    // The last old skip, with a new session's first play after it: suspect when that one's reason is unknown.
+                    play("e", 6_000, "s3", 3, StartReason.TAPPED, EndReason.SKIPPED, null),
+                    play("f", 7_000, "s4", 0, StartReason.UNKNOWN, EndReason.COMPLETED, PlayEvent.LABEL_VERSION),
+                    // Imports are not this device's plays.
+                    play("g", 8_000, "s5", 0, StartReason.TAPPED, EndReason.SKIPPED, null, EventSource.SPOTIFY_IMPORT),
+                ),
+            )
+            val expected = app.turtleplayer.events.HistoryLens.legacySkipCount(store.localPlays())
+            assertEquals(2, expected)
+            assertEquals(expected, store.legacySkipCount())
+            store.close()
+        }
 }
