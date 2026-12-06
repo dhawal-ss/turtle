@@ -96,6 +96,21 @@ echo "a3" > app/A.kt
 expect 1 HEAD "an uncommitted upstream edit fails"
 reset
 
+# Turtle's own README and security policy live in .github/ and need no ledger change each time
+# their text changes.
+mkdir -p .github
+echo "readme" > .github/README.md
+echo "security" > .github/SECURITY.md
+commit "edit Turtle's README and security policy"
+expect 0 "$t1" "Turtle's own README and security policy pass without HOOKS.md"
+reset
+
+mkdir -p .github
+echo "funding" > .github/FUNDING.yml
+commit "edit upstream's funding file"
+expect 1 "$t1" "another .github file without HOOKS.md still fails"
+reset
+
 if (( failures > 0 )); then
   echo "$failures check-hooks case(s) failed."
   exit 1

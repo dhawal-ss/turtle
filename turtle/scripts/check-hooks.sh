@@ -28,7 +28,9 @@ commit_files() {
   done
 }
 changed=$({ commit_files; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
-upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|$)' || true)
+# .github/README.md and .github/SECURITY.md are Turtle's own files (HOOKS.md #71, #82): upstream
+# keeps its copies in the root, and GitHub shows the ones in .github/ instead.
+upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|[.]github/(README|SECURITY)[.]md$|$)' || true)
 if [[ -z "$upstream_changes" ]]; then
   echo "No upstream files changed."
   exit 0
