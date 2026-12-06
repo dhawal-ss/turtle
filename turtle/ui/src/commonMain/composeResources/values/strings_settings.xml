@@ -73,7 +73,7 @@
     <string name="shell_set_gpl">Turtle is free software, licensed under the GNU General Public License v3.0 (GPL-3.0). You may use, study, share and change it under that license.</string>
     <string name="shell_set_gpl_link">Read the license</string>
     <string name="shell_set_credits">Credits</string>
-    <string name="shell_set_creator_name">Dhawal Ranka</string>
+    <string name="shell_set_creator_name">Dhawal</string>
     <string name="shell_set_creator_role">Creator of Turtle</string>
     <string name="shell_set_github_handle">@%1$s</string>
     <string name="shell_set_metrolist_team">The Metrolist team</string>
