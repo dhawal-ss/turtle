@@ -79,7 +79,7 @@ class TurtleReleaseTest {
 
     @Test
     fun theReadmeDownloadLinksPointAtTurtlesReleases() {
-        val readme = File(repoDir, ".github/README.md").readText()
+        val readme = File(repoDir, "README.md").readText()
         assertTrue("github.com/${TurtleRelease.REPOSITORY}/releases" in readme)
         assertFalse("MetrolistGroup/Metrolist/releases" in readme)
     }

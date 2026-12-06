@@ -1,0 +1,4 @@
+# Shell scripts and the list they read keep Unix line endings on every checkout: Git Bash and CI
+# both stop on a carriage return.
+*.sh text eol=lf
+upstream-removed.txt text eol=lf

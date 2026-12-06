@@ -91,6 +91,8 @@ I read everything, but this is a one-person project, so a reply can take a few d
 - [House rules](../turtle/AGENTS.md): how code, tests and writing are done here, also what AI
   coding tools read
 - [Release steps](../turtle/docs/release.md)
+- [Technical references](../docs/README.md) for the code Turtle inherits: playback, caching, the
+  desktop runtime, the YouTube client
 
 ## Licence
 

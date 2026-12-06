@@ -57,7 +57,7 @@ jobs:
           VERSION: ${{ steps.identity.outputs.version }}
         run: |
           set -euo pipefail
-          # Upstream's nightly.yml publishes a "nightly" release; Turtle never does (disable nightly.yml).
+          # Upstream's nightly.yml publishes a "nightly" release; Turtle never does (its workflows are not in this repository).
           [[ "$TAG" != nightly ]] || { echo "::error::Turtle never publishes a nightly tag"; exit 1; }
           [[ "$TAG" == "v$VERSION" ]] || { echo "::error::Tag $TAG does not match v$VERSION in turtle/branding.properties"; exit 1; }
 

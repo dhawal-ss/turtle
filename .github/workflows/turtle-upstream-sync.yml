@@ -69,17 +69,27 @@ jobs:
           git config user.email "turtle-sync-bot@users.noreply.github.com"
           git checkout -B "$branch"
           if ! git merge --no-ff --no-edit upstream/main; then
-            conflicts=$(git diff --name-only --diff-filter=U)
-            {
-              echo "### Upstream merge conflicts"
-              echo
-              echo "Merge upstream by hand on main (turtle/FORK.md). Conflicted files:"
-              echo
-              echo "$conflicts" | sed 's/^/- `/; s/$/`/'
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::Upstream merge conflicts in: $(echo "$conflicts" | paste -sd ' ' -)"
-            git merge --abort
-            exit 1
+            # Conflicts that are only about files Turtle does not keep, or has replaced with its own, settle
+            # themselves (turtle/scripts/prune-upstream.sh). Anything else is for the owner.
+            if bash turtle/scripts/prune-upstream.sh && git commit -q --no-edit; then
+              echo "Settled the conflicts about files Turtle does not keep."
+            else
+              conflicts=$(git diff --name-only --diff-filter=U)
+              {
+                echo "### Upstream merge conflicts"
+                echo
+                echo "Merge upstream by hand on main (turtle/FORK.md). Conflicted files:"
+                echo
+                echo "$conflicts" | sed 's/^/- `/; s/$/`/'
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::Upstream merge conflicts in: $(echo "$conflicts" | paste -sd ' ' -)"
+              git merge --abort
+              exit 1
+            fi
+          else
+            # Whatever upstream added back among the files Turtle does not keep goes out in the same merge.
+            bash turtle/scripts/prune-upstream.sh
+            git diff --cached --quiet || git commit -q --amend --no-edit
           fi
           git push origin "$branch" --force-with-lease
           echo "changed=true" >> "$GITHUB_OUTPUT"
