@@ -79,6 +79,9 @@ import app.turtleplayer.ui.generated.resources.shell_set_about
 import app.turtleplayer.ui.generated.resources.shell_set_about_sub
 import app.turtleplayer.ui.generated.resources.shell_set_advanced
 import app.turtleplayer.ui.generated.resources.shell_set_advanced_sub
+import app.turtleplayer.ui.generated.resources.shell_set_latest_release
+import app.turtleplayer.ui.generated.resources.shell_set_latest_release_body
+import app.turtleplayer.ui.generated.resources.shell_set_updates
 import app.turtleplayer.ui.generated.resources.shell_set_app_name
 import app.turtleplayer.ui.generated.resources.shell_set_built_on_body
 import app.turtleplayer.ui.generated.resources.shell_set_clear_listening
@@ -737,7 +740,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
             ) { settingsScope.launch { ShellSnackbar.show(if (TurtleBridge.clearDriveLog()) driveLogDone else driveLogFailed) } }
         }
     val historyExtras = listOfNotNull(clearListening, clearDriveLog)
-    // Turtle's own policy, first on the Privacy page (the first-run links are still upstream's).
+    // Turtle's own policy, first on the Privacy page. First run opens the same page (HOOKS.md #80, #81).
     val privacyPolicy =
         group(
             "policy",
@@ -844,6 +847,24 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
         listOf(SettingsPageId.ANDROID_AUTO, SettingsPageId.SUPPORTED_LINKS, SettingsPageId.DEVTOOLS).mapNotNull { id ->
             raw[id]?.let { navigationItem("more:${id.name}", it.title, id, it.subtitle) }
         }
+    // Every platform can at least get to the newest release from Settings. The desktop "update
+    // available" notice opens SettingsPageId.UPDATES, which is this Advanced page, so the row leads it;
+    // About has it too. A TV has no browser to open, and updates itself through upstream's updater.
+    val updatesTitle = stringResource(Res.string.shell_set_updates)
+    val latestTitle = stringResource(Res.string.shell_set_latest_release)
+    val latestBody = stringResource(Res.string.shell_set_latest_release_body, BuildConfig.APP_VERSION)
+    val showLatest = !app.turtleplayer.ui.components.isTv()
+    val updatesGroup = { id: String ->
+        group(
+            id,
+            updatesTitle,
+            if (showLatest) {
+                listOf(actionItem("$id:latestRelease", latestTitle, latestBody) { runCatching { uriHandler.openUri("${TurtleRelease.RELEASES_PAGE}/latest") } })
+            } else {
+                emptyList()
+            },
+        )
+    }
     val advanced =
         turtlePage(
             SettingsPageId.UPDATES,
@@ -851,6 +872,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
             stringResource(Res.string.shell_set_advanced_sub),
             Glyphs.Sliders,
             listOf(
+                updatesGroup("updates"),
                 group(
                     "navigation",
                     stringResource(Res.string.shell_set_navigation),
@@ -877,6 +899,7 @@ internal fun rememberTurtleSettings(raw: SettingsUiRegistry, host: SharedSetting
             Glyphs.Info,
             listOf(
                 group("turtle", "", listOf(customItem("aboutTurtle", appName, version) { changed -> AboutHeader(appName, version, changed) })),
+                updatesGroup("aboutUpdates"),
                 group(
                     "license",
                     stringResource(SharedRes.string.credits_license_name),

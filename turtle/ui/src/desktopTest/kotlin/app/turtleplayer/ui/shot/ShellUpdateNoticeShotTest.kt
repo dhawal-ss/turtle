@@ -54,7 +54,7 @@ class ShellUpdateNoticeShotTest {
         idle()
         text("Turtle 1.3.0 is out").assertIsDisplayed()
         // Word for word: an escape that shows on screen (a stray backslash did, once) fails here.
-        text("Turtle cannot update itself on an iPhone or iPad. Download the new Turtle.ipa from the releases page and install it with the tool you used before.").assertIsDisplayed()
+        text("Turtle cannot update itself on an iPhone or iPad. Download the new Turtle-ios.ipa from the releases page and install it with the tool you used before.").assertIsDisplayed()
         shot("update-notice-phone", ui.onNode(isDialog()))
 
         clickText("Open releases")
