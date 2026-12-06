@@ -1201,4 +1201,22 @@ class InfinityMixTest {
             assertNull(m4.mix.state.value.seed)
             assertEquals(InfinityWhy.Seed(seedSong.title, start = true), m4.whyOf(seedSong))
         }
+
+    @Test
+    fun aRestoreDuringASeededMixKeepsTheSeedsStock() =
+        runBlocking {
+            // A radio long enough that the seed's pool stays stocked through two batches.
+            val source = FakeSource(hits) { id -> List(30) { song("$id-r$it") } }
+            val m = mix(source)
+            val head = m.mix.start(InfinitySeed.song(seedSong))
+            val first = head + m.mix.next(INFINITY_FIRST_BATCH - head.size, head.mapTo(HashSet()) { it.id })
+            val seedRadios = source.seeds.count { it == seedSong.id }
+            assertTrue(seedRadios >= 1, "the seed's radio was never fetched")
+
+            // Turtle's data restored from a backup while the mix plays.
+            m.mix.reload()
+            val more = m.mix.next(INFINITY_FIRST_BATCH, first.mapTo(HashSet()) { it.id })
+            assertTrue(more.any { m.whyOf(it) is InfinityWhy.Seed }, "the seed stopped stocking the mix: ${more.map { m.whyOf(it) }}")
+            assertEquals(seedRadios, source.seeds.count { it == seedSong.id }, "the seed's stocked songs were thrown away and fetched again")
+        }
 }

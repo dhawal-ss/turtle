@@ -188,6 +188,21 @@ class PlayerObserver(
     /** Explicit feedback on the song playing now (like, less like this), recorded on its play event. */
     suspend fun feedback(kind: FeedbackKind) = mutex.withLock { if (currentId != null) tracker.onSignal(PlaybackSignal.Feedback(kind)) }
 
+    /**
+     * [feedback] on the play of [songId], only while that song is the one playing: checked and recorded
+     * under one lock, so a song that ends in between never passes its mark to the next one. False when
+     * nothing was recorded.
+     */
+    suspend fun feedbackIfPlaying(
+        songId: String,
+        kind: FeedbackKind,
+    ): Boolean =
+        mutex.withLock {
+            if (currentId != songId) return@withLock false
+            tracker.onSignal(PlaybackSignal.Feedback(kind))
+            true
+        }
+
     /** The song playing now, if any. */
     suspend fun currentSong(): SongItem? = mutex.withLock { current }
 
