@@ -11,7 +11,7 @@ The product and engineering plan is the source of truth for what we build and wh
 - Build features in our modules under `turtle/`. Never edit upstream files to add behavior.
 - When an upstream file must change, keep it to a one-line call into our code and add a row to
   `turtle/HOOKS.md` in the same PR. CI (Turtle verify) fails the push or PR otherwise. Budget:
-  92 hook lines, all used (raised from 90 on 5 Dec 2026 for first run's privacy link; the ledger
+  93 hook lines, all used (raised from 90 on 5 Dec 2026 for first run's privacy link and the funding file; the ledger
   records each raise and the running total; reconcile with the owner before adding one). Release identity lives in
   `turtle/branding.properties` and `TurtleRelease`; see `turtle/docs/release.md`.
 - Write hook lines with fully qualified names (`com.metrolist.shared.turtle.TurtleUiSlots...`)
