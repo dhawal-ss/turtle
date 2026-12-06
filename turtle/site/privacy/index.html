@@ -43,7 +43,7 @@
     <li>Turtle has no server. I get nothing from your copy of the app: no account, no analytics, no listening data.</li>
     <li>What Turtle learns from your listening (for Infinity Mix, Steer, Your listening and the mixes on Home) isn't sent anywhere by Turtle. The one exception is Android's own app backup, if it's on for your phone; see <a href="#stays">What stays on your device</a>.</li>
     <li>Turtle does talk to other services to play music: YouTube Music above all, lyrics providers, and GitHub to check for updates. Each one is listed below, with what is sent and how to stop it.</li>
-    <li>Crash reports are off unless you turn them on. If you do, they go to the Sentry project run by the developers of Metrolist, the app Turtle is forked from. They don't come to me.</li>
+    <li>Turtle sends no crash reports. Metrolist, the app Turtle is forked from, can send them to its developers' Sentry project; Turtle switches that off and hides the switch.</li>
   </ul>
 </div>
 
@@ -113,9 +113,9 @@
   <article>
     <header><h3>Crash reports</h3><span class="state">Off</span></header>
     <dl>
-      <dt>Sent</dt><dd>Crashes, errors, performance data and playback details, such as which track was playing, to a Sentry project run by Metrolist's developers. Sign-in details are removed first.</dd>
-      <dt>When</dt><dd>When something goes wrong, only if you turned crash reports on.</dd>
-      <dt>Stop it</dt><dd>Settings, Privacy: turn crash reports off.</dd>
+      <dt>Sent</dt><dd>Nothing. Turtle turns crash reporting to Metrolist's Sentry project off in every build, including for anyone who turned it on in an earlier test build.</dd>
+      <dt>When</dt><dd>Never.</dd>
+      <dt>Stop it</dt><dd>Nothing to do: there is no switch.</dd>
     </dl>
   </article>
 
