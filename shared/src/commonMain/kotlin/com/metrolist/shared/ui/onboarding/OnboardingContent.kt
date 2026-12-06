@@ -330,7 +330,7 @@ private fun OnboardingPageLayout(
 @Composable
 private fun PrivacyLink() {
     val uriHandler = LocalUriHandler.current
-    val privacyUrl = "https://metrolist.cc/privacy"
+    val privacyUrl = com.metrolist.shared.turtle.TurtleLinks.PRIVACY_POLICY // Turtle: HOOKS.md #80
     var openFailed by remember { mutableStateOf(false) }
     Column {
         TextButton(
