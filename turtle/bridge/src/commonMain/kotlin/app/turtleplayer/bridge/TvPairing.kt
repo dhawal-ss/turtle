@@ -49,7 +49,7 @@ class TvPairingLink(val host: String, val port: Int, val secret: ByteArray) {
 
 internal class TvPairingRequest(val method: String, val path: String, val body: ByteArray)
 
-/** [then] runs once the reply has been written out. */
+/** [then] runs once the reply has been written out, or has failed to be (the phone hung up). */
 internal class TvPairingReply(val status: Int, val type: String = "text/plain; charset=utf-8", val body: ByteArray = ByteArray(0), val then: () -> Unit = {})
 
 internal class TvPairingPosted(val status: Int, val body: ByteArray)
@@ -209,6 +209,8 @@ class TvSignInHost internal constructor(
     private val save: suspend (TvSession) -> String?,
     private val lifetimeMs: Long = LIFETIME_MS,
     private val secret: ByteArray = tvPairingRandom(TvPairing.SECRET_BYTES),
+    /** How long [save] may take: under the phone's wait for an answer, so the two never disagree. */
+    private val saveTimeoutMs: Long = SAVE_TIMEOUT_MS,
 ) {
     private val shown = MutableStateFlow<TvSignInState>(TvSignInState.Starting)
     val state: StateFlow<TvSignInState> get() = shown
@@ -239,7 +241,9 @@ class TvSignInHost internal constructor(
                 shown.value = TvSignInState.Checking
                 val account =
                     try {
-                        save(session)
+                        // Past the deadline the phone would have stopped waiting and said the TV was
+                        // unreachable: a save that slow counts as refused, and the code stays up.
+                        withTimeoutOrNull(saveTimeoutMs) { save(session) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -291,6 +295,9 @@ class TvSignInHost internal constructor(
     internal companion object {
         const val LIFETIME_MS = 10 * 60_000L
         const val MAX_FAILURES = 5
+
+        /** The phone waits 45 s for the TV's answer (TvPairing.jvm.kt, TvPairing.ios.kt); this leaves room to send it. */
+        const val SAVE_TIMEOUT_MS = 35_000L
         const val BINARY = "application/octet-stream"
         val ACCEPTED = "ok".encodeToByteArray()
         val REFUSED = "no".encodeToByteArray()
