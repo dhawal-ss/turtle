@@ -244,8 +244,7 @@ public class TurtleIcons {
         BufferedImage logo = tile(512, ORIGINAL, tile, 0.24, ON_TILE);
         png(DESKTOP.resolve("logo.png"), logo);
         png(DESKTOP.resolve("logo_dark.png"), logo);
-        // The store listing and the README show the same tile.
-        png(ROOT.resolve("fastlane/metadata/android/en-US/images/icon.png"), logo);
+        // The README and the website show the same tile.
         png(ROOT.resolve("assets/ic_launcher-playstore.png"), logo);
 
         // Windows draws these at their own size, so the small ones carry a larger mark.

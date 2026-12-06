@@ -29,9 +29,14 @@ commit_files() {
 }
 changed=$({ commit_files; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
 # What GitHub shows around the code is Turtle's own (HOOKS.md, "GitHub's community files"): the
-# README, security policy and contributing guide in .github/, the funding file, and the issue and
-# pull request templates. Editing them needs no ledger change.
-upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|[.]github/(README|SECURITY|CONTRIBUTING)[.]md$|[.]github/(FUNDING[.]yml|pull_request_template[.]md)$|[.]github/ISSUE_TEMPLATE/|$)' || true)
+# README, the index of docs/, the security policy and contributing guide in .github/, the funding
+# file, and the issue and pull request templates. Editing them needs no ledger change.
+upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|(docs/)?README[.]md$|[.]github/(SECURITY|CONTRIBUTING)[.]md$|[.]github/(FUNDING[.]yml|pull_request_template[.]md)$|[.]github/ISSUE_TEMPLATE/|$)' || true)
+# Upstream files Turtle does not keep (turtle/upstream-removed.txt): removing one again after an
+# upstream merge needs no ledger change either.
+if [[ -f turtle/upstream-removed.txt ]]; then
+  upstream_changes=$(echo "$upstream_changes" | awk 'NR == FNR { sub(/[[:cntrl:]]+$/, ""); if ($0 != "" && substr($0, 1, 1) != "#") gone[$0]; next } { for (p in gone) if (index($0, p) == 1) next; print }' turtle/upstream-removed.txt - || true)
+fi
 if [[ -z "$upstream_changes" ]]; then
   echo "No upstream files changed."
   exit 0

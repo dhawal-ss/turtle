@@ -98,7 +98,9 @@ reset
 
 # GitHub's community files are Turtle's own and need no ledger change each time their text changes.
 mkdir -p .github/ISSUE_TEMPLATE
-echo "readme" > .github/README.md
+echo "readme" > README.md
+mkdir -p docs
+echo "index" > docs/README.md
 echo "security" > .github/SECURITY.md
 echo "contributing" > .github/CONTRIBUTING.md
 echo "funding" > .github/FUNDING.yml
@@ -112,6 +114,19 @@ mkdir -p .github/workflows
 echo "ci" > .github/workflows/ci.yml
 commit "edit one of upstream's workflows"
 expect 1 "$t1" "another .github file without HOOKS.md still fails"
+reset
+
+# Upstream files Turtle does not keep are listed in turtle/upstream-removed.txt, and removing one
+# again after an upstream merge passes.
+mkdir -p fastlane
+echo "listing" > fastlane/title.txt
+printf '%s
+' '# comment' 'fastlane/' > turtle/upstream-removed.txt
+commit "upstream's store listing comes back"
+listed=$(git rev-parse HEAD)
+git rm -r -q fastlane
+commit "remove it again"
+expect 0 "$listed" "removing a listed upstream path passes without HOOKS.md"
 reset
 
 if (( failures > 0 )); then

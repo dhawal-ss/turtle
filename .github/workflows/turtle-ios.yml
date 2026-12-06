@@ -2,8 +2,7 @@
 # place the engines, the bridge and Shell meet that compiler. It compiles them for the simulator,
 # runs the engine tests there, builds the unsigned app (turtle/scripts/build-ios.sh), which is
 # kept with the run for a week, and starts a simulator build of it on an iPhone and an iPad
-# (turtle/scripts/ios-smoke.sh). Nothing here signs or publishes anything
-# (turtle/docs/plans/2026-12-04-production-readiness.md, "iPhone and iPad: where it stands").
+# (turtle/scripts/ios-smoke.sh). Nothing here signs or publishes anything.
 name: Turtle iOS
 
 on:

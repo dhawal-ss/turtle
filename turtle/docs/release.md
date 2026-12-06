@@ -26,17 +26,11 @@ How the values reach the apps:
 
 ## One-time setup (maintainer)
 
-1. **Disable upstream's workflows in the fork.** `nightly.yml` publishes a release tagged `nightly`
-   to whatever repository it runs in, and both updaters treat `nightly` specially. A tag check
-   cannot stop that; only disabling the workflow can. On GitHub: Actions, select the workflow, `...`,
-   **Disable workflow**. Do this for **Nightly** (`nightly.yml`), **Release** (`release.yml`) and
-   **CI** (`ci.yml`): they need upstream's Blacksmith runners and secrets. Or with the CLI:
-   `gh workflow disable nightly.yml -R dhawal-ss/turtle-player` (same for `release.yml`, `ci.yml`).
-   The disabled state survives upstream merges. A merge can bring new workflows, which arrive
-   enabled: after each one, look for any that start by themselves (`push`, `schedule`). The 5 Dec
-   2026 merge brought one, **Warm minimal FFmpeg cache** (`build-ffmpeg-cache.yml`): it runs every
-   Tuesday and on pushes that touch `scripts/ffmpeg/`, can only read the repository, and most of
-   its jobs wait for Blacksmith runners the fork does not have. Disable it the same way.
+1. **Nothing to do about upstream's workflows: they are not in the repository.** `nightly.yml`
+   publishes a release tagged `nightly` to whatever repository it runs in, and both updaters treat
+   `nightly` specially, so none of upstream's workflows may run here. They are deleted and listed in
+   `turtle/upstream-removed.txt`, and `turtle/scripts/prune-upstream.sh` removes them again after
+   an upstream merge, new ones included (`turtle/FORK.md`).
 2. **Create the Android signing key offline**, never on a CI runner:
    ```
    keytool -genkeypair -v -keystore turtle-release.jks -alias turtle -keyalg RSA -keysize 4096 -validity 36500
@@ -101,7 +95,7 @@ How the values reach the apps:
 6. Download the draft's assets, install them (Android over the previous release; Windows over the
    previous folder), and check the on-device list below. Then publish the draft on GitHub.
 7. After the very first release, delete the "0.1.0 isn't out yet" note under Download in
-   `.github/README.md` and the same note (`id="prerelease"`) in `turtle/site/index.html`, then
+   `README.md` and the same note (`id="prerelease"`) in `turtle/site/index.html`, then
    publish the site again (see [The website](#the-website)).
 
 The files a release carries. The README's download buttons link straight to these names

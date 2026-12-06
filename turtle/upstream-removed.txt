@@ -1,0 +1,72 @@
+# Upstream files and folders Turtle does not keep. One path per line; a folder ends with "/".
+#
+# These are upstream's own store listings, packaging for other package managers, release tooling,
+# workflows and user docs. Turtle builds and ships without them. After an upstream merge,
+# turtle/scripts/prune-upstream.sh removes whatever came back (turtle/FORK.md).
+
+# Upstream's README and security policy. Turtle's own are README.md (ours, kept on merges) and
+# .github/SECURITY.md.
+SECURITY.md
+
+# Store listing and packaging for upstream's own distribution.
+fastlane/
+aur/
+flatpak/
+packaging/
+flake.nix
+flake.lock
+Makefile
+
+# Upstream's user and release docs. Its technical docs about the code stay in docs/.
+docs/install/
+docs/changelog.md
+docs/releasing.md
+docs/distribution.md
+
+# Scripts that only serve the packaging, badges and release collection above.
+scripts/generate_distribution.py
+scripts/propose_distribution.py
+scripts/test_distribution.py
+scripts/generate_badges.py
+scripts/collect_android_apks.py
+scripts/test_collect_android_apks.py
+
+# Pictures for upstream's README and sponsors.
+assets/XMR.png
+assets/blacksmith-powered.svg
+assets/greptile-powered.svg
+assets/badges/
+# Source art of upstream's alternate app icons. Turtle draws its own (turtle/scripts/TurtleIcons.java).
+assets/app-icons/
+
+# Upstream's CI. Turtle's workflows are .github/workflows/turtle-*.yml, and they use only the two
+# shared actions that stay: desktop-ffmpeg and prepare-ci-gradle.
+.github/scripts/
+.github/tests/
+.github/actions/cache-rust-toolchain/
+.github/actions/ci-changes/
+.github/actions/generate-icons/
+.github/actions/prepare-android-signing/
+.github/actions/prepare-linux-webview/
+.github/actions/upload-desktop-sentry/
+.github/workflows/build-android.yml
+.github/workflows/build-desktop-native.yml
+.github/workflows/build-desktop.yml
+.github/workflows/build-ffmpeg-cache.yml
+.github/workflows/build-ios.yml
+.github/workflows/ci.yml
+.github/workflows/nightly.yml
+.github/workflows/pr-ai-disclosure.yml
+.github/workflows/release.yml
+.github/workflows/reporter-labels.yml
+.github/workflows/reusable-android-build.yml
+.github/workflows/reusable-desktop-linux.yml
+.github/workflows/reusable-desktop-macos.yml
+.github/workflows/reusable-desktop-native.yml
+.github/workflows/reusable-desktop-verify.yml
+.github/workflows/reusable-desktop-windows.yml
+.github/workflows/reusable-finalize-sentry.yml
+.github/workflows/reusable-ios-build.yml
+.github/workflows/reusable-windows-manager.yml
+.github/workflows/verify-aur-package.yml
+.github/workflows/verify-repository-checks.yml

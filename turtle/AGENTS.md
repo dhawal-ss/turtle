@@ -4,7 +4,9 @@ This guide covers everything under `turtle/` and overrides the root `AGENTS.md` 
 For upstream files (everything outside `turtle/`), the root `AGENTS.md` still applies, plus the
 hook rules below.
 
-The product and engineering plan is the source of truth for what we build and why.
+The product and engineering plan is the source of truth for what we build and why. It and the other
+planning notes (plans, audits, the status handoff) are the owner's working papers and are kept
+outside the repository, which holds only what Turtle needs to build, ship and be worked on.
 
 ## Fork discipline
 
@@ -14,6 +16,10 @@ The product and engineering plan is the source of truth for what we build and wh
   92 hook lines, one free (raised from 90 on 5 Dec 2026 for first run's privacy link; the ledger
   records each raise and the running total; reconcile with the owner before adding one). Release identity lives in
   `turtle/branding.properties` and `TurtleRelease`; see `turtle/docs/release.md`.
+- Upstream files Turtle does not use (store listings, other packaging, upstream's CI and user docs)
+  are deleted and listed in `turtle/upstream-removed.txt`. After an upstream merge run
+  `bash turtle/scripts/prune-upstream.sh` so they stay gone (`FORK.md`). Don't add planning or design
+  documents to the repository.
 - A pull request from a contributor may touch upstream files without a ledger row: on a PR the guard
   only notes which ones. Add the row yourself, on their branch before merging or straight after, so
   `main` stays green. GitHub's community files (README, security policy, contributing guide, funding,
@@ -36,8 +42,6 @@ All work happens on one local branch, `main`. Don't create feature branches or e
 If a session needs isolation, merge its result into `main` straight away and delete the branch. Work left on side branches has been lost from builds, and fixed twice.
 
 Before starting, check `git branch` and `git worktree list`. Anything other than `main` should be merged, not worked on. Commit and push only when the owner asks.
-
-[Turtle status and handoff](docs/plans/2026-11-23-status.md) records where the work stands.
 
 ## Tests
 
