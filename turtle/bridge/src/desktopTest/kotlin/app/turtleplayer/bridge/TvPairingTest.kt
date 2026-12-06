@@ -36,11 +36,12 @@ class TvPairingTest {
         secret: ByteArray = ByteArray(16) { (it + 1).toByte() },
         lifetimeMs: Long = 20_000,
         save: suspend (TvSession) -> String? = { "Ada" },
+        saveTimeoutMs: Long = TvSignInHost.SAVE_TIMEOUT_MS,
         body: suspend (Tv) -> Unit,
     ): TvSignInState =
         runBlocking {
             withTimeout(30_000) {
-                val host = TvSignInHost({ listOf("127.0.0.1") }, save, lifetimeMs, secret)
+                val host = TvSignInHost({ listOf("127.0.0.1") }, save, lifetimeMs, secret, saveTimeoutMs)
                 val running = async(Dispatchers.Default) { host.run() }
                 val waiting = host.state.first { it is TvSignInState.Waiting } as TvSignInState.Waiting
                 body(Tv(host, waiting))
@@ -210,5 +211,43 @@ class TvPairingTest {
         assertEquals(session.dataSyncId, back.dataSyncId)
         assertNull(TvPairing.decodeSession("not json".encodeToByteArray()))
         assertNull(TvPairing.decodeSession("""{"cookie":""}""".encodeToByteArray()))
+    }
+
+    @Test
+    fun aSaveSlowerThanThePhoneWaitsCountsAsRefused() {
+        val secret = ByteArray(16) { (it + 120).toByte() }
+        withTv(secret, save = { kotlinx.coroutines.delay(5_000); "Ada" }, saveTimeoutMs = 200) { tv ->
+            assertEquals(TvSendResult.Rejected, tvSendSession(tv.link(secret), session))
+            assertTrue(assertIs<TvSignInState.Waiting>(tv.host.state.value).refused, "the code stays up for another try")
+        }
+    }
+
+    @Test
+    fun aSignInEndsTheListenerEvenWhenThePhoneHungUp() {
+        val secret = ByteArray(16) { (it + 60).toByte() }
+        val started = System.nanoTime()
+        val saving = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val hungUp = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val end =
+            withTv(secret, lifetimeMs = 20_000, save = { saving.complete(Unit); hungUp.await(); kotlinx.coroutines.delay(200); "Ada" }) { tv ->
+                // A phone that sends its session and goes away while the TV saves it: reset, not a polite
+                // close, so the TV's answer cannot be written.
+                val sealed = tvPairingSeal(TvPairing.key(secret), TvPairing.encodeSession(session), TvPairing.sessionAad)
+                java.net.Socket("127.0.0.1", tv.port).use { socket ->
+                    val head = "POST ${TvPairing.SESSION_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${sealed.size}\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().apply {
+                        write(head.toByteArray(Charsets.US_ASCII))
+                        write(sealed)
+                        flush()
+                    }
+                    saving.await()
+                    socket.setSoLinger(true, 0)
+                }
+                hungUp.complete(Unit)
+                tv.host.state.first { it is TvSignInState.Done }
+            }
+        assertIs<TvSignInState.Done>(end)
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(tookMs < 10_000, "the listener kept running for ${tookMs} ms after the sign-in")
     }
 }

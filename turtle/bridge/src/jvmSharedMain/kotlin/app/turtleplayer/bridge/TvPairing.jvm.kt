@@ -101,18 +101,22 @@ internal actual suspend fun tvPairingServe(address: String, onPort: (Int) -> Uni
                 }
                 open += socket
                 launch {
+                    var reply: TvPairingReply? = null
                     try {
                         socket.soTimeout = READ_TIMEOUT_MS
                         val request = readRequest(socket.getInputStream())
-                        val reply = if (request == null) TvPairingReply(400) else handle(request)
-                        writeReply(socket, reply)
-                        reply.then()
+                        val answer = if (request == null) TvPairingReply(400) else handle(request)
+                        reply = answer
+                        writeReply(socket, answer)
                     } catch (_: IOException) {
                         // The other side went away or sent nothing; there is nobody to tell.
                     } finally {
                         open -= socket
                         runCatching { socket.close() }
                         room.release()
+                        // Whether or not the phone was still there to read it: a sign-in that was saved
+                        // still ends the listener.
+                        reply?.then()
                     }
                 }
             }
