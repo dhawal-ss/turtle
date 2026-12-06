@@ -4,8 +4,8 @@
 
 <h1>Turtle</h1>
 
-<p>A music player that learns from what you play,<br>
-and tells you why each song is in the queue.</p>
+<p>A modern music player that learns from what you play
+</p>
 
 <p>
 <a href="#download">Download</a> ·
