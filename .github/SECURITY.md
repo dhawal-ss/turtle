@@ -10,4 +10,4 @@ Please don't open a public issue for a security problem. Email hello@dhawal.org 
 
 The same address is there for anything else you'd rather not post in public, such as a log with personal details in it or a question about your own data.
 
-Ordinary bugs and ideas belong in [Issues](https://github.com/dhawal-ss/turtle-player/issues) and [Discussions](https://github.com/dhawal-ss/turtle-player/discussions).
+Ordinary bugs and ideas belong in [Issues](https://github.com/dhawal-ss/turtle/issues) and [Discussions](https://github.com/dhawal-ss/turtle/discussions).

@@ -8,7 +8,7 @@ the procedure. Owner decisions behind it: 23 Nov 2026 (roadmap step 5b).
 | What | Where | Notes |
 | --- | --- | --- |
 | Version (`0.1.0`), Android `versionCode` (`1`), Android app id (`app.turtleplayer`) | `turtle/branding.properties` | The single source. The app id is permanent once shipped |
-| Release repository (`dhawal-ss/turtle-player`) | `turtle/bridge/.../TurtleRelease.kt` | Both in-app updaters read it (HOOKS.md #64, #65) |
+| Release repository (`dhawal-ss/turtle`) | `turtle/bridge/.../TurtleRelease.kt` | Both in-app updaters read it (HOOKS.md #64, #65) |
 | Release notes | `turtle/docs/changelog.md` | One `## <version>` section per release |
 | Build and draft release | `.github/workflows/turtle-release.yml` | Runs on a `v*.*.*` tag |
 | Pinned Android signing certificate | `turtle/release/signing-cert.sha256` | Create it before the first release (below) |
@@ -41,7 +41,7 @@ How the values reach the apps:
    - Optional: `LASTFM_API_KEY`, `LASTFM_SECRET`, `LYPRIO_BASE_URL`, `LYPRIO_HMAC_KEY`. Without them
      Last.fm scrobbling and Lyprio lyrics build with empty keys and do not work. Upstream's keys
      belong to Metrolist; ask before reusing them.
-   - `TURTLE_SYNC_TOKEN`: a fine-grained personal access token on `dhawal-ss/turtle-player` with
+   - `TURTLE_SYNC_TOKEN`: a fine-grained personal access token on `dhawal-ss/turtle` with
      Contents, Pull requests and Workflows set to read and write (or a GitHub App token with the same
      permissions). Only `turtle-upstream-sync.yml` uses it: the default token cannot push upstream's
      workflow files to `upstream-mirror`, and a PR it opens runs no checks. Until it is set, the sync
@@ -167,8 +167,8 @@ replaced, never reverted in place:
 2. **Meanwhile, hide the bad release.** Marking it a pre-release is **not** enough: Android's normal
    check skips pre-releases, but the desktop updater and both platforms' crash recovery still offer
    them. Turn it back into a draft instead:
-   `gh api -X PATCH repos/dhawal-ss/turtle-player/releases/<release id> -F draft=true`
-   (find the id with `gh api repos/dhawal-ss/turtle-player/releases --jq '.[] | [.id, .tag_name] | @tsv'`).
+   `gh api -X PATCH repos/dhawal-ss/turtle/releases/<release id> -F draft=true`
+   (find the id with `gh api repos/dhawal-ss/turtle/releases --jq '.[] | [.id, .tag_name] | @tsv'`).
    Try this once in a drill before it is needed.
 3. Note the bad version in `turtle/docs/changelog.md` under the fix's section.
 
