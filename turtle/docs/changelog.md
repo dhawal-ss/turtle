@@ -37,20 +37,21 @@ What's in it:
 - **Updates.** Turtle checks its own releases. Android and Android TV install the update in the app. Everywhere else it tells you and opens the release page, and Settings has a
   "Get the latest version" row.
 - **Playback fixes.** Music no longer stalls in the car, prefetching doesn't hold up the song it's
-  loading, the play button shows when a song is still loading, and less runs in the background with
-  the screen off.
+  loading, the play button shows when a song is still loading, a song that gets stuck mid-play is
+  skipped with a message instead of hanging, and less runs in the background with the screen off.
 - **Privacy.** What Turtle learns from your listening stays on your device. Paxsenix lyrics are off
-  unless you turn them on, the crash-report switch says where reports go, and Settings and first run
+  unless you turn them on, Turtle sends no crash reports (it switches off Metrolist's), and Settings and first run
   link to the [privacy policy](https://dhawal.org/turtle/privacy/).
 
 Things to know:
 
-- Windows is a zip you unpack. There's no installer yet.
+- Windows is a zip you unpack. There's no installer yet, and the app isn't signed, so Windows may
+  warn you the first time: choose More info, then Run anyway.
 - Turtle is a fork of Metrolist 14.1.0 (their code as of 5 December 2026). Thank you to the
   Metrolist team for their work. If Metrolist is on your computer, Turtle copies its library,
   settings and sign-in into its own folder on first start and leaves the originals alone.
-- The Mac and Linux builds aren't signed. On a Mac, right-click the app and choose Open the first
-  time.
+- The Mac and Linux builds aren't signed, and nobody has run them on a real Mac or Linux PC yet. On
+  a Mac, right-click the app and choose Open the first time.
 - The iPhone and iPad build has only been run in Apple's simulator so far.
 - If you had a Turtle test build on Android, its history doesn't carry over, because the app id
   changed (`turtle/docs/release.md` has the details).

@@ -31,11 +31,19 @@ How the values reach the apps:
    `nightly` specially, so none of upstream's workflows may run here. They are deleted and listed in
    `turtle/upstream-removed.txt`, and `turtle/scripts/prune-upstream.sh` removes them again after
    an upstream merge, new ones included (`turtle/FORK.md`).
-2. **Create the Android signing key offline**, never on a CI runner:
+2. **Make the signing key, pin it and set its secrets** in one go, on your own computer (never a CI
+   runner), from the repository root in Git Bash or any bash, with `gh` signed in:
    ```
-   keytool -genkeypair -v -keystore turtle-release.jks -alias turtle -keyalg RSA -keysize 4096 -validity 36500
+   bash turtle/scripts/setup-release-signing.sh
    ```
-3. **Add repository secrets** (Settings, Secrets and variables, Actions):
+   It asks for a password (twice), makes `~/turtle-release-keys/turtle-release.jks` (RSA 4096, 100
+   years, alias `turtle`; pass another path as the first argument), writes the certificate's SHA-256
+   to `turtle/release/signing-cert.sha256` and sets `TURTLE_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
+   `KEY_PASSWORD` and `KEY_ALIAS`. The password goes to keytool and gh through the environment and
+   stdin, never a command line or a file. Run again with the same file, it reuses the key. Then
+   commit the pin and keep two copies of the key and password (below). Steps 3 and 4 say what it
+   does, for doing it by hand.
+3. **Repository secrets** (Settings, Secrets and variables, Actions):
    - `TURTLE_KEYSTORE_BASE64`: `base64 -w0 turtle-release.jks`
    - `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`
    - Optional: `LASTFM_API_KEY`, `LASTFM_SECRET`, `LYPRIO_BASE_URL`, `LYPRIO_HMAC_KEY`. Without them
@@ -247,14 +255,15 @@ releases are never offered as a Turtle update. Each copy is logged in
 
 ### Crash reporting (Sentry)
 
-Off by default, and a user who turns it on reports to **Metrolist's** Sentry project with upstream's
-DSN. Shell's Privacy page shows upstream's switch, so the choice can be withdrawn, with a Turtle
-description that names Metrolist's Sentry project as the receiver. The Windows migration no longer
-carries over the opt-in: it drops `sentryEnabled` and `desktopPendingOnboardingSentryConsent` from the
-copied settings. Listeners migrated before that keep their copied choice and can turn it off there.
-The first-run consent page is still upstream's and reads "Help improve Turtle" without naming
-Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry project needs its own DSN
-(two upstream lines) and is a separate owner decision. What Turtle sends where is in
+Off in every Turtle build (owner decision, 6 Dec 2026). Upstream reports to **Metrolist's** Sentry
+project with its own DSN, so behavior patch #86 makes `isCrashReportingAvailable()` return false.
+Every upstream path asks it first: Sentry never starts (and `Sentry.close()` runs for anyone who
+opted in on an earlier build), playback errors are not reported, and the first-run consent page and
+the Privacy switch are not shown, on Android, desktop and iOS. The Windows migration also drops
+`sentryEnabled` and `desktopPendingOnboardingSentryConsent` from the copied settings. Shell's
+description for the switch (`shell_set_crash_reports_body`) stays for when it comes back. To give
+Turtle its own Sentry project later: make the project, put its DSN in place of upstream's (two upstream
+lines) and remove patch #86. What Turtle sends where is in
 [Turtle's privacy policy](privacy.md).
 
 ### The website
