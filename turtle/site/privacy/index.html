@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Turtle</title>
+<meta name="description" content="What Turtle keeps on your device, what goes over the network, who receives it, and how to stop each thing.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="canonical" href="https://dhawal.org/turtle/privacy/">
+<link rel="icon" href="../icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Privacy · Turtle">
+<meta property="og:description" content="What Turtle keeps on your device, what goes over the network, and how to stop each thing.">
+<meta property="og:url" content="https://dhawal.org/turtle/privacy/">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+
+<header class="edge">
+  <div class="bar">
+    <a class="mark tag" href="../"><img src="../icon.png" alt="" width="28" height="28">Turtle</a>
+    <nav class="pills" aria-label="Main">
+      <a href="../#download">Download</a>
+      <a href="./" aria-current="page">Privacy</a>
+      <a href="https://github.com/dhawal-ss/turtle-player">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="edge doc">
+
+<aside>
+  <h1 class="shout">Privacy</h1>
+  <p>Last changed 5 December 2026. This covers Turtle on Android, Android TV, iPhone and iPad, Windows, macOS and Linux.</p>
+  <svg class="shell" viewBox="8 29 84 42" aria-hidden="true" focusable="false"><defs><pattern id="half-s" width="1.6" height="1.6" patternUnits="userSpaceOnUse"><rect width="1.6" height="1.6" fill="#d4f55a"/><circle cx=".8" cy=".8" r=".24" fill="#0b0b0c" fill-opacity=".5"/></pattern></defs><path fill="url(#half-s)" d="M16,56a26,26 0 0 1 52,0v1a3,3 0 0 1 -3,3H19a3,3 0 0 1 -3,-3z"/><circle fill="#d4f55a" cx="77" cy="53.5" r="6.5"/><path fill="#d4f55a" fill-opacity=".3" d="M11,65.5H89a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/><path fill="#d4f55a" d="M11,65.5H45a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/></svg>
+</aside>
+
+<div class="body">
+
+<div class="short">
+  <p class="tag">The short version</p>
+  <ul>
+    <li>Turtle has no server. I get nothing from your copy of the app: no account, no analytics, no listening data.</li>
+    <li>What Turtle learns from your listening (for Infinity Mix, Steer, Your listening and the mixes on Home) never leaves your device.</li>
+    <li>Turtle does talk to other services to play music: YouTube Music above all, lyrics providers, and GitHub to check for updates. Each one is listed below, with what is sent and how to stop it.</li>
+    <li>Crash reports are off unless you turn them on. If you do, they go to the Sentry project run by the developers of Metrolist, the app Turtle is forked from. They don't come to me.</li>
+  </ul>
+</div>
+
+<h2 id="stays">What stays on your device</h2>
+<ul>
+  <li><b>Turtle's database (<code>turtle.db</code>).</b> Every play with its time, whether you skipped or finished it, likes, Not interested and Never play, your taste profile, what Turtle learns from radio pages about which songs go together, your artist picks, saved shelves and the state of Infinity Mix. On Android and iOS it is in the app's private data. On desktop it is in Turtle's data folder: <code>%LOCALAPPDATA%\TurtlePlayer</code> on Windows, <code>~/.turtleplayer</code> on macOS and Linux.</li>
+  <li><b>The library database.</b> Your library, playlists, downloads and the player's own play history, in the same places.</li>
+  <li><b>The Android drive log.</b> <code>files/turtle-drive.log</code> and <code>turtle-drive.1.log</code> in the app's private data, together at most about 6 MB, with the oldest part deleted as it grows. It records playback events and device signals (screen on or off, charging, Bluetooth and audio devices, network, and why the app last closed) so playback problems in the car can be diagnosed. It is never sent anywhere; you would have to copy it off the phone yourself. Other platforms have no drive log.</li>
+  <li><b>The desktop migration log.</b> If Metrolist was already on the computer, Turtle copies its library, settings and sign-in into its own folder on first start. <code>data-migration.log</code> in Turtle's data folder records which folders were copied, not what was in them.</li>
+</ul>
+<p>Turtle's database is not part of the app's backup (Settings, Backup and restore), so a backup file you make or share holds none of it.</p>
+
+<h2 id="controls">Your controls</h2>
+<ul>
+  <li><b>Pause listening history</b> (Settings, Privacy): songs you play are not recorded or used to learn your taste. Likes, playlist adds and Not interested still count, because you chose them.</li>
+  <li><b>Clear listening history</b> (Settings, Privacy): deletes every play Turtle has stored, imported history included.</li>
+  <li><b>Remove from your listening</b> (Your listening): deletes one song's plays.</li>
+  <li><b>Reset taste</b> (Settings, Recommendations): recommendations start over from your next play. Nothing is deleted, so you can undo it.</li>
+  <li><b>Not interested</b> and <b>Never play</b> (song menus): keep a song or artist out of your mixes and radio.</li>
+  <li><b>Uninstall</b> (Android, iPhone, iPad) or <b>delete Turtle's data folder</b> (desktop) removes everything listed above.</li>
+</ul>
+<p>Exporting and importing Turtle's own data are not available yet.</p>
+
+<h2 id="leaves">What leaves your device, and where it goes</h2>
+<p>The tag on each one is how it starts out: on, or off until you turn it on.</p>
+
+<div class="out">
+
+  <article>
+    <header><h3>YouTube and Google</h3><span class="state on">On</span></header>
+    <dl>
+      <dt>Sent</dt><dd>Your searches and search suggestions; requests for Home, Explore and Browse pages, artists, albums and playlists; the audio and artwork you play; your Google sign-in cookies when you are signed in. Turtle also asks YouTube for radio and related songs, seeded by songs you play, to build its mixes and radio. Hosts: <code>music.youtube.com</code>, <code>googlevideo.com</code>, <code>ytimg.com</code>.</dd>
+      <dt>When</dt><dd>Whenever you use the app. Turtle plays music from YouTube Music.</dd>
+      <dt>Stop it</dt><dd>Sign out of your Google account in the app to stop sending it. Without YouTube the app cannot play streamed music.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Lyrics providers</h3><span class="state on">On</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The song's title, artist, album, length and YouTube video id, to Lyprio, BetterLyrics (<code>boidu.dev</code>), lrc.red, Unison, LRCLIB, KuGou, SimpMusic (for music videos) and YouTube. Paxsenix is off unless you turn it on.</dd>
+      <dt>When</dt><dd>When lyrics are shown or fetched for the playing song.</dd>
+      <dt>Stop it</dt><dd>Settings, Lyrics, Lyrics sources: switch off any provider.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>GitHub, for the update check</h3><span class="state on">On</span></header>
+    <dl>
+      <dt>Sent</dt><dd>A request to <code>api.github.com/repos/dhawal-ss/turtle-player</code> for Turtle's releases. Nothing about you is in it, but GitHub sees your IP address and the app's user agent, as with any web request. Updates download from <code>github.com</code>.</dd>
+      <dt>When</dt><dd>When the app checks for updates, usually when it starts.</dd>
+      <dt>Stop it</dt><dd>There is no switch for it in Turtle's settings yet. Block the app's network access to stop it.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Project Gutenberg</h3><span class="state on">On</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The title of the audiobook, as a search of its catalogue, and a request for that book's text, to <code>gutenberg.org</code>, a free library of books out of copyright. Nothing about you is in it, but Project Gutenberg sees your IP address, as with any web request.</dd>
+      <dt>When</dt><dd>Only when you open Read along on an audiobook.</dd>
+      <dt>Stop it</dt><dd>There is no switch yet. Don't open Read along.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Crash reports</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>Crashes, errors, performance data and playback details, such as which track was playing, to a Sentry project run by Metrolist's developers. Sign-in details are removed first.</dd>
+      <dt>When</dt><dd>When something goes wrong, only if you turned crash reports on.</dd>
+      <dt>Stop it</dt><dd>Settings, Privacy: turn crash reports off.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>AI lyric translation</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The lyric text to translate, to the service you pick: OpenRouter, OpenAI, Anthropic, Google, DeepL, Google Translate and others you add.</dd>
+      <dt>When</dt><dd>Only after you set up translation, with your own key where the service needs one.</dd>
+      <dt>Stop it</dt><dd>Settings, Lyrics: turn translation off.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Last.fm and ListenBrainz</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>What you play, with times (scrobbles).</dd>
+      <dt>When</dt><dd>Only after you sign in to them.</dd>
+      <dt>Stop it</dt><dd>Settings, Integrations: sign out or turn scrobbling off.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Discord Rich Presence</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The song you are playing, shown on your Discord profile.</dd>
+      <dt>When</dt><dd>Only after you connect Discord.</dd>
+      <dt>Stop it</dt><dd>Settings, Integrations: turn it off.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>SponsorBlock</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The video id of what you play, to <code>sponsor.ajay.app</code>, to skip marked segments.</dd>
+      <dt>When</dt><dd>Only if you turn it on.</dd>
+      <dt>Stop it</dt><dd>Turn it off where you turned it on.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Animated artwork and artist images</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The song or artist you are looking at, to YouTube, Spotify canvas or Apple Music.</dd>
+      <dt>When</dt><dd>Only if you turn them on.</dd>
+      <dt>Stop it</dt><dd>Turn them off where you turned them on.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Deezer and Spotify playlist import</h3><span class="state">Off</span></header>
+    <dl>
+      <dt>Sent</dt><dd>The playlist you import; for Spotify, your Spotify session while the import runs.</dd>
+      <dt>When</dt><dd>Only while you use the importer.</dd>
+      <dt>Stop it</dt><dd>Don't use it. Turtle forgets the stored Spotify session at every start.</dd>
+    </dl>
+  </article>
+
+  <article>
+    <header><h3>Return YouTube Dislike</h3><span class="state">Blocked</span></header>
+    <dl>
+      <dt>Sent</dt><dd>Nothing. The song Details sheet would send <code>returnyoutubedislikeapi.com</code> the id of the song you are looking at, to show like and dislike counts. It has no setting, so Turtle stops the request before it leaves the device and the counts are not shown.</dd>
+      <dt>When</dt><dd>Never.</dd>
+      <dt>Stop it</dt><dd>Nothing to do.</dd>
+    </dl>
+  </article>
+
+</div>
+
+<h2 id="network">On your own network</h2>
+<p><b>Device Connect and casting</b> talk to devices on your own network only.</p>
+<p><b>Signing a TV in from your phone</b> sends your YouTube sign-in (the same cookies the phone itself uses) from the phone to the TV, across your own network and nowhere else. It is sealed so that only the TV whose code you scanned can read it. It happens only when you scan the code on the TV, see the same four digits on both screens, and press Sign in the TV on the phone; Cancel sends nothing. The TV then has YouTube confirm the sign-in, as it would for one typed on the TV. While its code is on screen, ten minutes at most, the TV answers one port on your network; the page it serves there holds nothing about you. Android 17 asks before Turtle on the phone may reach devices on your network, and Turtle asks for that only at this step.</p>
+<p><b>Car lights and silent updates</b> are two Android features that are off until you turn them on. Both add entries to the list of permissions Android shows for the app. Car lights sends colours taken from the playing song's artwork to a Bluetooth light controller in your car, and looks for that controller with a Bluetooth scan; on Android 11 and older, Android only allows such a scan with the location permission, and Turtle does not read your location. Installing updates without a prompt uses Android's own permission for that, or root or Shizuku if you choose one of them; the update still comes from Turtle's GitHub releases.</p>
+<p>Turtle never sends its listening history, taste profile or drive log to anyone.</p>
+
+<h2 id="keys">Sign-in details and keys</h2>
+<p>Your YouTube sign-in, Last.fm, ListenBrainz and Discord sessions, translation API keys and the Spotify session are stored on the device, encrypted where the platform allows: Android's Keystore on Android, Windows' per-user encryption on Windows, the Keychain on macOS, iPhone and iPad, and the Secret Service on Linux. They are sent only to the service they belong to.</p>
+
+<h2 id="delete">Deleting your data</h2>
+<ul>
+  <li>Turtle's listening history: Settings, Privacy, Clear listening history.</li>
+  <li>Everything on the device: uninstall on Android, iPhone or iPad, or delete Turtle's data folder on desktop (<code>%LOCALAPPDATA%\TurtlePlayer</code>, or <code>~/.turtleplayer</code>).</li>
+  <li>What other services hold (your YouTube history, scrobbles, crash reports you chose to send) is kept by them under their own policies; delete it with them.</li>
+</ul>
+
+<h2 id="changes">Changes and questions</h2>
+<p>Every change to this policy is in <a href="https://github.com/dhawal-ss/turtle-player/commits/main/turtle/docs/privacy.md">the file's history on GitHub</a>. Questions go in the <a href="https://github.com/dhawal-ss/turtle-player/issues">repository's issues</a>.</p>
+
+</div>
+
+</main>
+
+<footer>
+  <div class="edge row">
+    <p>Turtle is a fork of <a href="https://github.com/MetrolistGroup/Metrolist">Metrolist</a>. Thank you to the Metrolist team for their work. GPL-3.0.</p>
+    <nav aria-label="Footer">
+      <a href="../">Turtle</a>
+      <a href="https://github.com/dhawal-ss/turtle-player">GitHub</a>
+      <a href="https://github.com/dhawal-ss/turtle-player/releases">Releases</a>
+      <a href="/">dhawal.org</a>
+    </nav>
+  </div>
+  <div class="dome" aria-hidden="true"></div>
+</footer>
+
+</body>
+</html>
