@@ -5,6 +5,7 @@ import com.metrolist.shared.network.createHttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,18 +52,33 @@ internal object GutenbergText {
     private const val TRIED = 3
     private const val KEPT = 2
 
-    internal var http: suspend (url: String, limit: Int) -> String? = ::get
+    /** What the library answered for one address. */
+    sealed interface Answer {
+        class Body(val text: String) : Answer
+
+        /** It has no such file (404 or 410): an answer, not an outage. */
+        data object Missing : Answer
+
+        /** No usable answer: the connection failed, the file was too large, or another error. */
+        data object Failed : Answer
+    }
+
+    internal var http: suspend (url: String, limit: Int) -> Answer = ::get
 
     private val client by lazy { createHttpClient() }
     private val lock = Mutex()
     private val kept = LinkedHashMap<Int, Book>()
 
-    private suspend fun get(url: String, limit: Int): String? {
+    private suspend fun get(url: String, limit: Int): Answer {
         // A connection that drops is tried once more; an answer that is not the file is final.
         repeat(2) {
             try {
                 return client.prepareGet(url) { header(HttpHeaders.UserAgent, AGENT) }.execute { response ->
-                    if (response.status.isSuccess()) response.bodyAsTextLimited(limit) else null
+                    when {
+                        response.status == HttpStatusCode.NotFound || response.status == HttpStatusCode.Gone -> Answer.Missing
+                        response.status.isSuccess() -> response.bodyAsTextLimited(limit)?.let(Answer::Body) ?: Answer.Failed
+                        else -> Answer.Failed
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -70,7 +86,7 @@ internal object GutenbergText {
                 // Try again, then give up.
             }
         }
-        return null
+        return Answer.Failed
     }
 
     /**
@@ -81,17 +97,22 @@ internal object GutenbergText {
     suspend fun reading(title: String, artist: String?, cues: List<TurtleTranscript.Cue>, language: String): Found {
         val wanted = titleWords(title)
         if (wanted.isEmpty()) return Found.None
-        val feed = http(SEARCH + wanted.joinToString("+"), FEED_LIMIT) ?: return Found.Unreachable
+        val feed = (http(SEARCH + wanted.joinToString("+"), FEED_LIMIT) as? Answer.Body)?.text ?: return Found.Unreachable
         val upload = (words(title) + words(artist.orEmpty())).toSet()
         var unreachable = false
         for (candidate in candidates(entries(feed), wanted, upload).take(TRIED)) {
             // Without captions the author's name is the only other evidence, so there is nothing to download for.
             if (cues.isEmpty() && !candidate.namesAuthor) continue
-            val book = book(candidate.entry.id)
-            if (book == null) {
-                unreachable = true
-                continue
-            }
+            val book =
+                when (val loaded = book(candidate.entry.id)) {
+                    is Loaded.Read -> loaded.book
+                    // A catalogue entry with no plain text (an audio-only one, say) is no text, not an outage.
+                    Loaded.Missing -> continue
+                    Loaded.Failed -> {
+                        unreachable = true
+                        continue
+                    }
+                }
             if (cues.isNotEmpty()) {
                 val lines = withContext(Dispatchers.Default) { BookAlign.align(book.passages, cues) }
                 if (lines != null) return Found.Text(ReadAlongText(lines, fromBook = true, follows = true))
@@ -102,17 +123,31 @@ internal object GutenbergText {
         return if (unreachable) Found.Unreachable else Found.None
     }
 
-    private suspend fun book(id: Int): Book? {
-        lock.withLock { kept[id] }?.let { return it }
+    private sealed interface Loaded {
+        class Read(val book: Book) : Loaded
+
+        /** The library has no plain-text file for it, or one with no text in it. */
+        data object Missing : Loaded
+
+        data object Failed : Loaded
+    }
+
+    private suspend fun book(id: Int): Loaded {
+        lock.withLock { kept[id] }?.let { return Loaded.Read(it) }
         // The file itself: the catalogue's own link (/ebooks/<id>.txt.utf-8) redirects to plain http, which is not followed.
-        val raw = http("https://www.gutenberg.org/cache/epub/$id/pg$id.txt", TEXT_LIMIT) ?: return null
+        val raw =
+            when (val answer = http("https://www.gutenberg.org/cache/epub/$id/pg$id.txt", TEXT_LIMIT)) {
+                is Answer.Body -> answer.text
+                Answer.Missing -> return Loaded.Missing
+                Answer.Failed -> return Loaded.Failed
+            }
         val book = withContext(Dispatchers.Default) { Book(id, language(raw), passages(raw)) }
-        if (book.passages.isEmpty()) return null
+        if (book.passages.isEmpty()) return Loaded.Missing
         lock.withLock {
             kept[id] = book
             while (kept.size > KEPT) kept.remove(kept.keys.first())
         }
-        return book
+        return Loaded.Read(book)
     }
 
     // ---- The catalogue ----

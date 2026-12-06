@@ -3,8 +3,11 @@ package app.turtleplayer.bridge
 import com.metrolist.shared.api.lyrics.YouTubeLyricsApi
 import com.metrolist.shared.state.GlobalYouTube
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,6 +36,12 @@ object TurtleTranscript {
     internal var language: () -> String = { GlobalYouTube.innerTube.locale.hl }
 
     internal var bookText: suspend (title: String, artist: String?, cues: List<Cue>, language: String) -> GutenbergText.Found = GutenbergText::reading
+
+    /**
+     * Where caption files are parsed and joined into passages. A long reading's file is up to 4 MiB,
+     * tens of thousands of cues, and Shell asks from a composition's effect on the UI thread.
+     */
+    internal var parsing: CoroutineDispatcher = Dispatchers.Default
 
     private const val KEPT = 3
     private val lock = Mutex()
@@ -69,7 +78,7 @@ object TurtleTranscript {
                 GutenbergText.Found.None -> Unit
             }
         }
-        return ReadAlongText(passages(cues), fromBook = false, follows = true)
+        return ReadAlongText(withContext(parsing) { passages(cues) }, fromBook = false, follows = true)
     }
 
     /** The caption cues of [videoId]: empty when the upload has none, null when they could not be fetched. */
@@ -79,7 +88,7 @@ object TurtleTranscript {
             val tracks = captionTracks(api.player(videoId))
             val url = pick(tracks, language())?.let(::compactUrl)
             // A listed track that comes back with no cues was not delivered, which is a failure, not "no captions".
-            if (url == null) emptyList() else cues(api.getText(url)).ifEmpty { null }
+            if (url == null) emptyList() else api.getText(url).let { xml -> withContext(parsing) { cues(xml) } }.ifEmpty { null }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -129,8 +138,11 @@ object TurtleTranscript {
     private val ENTITY = Regex("""&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,6});""")
     private val SOUND_ONLY = Regex("""^[\[(][^\])]*[\])]$""")
 
+    // Compiled once: a long reading has tens of thousands of cues, two attributes each.
+    private val ATTRIBUTES = listOf("start", "dur", "t", "d").associateWith { Regex("""\b$it="([0-9.]+)"""") }
+
     private fun attribute(attributes: String, name: String): Double? =
-        Regex("""\b$name="([0-9.]+)"""").find(attributes)?.groupValues?.get(1)?.toDoubleOrNull()
+        ATTRIBUTES.getValue(name).find(attributes)?.groupValues?.get(1)?.toDoubleOrNull()
 
     /** The cues of a caption file, in order; sound notes such as "[Music]" are dropped. */
     internal fun cues(xml: String): List<Cue> {

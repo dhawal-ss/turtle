@@ -18,12 +18,14 @@ class TurtleTranscriptTest {
     private val realApi = TurtleTranscript.api
     private val realLanguage = TurtleTranscript.language
     private val realBookText = TurtleTranscript.bookText
+    private val realParsing = TurtleTranscript.parsing
 
     @AfterTest
     fun tearDown() {
         TurtleTranscript.api = realApi
         TurtleTranscript.language = realLanguage
         TurtleTranscript.bookText = realBookText
+        TurtleTranscript.parsing = realParsing
     }
 
     @Test
@@ -166,5 +168,27 @@ universally acknowledged,</text>
         // Nor is a listed track that arrives empty: the captions exist and were not delivered.
         TurtleTranscript.api = { FakeApi(player("""{"baseUrl":"https://x/tt?v=book4","languageCode":"en","kind":"asr"}""")) { "" } }
         assertNull(TurtleTranscript.lines("book4"))
+    }
+
+    @Test
+    fun captionsAreParsedOffTheCallersThread() = runBlocking<Unit> {
+        // Shell asks from the UI thread: the caption file and its passages are worked through on [TurtleTranscript.parsing].
+        val handed = java.util.concurrent.atomic.AtomicInteger()
+        TurtleTranscript.parsing =
+            object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    handed.incrementAndGet()
+                    kotlinx.coroutines.Dispatchers.Default.dispatch(context, block)
+                }
+            }
+        TurtleTranscript.language = { "en" }
+        TurtleTranscript.api = {
+            FakeApi(player("""{"baseUrl":"https://x/tt?v=off1","languageCode":"en","kind":"asr"}""")) {
+                """<transcript><text start="0" dur="2">Chapter one.</text><text start="2" dur="2">It begins.</text></transcript>"""
+            }
+        }
+        val lines = assertNotNull(TurtleTranscript.lines("off1"))
+        assertEquals("Chapter one. It begins.", lines.joinToString(" ") { it.text })
+        assertTrue(handed.get() >= 2, "both the cues and the passages are handed to the parsing dispatcher (${handed.get()})")
     }
 }
