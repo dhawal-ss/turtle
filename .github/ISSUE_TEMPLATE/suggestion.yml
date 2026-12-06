@@ -1,47 +1,34 @@
-name: Suggest an improvement
-description: Suggest a feature or improvement for Metrolist
+name: Suggest something
+description: A feature or a change you'd like to see in Turtle
 labels: [enhancement]
 body:
-  - type: markdown
+  - type: textarea
+    id: idea
     attributes:
-      value: |
-        Writing this with an LLM? Check [rejected features](https://github.com/MetrolistGroup/Metrolist/blob/main/AGENTS.md#rejected-features) and existing issues first, apply [unslop](https://github.com/MetrolistGroup/Metrolist/blob/main/skills/unslop/SKILL.md) to the text and keep it short.
-  - type: checkboxes
-    id: checklist
-    attributes:
-      label: Checklist
-      description: Issues that skip these checks or duplicate an existing issue are closed without a response.
-      options:
-        - label: This is not already available in the [latest release](https://github.com/MetrolistGroup/Metrolist/releases).
-          required: true
-        - label: I searched open and closed issues and found no duplicate.
-          required: true
-        - label: This issue contains only one suggestion.
-          required: true
-        - label: The title describes the suggestion.
-          required: true
-        - label: This issue is written in English.
-          required: true
+      label: The idea
+      description: What you'd like, and what you're trying to do when you miss it.
+    validations:
+      required: true
   - type: dropdown
-    id: device
+    id: platform
     attributes:
-      label: Device
+      label: Where
+      description: Leave empty if it applies everywhere.
       multiple: true
       options:
-        - Android
-        - Android Auto
+        - Android phone or tablet
         - Android TV
+        - Android Auto
         - Windows
         - macOS
         - Linux
-  - type: input
-    id: version
-    attributes:
-      label: Version
-  - type: textarea
-    id: suggestion
-    attributes:
-      label: Suggestion
-      description: Describe what you would like to change. You can drag and drop files, screenshots, or videos here.
+        - iPhone or iPad
     validations:
-      required: true
+      required: false
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Want to build it?
+      options:
+        - label: I'd like to work on this myself
+          required: false

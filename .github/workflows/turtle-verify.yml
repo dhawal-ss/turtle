@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
       - name: Hook guard self-test
         run: bash turtle/scripts/test-check-hooks.sh
-      - name: Upstream edits must be logged in turtle/HOOKS.md
+      - name: Upstream edits are logged in turtle/HOOKS.md
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -34,14 +34,21 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT" == pull_request ]]; then
-            base="origin/$BASE_REF"
-          else
-            base="$BEFORE"
-            # A new branch (all zeros), a manual run (empty) or a force push (lost commit) has no usable before.
-            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-              echo "::warning::No usable push base ('$base'); checking the last commit only."
-              base="HEAD^"
+            # On a pull request this is a note for the maintainer, not a gate: contributors may change
+            # upstream files, and the ledger entry is written when the PR is merged (CONTRIBUTING.md).
+            if out=$(bash turtle/scripts/check-hooks.sh "origin/$BASE_REF"); then
+              echo "$out"
+            else
+              files=$(echo "$out" | grep -v '^::error::' | paste -sd ' ' -)
+              echo "::notice title=Upstream files changed::This PR changes files Turtle shares with upstream: $files. That is fine. The maintainer adds them to turtle/HOOKS.md when merging."
             fi
+            exit 0
+          fi
+          base="$BEFORE"
+          # A new branch (all zeros), a manual run (empty) or a force push (lost commit) has no usable before.
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "::warning::No usable push base ('$base'); checking the last commit only."
+            base="HEAD^"
           fi
           bash turtle/scripts/check-hooks.sh "$base"
 

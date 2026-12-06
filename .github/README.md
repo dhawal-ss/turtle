@@ -143,8 +143,11 @@ turtle/
   HOOKS.md   every line changed in an upstream file, and why
 ```
 
-The rule that keeps upstream merges painless: features go in `turtle/`, and an upstream file only
-ever gets a one-line call into our code, written down in `HOOKS.md`.
+What keeps upstream merges painless: features go in `turtle/`, and an upstream file ideally gets
+just a one-line call into our code, written down in `HOOKS.md`.
+
+Want to send a change? [CONTRIBUTING.md](CONTRIBUTING.md) has the build steps, what the checks
+mean, and what happens to a pull request. Pull requests are welcome.
 
 To build it you need JDK 25 and, for the Android app, the Android SDK.
 
