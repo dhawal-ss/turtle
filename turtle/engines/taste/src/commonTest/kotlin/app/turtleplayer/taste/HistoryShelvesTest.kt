@@ -2,6 +2,7 @@ package app.turtleplayer.taste
 
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.DAY_MS
+import app.turtleplayer.core.HOUR_MS
 import app.turtleplayer.core.MINUTE_MS
 import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
@@ -487,6 +488,23 @@ class HistoryShelvesTest {
         // Saved songs are not news: Weekly Discovery never offers them.
         val savedKeys = liked.map { it.key }.toSet()
         assertTrue(shelves.filter { it.kind == ShelfKind.WEEKLY_DISCOVERY }.flatMap { it.items }.none { it.key in savedKeys })
+    }
+
+    @Test
+    fun aLikeNeverPlayedHereDoesNotSeedBecauseYouLiked() = runTest {
+        // A first sign-in: the account's old likes all arrive dated today.
+        val liked = user.likedGenres.flatMap { world.tracksOfGenre(it) }.take(40)
+        val engine = engine(events = emptyList())
+        engine.setSavedTracks(liked.map { SavedTrack(it, SavedKind.LIKED, clock.now) })
+        assertTrue(engine.homeShelves().none { it.kind == ShelfKind.MORE_LIKE }, "an imported like is not a recent one")
+
+        // Once one of them is played and liked here, it can seed the row.
+        val played = liked.first()
+        val play = history.first { it.isFinished }.copy(track = played, startedAtMs = clock.now - HOUR_MS, liked = true, replayed = false)
+        val withPlay = engine(events = listOf(play))
+        withPlay.setSavedTracks(liked.map { SavedTrack(it, SavedKind.LIKED, clock.now) })
+        val row = withPlay.homeShelves().single { it.kind == ShelfKind.MORE_LIKE }
+        assertEquals(played.key, (row.reason as? Reason.BecauseYouLiked)?.track ?: (row.reason as? Reason.BecauseYouListened)?.track)
     }
 
     @Test
