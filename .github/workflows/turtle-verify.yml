@@ -62,7 +62,7 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - name: Engine tests, search golden set and recommendation offline replay
-        run: ./gradlew -p turtle/engines check --console=plain
+        run: bash turtle/scripts/ci-gradle.sh -p turtle/engines check --console=plain
       - name: Test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -104,7 +104,7 @@ jobs:
             -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:+UseParallelGC -Dfile.encoding=UTF-8"
         run: |
           set -euo pipefail
-          ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest :desktopApp:compileKotlinJvm \
+          bash turtle/scripts/ci-gradle.sh :turtle-bridge:desktopTest :turtle-ui:desktopTest :desktopApp:compileKotlinJvm \
             --no-daemon --console=plain -Pmetrolist.sourceRevision=
       # Turtle's own log lines from the test classes that failed, so the reason is in the job's log.
       - name: What the failed tests logged
@@ -150,5 +150,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew :androidApp:compileDebugKotlin --no-daemon --console=plain -Pmetrolist.sourceRevision= \
+          bash turtle/scripts/ci-gradle.sh :androidApp:compileDebugKotlin --no-daemon --console=plain -Pmetrolist.sourceRevision= \
             "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
