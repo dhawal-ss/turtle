@@ -116,7 +116,7 @@ class GutenbergTextTest {
         val asked = mutableListOf<String>()
         GutenbergText.http = { url, _ ->
             asked += url
-            if ("search.opds" in url) feed(entry(158, "Emma", "Jane Austen")) else file
+            GutenbergText.Answer.Body(if ("search.opds" in url) feed(entry(158, "Emma", "Jane Austen")) else file)
         }
         val named = GutenbergText.reading("Emma by Jane Austen | Full Audiobook", "Some Channel", emptyList(), "en")
         val text = assertIs<GutenbergText.Found.Text>(named).text
@@ -130,7 +130,7 @@ class GutenbergTextTest {
         assertEquals(1, asked.size, "and nothing is downloaded for it")
         assertEquals(GutenbergText.Found.None, GutenbergText.reading("Emma by Jane Austen", null, emptyList(), "fr"), "an English text is not a French reading's")
 
-        GutenbergText.http = { _, _ -> null }
+        GutenbergText.http = { _, _ -> GutenbergText.Answer.Failed }
         assertEquals(GutenbergText.Found.Unreachable, GutenbergText.reading("Emma by Jane Austen", null, emptyList(), "en"))
         assertEquals(GutenbergText.Found.None, GutenbergText.reading("Full Audiobook", null, emptyList(), "en"), "no title, no search")
     }
@@ -139,7 +139,7 @@ class GutenbergTextTest {
     fun withCaptionsTheTextMustBeTheReading() = runBlocking<Unit> {
         val story = List(40) { "Passage $it tells of the ${listOf("river", "garden", "captain", "winter", "lantern")[it % 5]} number $it and what came of it afterwards in the year ${1800 + it * 3}." }
         val text = "Language: English\n\n*** START OF THE PROJECT GUTENBERG EBOOK TALES ***\n\n" + story.joinToString("\n\n") + "\n\n*** END OF THE PROJECT GUTENBERG EBOOK TALES ***\n"
-        GutenbergText.http = { url, _ -> if ("search.opds" in url) feed(entry(7, "Tales", "A. Writer")) else text }
+        GutenbergText.http = { url, _ -> GutenbergText.Answer.Body(if ("search.opds" in url) feed(entry(7, "Tales", "A. Writer")) else text) }
         val words = story.joinToString(" ").lowercase().replace(Regex("[^a-z0-9 ]"), "").split(' ')
         val cues = words.chunked(8).mapIndexed { index, chunk -> TurtleTranscript.Cue(index * 3_000L, index * 3_000L + 3_000L, chunk.joinToString(" ")) }
 
@@ -150,5 +150,17 @@ class GutenbergTextTest {
 
         val other = List(60) { TurtleTranscript.Cue(it * 3_000L, it * 3_000L + 3_000L, "something else entirely is being said here number $it") }
         assertEquals(GutenbergText.Found.None, GutenbergText.reading("Tales [Full Audiobook]", null, other, "en"), "captions that are not this text keep their own words")
+    }
+
+    @Test
+    fun aBookWithNoTextFileIsNoTextNotAnOutage() = runBlocking<Unit> {
+        // The catalogue lists the book, but its plain-text file is not there (404): nothing to read,
+        // which Read along shows as "No text for this one", not as a load to try again.
+        GutenbergText.http = { url, _ -> if ("search.opds" in url) GutenbergText.Answer.Body(feed(entry(9001, "Ivanhoe", "Walter Scott"))) else GutenbergText.Answer.Missing }
+        assertEquals(GutenbergText.Found.None, GutenbergText.reading("Ivanhoe by Walter Scott", null, emptyList(), "en"))
+
+        // The same book when the file does not arrive is an outage.
+        GutenbergText.http = { url, _ -> if ("search.opds" in url) GutenbergText.Answer.Body(feed(entry(9002, "Rob Roy", "Walter Scott"))) else GutenbergText.Answer.Failed }
+        assertEquals(GutenbergText.Found.Unreachable, GutenbergText.reading("Rob Roy by Walter Scott", null, emptyList(), "en"))
     }
 }
