@@ -124,7 +124,7 @@ to build before publishing, or say in the release notes that it's missing.
 macOS packaging refuses a version that starts with 0. While Turtle is at 0.x the macOS jobs pass
 `--init-script turtle/scripts/mac-package-version.init.gradle`, which gives the bundle
 `1.<minor>.<patch>` and leaves the version the app shows and compares alone. `turtle-builds.yml`
-builds the same way; test build run 47631553257 (6 Dec 2026) built the arm64 DMG this way.
+builds the same way; test build run 47631553257 (6 Dec 2026) built both DMGs (arm64 and x64) this way.
 
 Drafts are invisible to the updaters (GitHub's unauthenticated releases API leaves them out), so
 nothing reaches users before step 6.
