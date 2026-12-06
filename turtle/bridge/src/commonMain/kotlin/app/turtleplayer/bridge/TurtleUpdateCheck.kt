@@ -17,9 +17,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlin.time.Clock
 
 /**
- * Whether a newer Turtle is out, for an app that cannot update itself: on an iPhone or iPad Turtle
- * is a file installed with a sideloading tool. (Android and desktop have upstream's updaters,
- * pointed at Turtle's releases by HOOKS.md #64 and #65.)
+ * Whether a newer Turtle is out. On an iPhone or iPad, which cannot update itself (Turtle is a file
+ * installed with a sideloading tool), it is offered with a link to the releases page. On Windows,
+ * macOS and Linux `TurtleSelfUpdate` downloads [Newer.asset] and installs it. (Android has
+ * upstream's updater, pointed at Turtle's releases by HOOKS.md #64.)
  *
  * It asks GitHub for Turtle's latest release, at most once an hour and only at start. A release
  * counts only when it is newer than the installed app and carries a file for this platform, so a
@@ -27,8 +28,39 @@ import kotlin.time.Clock
  * once. The request is the one `turtle/docs/privacy.md` lists as "GitHub (update check)".
  */
 object TurtleUpdateCheck {
-    /** A newer release: its version, and the page to get it from (always under [TurtleRelease.RELEASES_PAGE]). */
-    data class Newer(val version: String, val page: String)
+    /**
+     * A newer release: its version, the page to get it from (always under [TurtleRelease.RELEASES_PAGE]),
+     * and this platform's file in it.
+     */
+    data class Newer(val version: String, val page: String, val asset: Asset? = null)
+
+    /**
+     * One file of a release. [url] is always under [TurtleRelease.RELEASES_PAGE]`/download/`; [sha256] is
+     * GitHub's own digest of the upload (lower-case hex), or null when GitHub gave none.
+     */
+    data class Asset(val name: String, val url: String, val size: Long, val sha256: String?)
+
+    /** When Turtle last asked, and which version it last offered. */
+    interface Bookkeeping {
+        /** Whether the person wants to hear about updates at all. */
+        suspend fun wanted(): Boolean
+        suspend fun lastAttemptMs(): Long
+        suspend fun setLastAttemptMs(value: Long)
+        suspend fun announced(): String
+        suspend fun setAnnounced(version: String)
+    }
+
+    /**
+     * Upstream's update settings. Right where upstream's own updater is off (iOS); on desktop it
+     * shares them and would hide Turtle's offer, so desktop keeps its own.
+     */
+    object SettingsBookkeeping : Bookkeeping {
+        override suspend fun wanted() = Settings.shared.updateNotifications
+        override suspend fun lastAttemptMs() = Settings.shared.lastUpdateCheckAttemptTimestamp
+        override suspend fun setLastAttemptMs(value: Long) { Settings.shared.lastUpdateCheckAttemptTimestamp = value }
+        override suspend fun announced() = Settings.shared.lastNotifiedUpdateVersion
+        override suspend fun setAnnounced(version: String) { Settings.shared.lastNotifiedUpdateVersion = version }
+    }
 
     /** GitHub leaves drafts and prereleases out of `releases/latest`. */
     const val LATEST = "${TurtleRelease.RELEASES_API}/releases/latest"
@@ -57,32 +89,42 @@ object TurtleUpdateCheck {
         val latest = ReleaseVersion.parse(tag) ?: return null
         val mine = ReleaseVersion.parse(installed) ?: return null
         if (latest <= mine) return null
-        val files = (release["assets"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("name") }
-        if (files.none { it.endsWith(fileSuffix, ignoreCase = true) }) return null
+        val files = (release["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val file = files.firstOrNull { it.text("name")?.endsWith(fileSuffix, ignoreCase = true) == true } ?: return null
         val version = tag.removePrefix("v")
         if (version == announced) return null
         // Only Turtle's own releases are ever opened, whatever the answer says.
         val page = release.text("html_url")?.takeIf { it.startsWith("${TurtleRelease.RELEASES_PAGE}/") } ?: TurtleRelease.RELEASES_PAGE
-        return Newer(version, page)
+        return Newer(version, page, asset(file))
     }
+
+    /** The file, if it downloads from Turtle's own releases; anything else is never fetched. */
+    private fun asset(file: JsonObject): Asset? {
+        val name = file.text("name") ?: return null
+        val url = file.text("browser_download_url")?.takeIf { it.startsWith("${TurtleRelease.RELEASES_PAGE}/download/") } ?: return null
+        val size = (file["size"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val sha256 = file.text("digest")?.lowercase()?.removePrefix("sha256:")?.takeIf { SHA256.matches(it) }
+        return Asset(name, url, size, sha256)
+    }
+
+    private val SHA256 = Regex("[0-9a-f]{64}")
 
     /** Whether to ask now. A last try in the future (a clock set back) does not hold the next one off. */
     fun due(nowMs: Long, lastAttemptMs: Long): Boolean = lastAttemptMs !in 1..nowMs || nowMs - lastAttemptMs >= CHECK_INTERVAL_MS
 
     /** Asks GitHub when a check is due, and returns the release to offer, if any. Never throws for a failed request. */
-    suspend fun check(installed: String, fileSuffix: String): Newer? {
-        val settings = Settings.shared
-        if (!settings.updateNotifications) return null
+    suspend fun check(installed: String, fileSuffix: String, book: Bookkeeping = SettingsBookkeeping): Newer? {
+        if (!book.wanted()) return null
         val now = Clock.System.now().toEpochMilliseconds()
-        if (!due(now, settings.lastUpdateCheckAttemptTimestamp)) return null
-        settings.lastUpdateCheckAttemptTimestamp = now
+        if (!due(now, book.lastAttemptMs())) return null
+        book.setLastAttemptMs(now)
         val body = http(LATEST) ?: return null
-        return newer(body, installed, settings.lastNotifiedUpdateVersion, fileSuffix)
+        return newer(body, installed, book.announced(), fileSuffix)
     }
 
     /** The person has seen the offer for [version]; it is not made again. */
-    fun offered(version: String) {
-        Settings.shared.lastNotifiedUpdateVersion = version
+    suspend fun offered(version: String, book: Bookkeeping = SettingsBookkeeping) {
+        book.setAnnounced(version)
     }
 
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

@@ -34,8 +34,13 @@ What's in it:
 - **Your listening.** A page for Turtle's own history, where you can remove single plays or clear
   the lot.
 - **Queue.** Play next and Add to queue can be undone, and every row has its own menu.
-- **Updates.** Turtle checks its own releases. Android and Android TV install the update in the app. Everywhere else it tells you and opens the release page, and Settings has a
-  "Get the latest version" row.
+- **Updates.** Turtle updates itself. On Android and Android TV the first update asks once for
+  Android's permission to install apps; after that, updates install on their own when nothing is
+  playing (Android 12 and later; Settings, Updates turns this off). On Windows, macOS and Linux it
+  downloads the update in the background, checks it against GitHub's checksum and installs it when
+  you close Turtle, or straight away with Restart now. iPhone, iPad, and desktop copies that can't
+  update themselves get a notice once per version with a button to the releases page, and you can
+  close it. Settings also has a "Get the latest version" row.
 - **Playback fixes.** Music no longer stalls in the car, prefetching doesn't hold up the song it's
   loading, the play button shows when a song is still loading, a song that gets stuck mid-play is
   skipped with a message instead of hanging, and less runs in the background with the screen off.

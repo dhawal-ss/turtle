@@ -96,7 +96,7 @@
     <header><h3>GitHub, for the update check</h3><span class="state on">On</span></header>
     <dl>
       <dt>Sent</dt><dd>A request to <code>api.github.com/repos/dhawal-ss/turtle</code> for Turtle's releases. Nothing about you is in it, but GitHub sees your IP address and the app's user agent, as with any web request. Updates download from <code>github.com</code>.</dd>
-      <dt>When</dt><dd>When the app checks for updates, usually when it starts.</dd>
+      <dt>When</dt><dd>When the app starts, then at most once an hour while it runs.</dd>
       <dt>Stop it</dt><dd>There is no switch for it in Turtle's settings yet. Block the app's network access to stop it.</dd>
     </dl>
   </article>
@@ -187,7 +187,8 @@
 <h2 id="network">On your own network</h2>
 <p><b>Device Connect and casting</b> talk to devices on your own network only.</p>
 <p><b>Signing a TV in from your phone</b> sends your YouTube sign-in (the same cookies the phone itself uses) from the phone to the TV, across your own network and nowhere else. It is sealed so that only the TV whose code you scanned can read it. It happens only when you scan the code on the TV, see the same four digits on both screens, and press Sign in the TV on the phone; Cancel sends nothing. The TV then has YouTube confirm the sign-in, as it would for one typed on the TV. While its code is on screen, ten minutes at most, the TV answers one port on your network; the page it serves there holds nothing about you. Android 17 asks before Turtle on the phone may reach devices on your network, and Turtle asks for that only at this step.</p>
-<p><b>Car lights and silent updates</b> are two Android features that are off until you turn them on. Both add entries to the list of permissions Android shows for the app. Car lights sends colours taken from the playing song's artwork to a Bluetooth light controller in your car, and looks for that controller with a Bluetooth scan; on Android 11 and older, Android only allows such a scan with the location permission, and Turtle does not read your location. Installing updates without a prompt uses Android's own permission for that, or root or Shizuku if you choose one of them; the update still comes from Turtle's GitHub releases.</p>
+<p><b>Car lights</b> is an Android feature that is off until you turn it on. It sends colours taken from the playing song's artwork to a Bluetooth light controller in your car, and looks for that controller with a Bluetooth scan; on Android 11 and older, Android only allows such a scan with the location permission, and Turtle does not read your location.</p>
+<p><b>Updates install by themselves.</b> On Android this needs Android's permission to install apps, which Android asks you for the first time Turtle installs an update (or root or Shizuku, if you choose one of them); Settings, Updates turns it off. On Windows, macOS and Linux Turtle downloads the update in the background and installs it when you close the app. Every update comes from Turtle's GitHub releases and is checked against GitHub's checksum (on Android, also against Turtle's signing key) before it is installed.</p>
 <p>Turtle never sends its listening history, taste profile or drive log to anyone.</p>
 
 <h2 id="keys">Sign-in details and keys</h2>

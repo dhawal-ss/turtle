@@ -124,8 +124,7 @@ to build before publishing, or say in the release notes that it's missing.
 macOS packaging refuses a version that starts with 0. While Turtle is at 0.x the macOS jobs pass
 `--init-script turtle/scripts/mac-package-version.init.gradle`, which gives the bundle
 `1.<minor>.<patch>` and leaves the version the app shows and compares alone. `turtle-builds.yml`
-builds the same way, so a test build shows whether it holds; no run has built a DMG this way yet
-(5 Dec 2026).
+builds the same way; test build run 47631553257 (6 Dec 2026) built the arm64 DMG this way.
 
 Drafts are invisible to the updaters (GitHub's unauthenticated releases API leaves them out), so
 nothing reaches users before step 6.
@@ -245,13 +244,42 @@ releases are never offered as a Turtle update. Each copy is logged in
   use those in one app at a time (not checked on a device).
 - Still shared with Metrolist: the `metrolist://` and `metrolist-auth://` link handlers (whichever app
   started last owns them) and the installer registry key that upstream's manager uses. Turtle ships no
-  installer, so its updater opens the release page instead of installing.
+  installer, so upstream's updater can't install; Turtle's own does (see [Updates](#updates)).
 - The window's taskbar identity is `Turtle.Desktop` (HOOKS.md #66), so Turtle and Metrolist group
   separately and media controls name Turtle.
 - Playlist covers referenced from the library database keep pointing at Metrolist's folder; they still
   show while that folder exists.
 - Linux, not part of the pilot: with no `XDG_DATA_HOME`, the Discord sign-in `.desktop` file is
   written under `~/.turtleplayer/data/applications`, where desktop environments do not look.
+
+### Updates
+
+Every platform reads `releases/latest` from Turtle's repository (drafts and pre-releases are left
+out), at start and then at most once an hour, and offers each version once.
+
+| Platform | What happens | Code |
+| --- | --- | --- |
+| Android, Android TV | Upstream's updater installs `androidApp-release.apk` in the app after checking GitHub's SHA-256 and Turtle's signing certificate. Turtle turns its automatic install on once per install, so after Android's one-time "install unknown apps" permission an update installs by itself when nothing is playing (Android 12+). Settings, Updates turns it off and the choice is kept | HOOKS.md #64, `PlatformUpdates.android.kt` |
+| Windows (zip), macOS (DMG), Linux (AppImage) | Turtle's own updater downloads this platform's file, refuses it unless its size and SHA-256 match GitHub's `digest`, unpacks it beside the install and swaps it in after Turtle quits ("Restart now" does it straight away). A failed swap puts the old copy back. Portable data (`.metrolist`, `portable.txt`) is kept | `TurtleSelfUpdate.kt`, `PlatformUpdates.desktop.kt` |
+| iPhone, iPad, and a desktop copy that can't update itself | A notice, once per version, with "Open releases" and "Not now" | `TurtleUpdateCheck.kt`, `ShellUpdateNotice.kt` |
+
+- A desktop copy updates itself only when it runs from a released package Turtle can write to: the
+  unzipped Windows folder (it has `install-manifest.json` and `app/`), an AppImage, or a `.app`
+  bundle. A development run, a read-only folder, Windows or Linux on ARM, or a release without
+  GitHub's digest gets the notice instead.
+- Turtle's desktop notice replaces upstream's "update available" snackbar: on first start it copies
+  the person's update-notice choice into its own setting and turns upstream's off.
+- Work files live in `.turtle-update` inside the Windows folder, or `.turtle-update-<name>` beside
+  the AppImage or app bundle. `update.log` there says what the last swap did.
+- **The asset names are a contract.** Installed copies look for files ending
+  `-windows-x64.zip`, `-macos-arm64.dmg`, `-macos-x64.dmg` and `-linux-x64.AppImage`, and the
+  zip must keep `Metrolist.exe` at its top level. Renaming any of them strands every installed
+  copy on its old version, falling back to the notice.
+- Tested: download checks, zip unpacking (including a zip that tries to write outside its folder),
+  and the Windows swap and rollback with real PowerShell, on Windows. The AppImage swap has a test
+  that runs only on Linux, and the macOS path (`hdiutil`, `ditto`) has not been run on a Mac.
+  Nothing has updated a real installed copy from a real release yet; do that with the first
+  release by installing a build made with `-PappVersion=0.0.1`.
 
 ### Crash reporting (Sentry)
 
@@ -354,7 +382,7 @@ Turtle's own version, as a release does.
 | --- | --- |
 | Rename the Windows executable, package name and zip (`Metrolist.exe`, `packageName = "Metrolist"`) | About 20 upstream lines across packaging; the hook budget (under 90, 85 used) has no room. The workflow renames the zip instead |
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
-| Windows installer and in-app installation | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip |
+| Windows installer | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip, which updates itself (see [Updates](#updates)) |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |
 | iOS builds and updates | Sideloaded IPA only, not built yet; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 | Android `turtle.db` export and import | Roadmap area 5 |

@@ -149,4 +149,8 @@
     <string name="shell_set_latest_release_body">Opens Turtle's newest release on GitHub. You have %1$s.</string>
     <string name="shell_update_open">Open releases</string>
     <string name="shell_update_later">Not now</string>
+    <string name="shell_update_body_desktop">Turtle can't update itself from where it runs now. Download the new version from the releases page.</string>
+    <string name="shell_update_ready_title">Turtle %1$s is ready</string>
+    <string name="shell_update_ready_body">It installs the next time you close Turtle. Restart now to get it straight away.</string>
+    <string name="shell_update_restart">Restart now</string>
 </resources>
