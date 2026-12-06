@@ -35,6 +35,7 @@ object TurtleUi {
         app.turtleplayer.ui.theme.ShellPalettes.restore()
         ShellHomeRows.restore()
         app.turtleplayer.ui.components.ShellTv.restore()
+        startPlatformUpdates()
         TurtleUiSlots.home = { ShellHome(it) }
         TurtleUiSlots.search = { ShellSearch(it) }
         TurtleUiSlots.miniPlayer = { ShellMiniPlayer(it) }

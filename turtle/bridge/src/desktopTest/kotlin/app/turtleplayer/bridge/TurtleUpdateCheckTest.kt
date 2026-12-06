@@ -59,6 +59,30 @@ class TurtleUpdateCheckTest {
     }
 
     @Test
+    fun theOfferCarriesThisPlatformsFileWithGitHubsDigest() {
+        val digest = "ab".repeat(32)
+        val download = "${TurtleRelease.RELEASES_PAGE}/download/v1.3.0/Turtle-windows-x64.zip"
+        val body = """{"tag_name":"v1.3.0","html_url":"${TurtleRelease.RELEASES_PAGE}/tag/v1.3.0","assets":[
+            {"name":"Turtle-ios.ipa","size":5,"browser_download_url":"${TurtleRelease.RELEASES_PAGE}/download/v1.3.0/Turtle-ios.ipa"},
+            {"name":"Turtle-windows-x64.zip","size":42,"digest":"sha256:${digest.uppercase()}","browser_download_url":"$download"}]}"""
+        val asset = TurtleUpdateCheck.newer(body, "1.2.0", "", "-windows-x64.zip")?.asset
+        assertEquals(TurtleUpdateCheck.Asset("Turtle-windows-x64.zip", download, 42, digest), asset)
+    }
+
+    @Test
+    fun aFileFromAnywhereButTurtlesReleasesIsNeverDownloaded() {
+        fun assetAt(url: String, extra: String = "") = TurtleUpdateCheck.newer(
+            """{"tag_name":"v1.3.0","assets":[{"name":"Turtle-linux-x64.AppImage","size":9,"browser_download_url":"$url"$extra}]}""",
+            "1.2.0", "", "-linux-x64.AppImage",
+        )?.asset
+        assertNull(assetAt("https://example.com/Turtle-linux-x64.AppImage"))
+        assertNull(assetAt("${TurtleRelease.RELEASES_PAGE}.evil.example/download/x"))
+        // Without GitHub's digest the file is still named, so desktop can fall back to the releases page.
+        assertNull(assetAt("${TurtleRelease.RELEASES_PAGE}/download/v1.3.0/Turtle-linux-x64.AppImage")?.sha256)
+        assertNull(assetAt("${TurtleRelease.RELEASES_PAGE}/download/v1.3.0/x", extra = ""","digest":"md5:abc"""")?.sha256)
+    }
+
+    @Test
     fun itAsksAtMostOnceAnHour() {
         val hour = 60 * 60 * 1_000L
         assertTrue(TurtleUpdateCheck.due(nowMs = 10 * hour, lastAttemptMs = 0))
