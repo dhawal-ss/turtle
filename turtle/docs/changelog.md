@@ -1,44 +1,56 @@
 # Turtle changelog
 
-Turtle's own release notes, newest first. Upstream Metrolist's changes that arrive through upstream
-merges are not repeated here; name the upstream merge each release is built on instead.
+What changed in each Turtle release, newest first. Changes that come from upstream aren't repeated
+here.
 
-Every release needs a `## <version>` section matching `version` in `turtle/branding.properties`.
-`.github/workflows/turtle-release.yml` refuses to publish without one, and `TurtleReleaseTest` checks it
-on every bridge test run. The workflow publishes the section's text as the release notes.
+If you're cutting a release: it needs a `## <version>` section here that matches `version` in
+`turtle/branding.properties`. The release workflow refuses to publish without one, `TurtleReleaseTest`
+checks it on every test run, and the section's text becomes the release notes. So write it for the
+people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
 ## 0.1.0
 
-First Turtle release with its own identity. Built on upstream Metrolist 14.0.1.
+The first release. There are builds for Android, Android TV, Windows, macOS, Linux, and iPhone and
+iPad (sideloaded).
 
-- **Its own app.** Android installs as `app.turtleplayer`, beside Metrolist rather than over it.
-  Windows keeps its settings, library, history and sign-in in its own folder
-  (`%LOCALAPPDATA%\TurtlePlayer`) and copies what it used to share with Metrolist on first start.
-  Turtle and Metrolist can now run side by side on Windows.
-- **Its own updates.** Both apps check Turtle's releases, never Metrolist's.
-- **Shell.** Turtle's design for Home, Search, Library, playlist, album, artist and podcast pages, the
-  player, menus, dialogs and settings.
-- **Personal Home.** Mixes and shelves from your own listening, with the reason each song is there.
-- **Search.** Typo-tolerant search that ranks your library and YouTube together.
-- **Radio.** Autoplay and Start radio are ranked by your taste, and leave out songs and artists you
-  marked Not interested.
-- **Infinity and Steer.** An endless mix you can steer while it plays. Infinity and Smart Shuffle start
-  at once from your own music, resume after a relaunch with their reasons, and Undo of a pass brings
-  back what it removed.
-- **Explore.** Every mood and genre YouTube Music offers.
-- **Your listening.** A page over Turtle's own history, with Remove from your listening and Clear
-  listening history.
-- **Queue.** Play next and Add to queue confirm with Undo, and queue rows have their own menu.
-- **Lyrics.** The lyrics offset setting now moves Shell's lyrics.
-- **Search.** Respects the songs and artists you blocked, lists only playable songs when offline, and
-  shows library matches as you type.
-- **Playback.** Fixes for music stalling in the car and for prefetching that stalled the song it was
-  loading; the play button shows when a song is loading; less work runs in the background with the
-  screen off.
-- **Privacy.** Paxsenix lyrics are off by default, the crash-report switch says reports go to
-  Metrolist's Sentry project, and Turtle has its own privacy policy (`turtle/docs/privacy.md`, linked
-  from Settings, Privacy).
+What's in it:
 
-Known limits: existing Android test installs do not carry Turtle's own history to the new app id
-(see `turtle/docs/release.md`); Windows ships as a portable zip without in-app installation; iOS is
-not built yet.
+- **Home built from your listening.** Pick a few artists when you start, or just play music, and
+  Home fills up with mixes made around them.
+- **Infinity Mix.** An endless queue you can steer. Pick moods and genres, set how adventurous it
+  gets, and it changes within a song. It starts right away from your own music and picks up where it
+  left off after a restart.
+- **Reasons.** Songs on Home and in the queue say why they're there.
+- **Search** that forgives typos and ranks your library and YouTube Music together. It leaves out
+  what you blocked, shows library matches as you type, and sticks to songs you can actually play
+  when you're offline.
+- **Radio that knows you.** Autoplay and Start radio lean toward your taste, and skip songs and
+  artists you marked Not interested.
+- **A new look everywhere.** Home, Search, Library, Explore, playlists, albums, artists, podcasts,
+  the player, the queue, lyrics, menus and settings, plus a set of themes to pick from.
+- **A TV layout** for Android TV and Google TV, made for a remote. You can sign in by scanning a code
+  with your phone.
+- **Explore** has every mood and genre YouTube Music offers.
+- **Your listening.** A page for Turtle's own history, where you can remove single plays or clear
+  the lot.
+- **Queue.** Play next and Add to queue can be undone, and every row has its own menu.
+- **Updates.** Turtle checks its own releases. Android and Android TV install the update in the app. Everywhere else it tells you and opens the release page, and Settings has a
+  "Get the latest version" row.
+- **Playback fixes.** Music no longer stalls in the car, prefetching doesn't hold up the song it's
+  loading, the play button shows when a song is still loading, and less runs in the background with
+  the screen off.
+- **Privacy.** What Turtle learns from your listening stays on your device. Paxsenix lyrics are off
+  unless you turn them on, the crash-report switch says where reports go, and Settings and first run
+  link to the [privacy policy](https://dhawal.org/turtle/privacy/).
+
+Things to know:
+
+- Windows is a zip you unpack. There's no installer yet.
+- Turtle is a fork of Metrolist 14.1.0 (their code as of 5 December 2026). Thank you to the
+  Metrolist team for their work. If Metrolist is on your computer, Turtle copies its library,
+  settings and sign-in into its own folder on first start and leaves the originals alone.
+- The Mac and Linux builds aren't signed. On a Mac, right-click the app and choose Open the first
+  time.
+- The iPhone and iPad build has only been run in Apple's simulator so far.
+- If you had a Turtle test build on Android, its history doesn't carry over, because the app id
+  changed (`turtle/docs/release.md` has the details).

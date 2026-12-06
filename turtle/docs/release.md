@@ -20,7 +20,7 @@ How the values reach the apps:
   benchmark builds `app.turtleplayer.benchmark`.
 - **Version name** (Android `versionName`, `BuildConfig.APP_VERSION` on both platforms, the Windows
   package version): the release workflow passes `-PappVersion=<version>`. A local build without that
-  flag still reports upstream's `appVersion` from `gradle.properties` (14.0.1 today). The updaters
+  flag still reports upstream's `appVersion` from `gradle.properties` (14.1.0 today). The updaters
   compare that number with Turtle's release tags, so a local build never sees a `0.x` release as an
   update. Test the updater with `-PappVersion=0.0.1`.
 
@@ -94,10 +94,36 @@ How the values reach the apps:
    ignored), that the changelog has the section, that `TurtleRelease.REPOSITORY` is this
    repository, that the signing certificate is pinned, that the upstream merge is fresh, and that the
    updaters point at Turtle. It then runs the engine, bridge and Shell tests,
-   builds the signed APK (checking its app id, version and certificate) and the Windows zip, writes
-   `SHA256SUMS` and creates a **draft** release.
+   builds the signed APK (checking its app id, version and certificate) and the Windows zip, plus
+   the two macOS DMGs, the Linux AppImage and the iOS IPA, writes `SHA256SUMS` and creates a
+   **draft** release. The draft needs only the APK and the zip: if one of the others fails to build,
+   the draft is made without it and the run says which file is missing.
 6. Download the draft's assets, install them (Android over the previous release; Windows over the
    previous folder), and check the on-device list below. Then publish the draft on GitHub.
+7. After the very first release, delete the "0.1.0 isn't out yet" note under Download in
+   `.github/README.md` and the same note (`id="prerelease"`) in `turtle/site/index.html`, then
+   publish the site again (see [The website](#the-website)).
+
+The files a release carries. The README's download buttons link straight to these names
+(`releases/latest/download/<name>`), so they have no version in them and must not change:
+
+| File | For | Built by job |
+| --- | --- | --- |
+| `androidApp-release.apk` | Android and Android TV | `android` |
+| `Turtle-windows-x64.zip` | Windows | `windows` |
+| `Turtle-macos-arm64.dmg`, `Turtle-macos-x64.dmg` | macOS, unsigned | `macos` |
+| `Turtle-linux-x64.AppImage` | Linux | `linux` |
+| `Turtle-ios.ipa` | iPhone and iPad, unsigned | `ios` |
+| `SHA256SUMS` | Checking a download | `publish` |
+
+A button whose file is missing from the newest release gives a 404, so attach any file that failed
+to build before publishing, or say in the release notes that it's missing.
+
+macOS packaging refuses a version that starts with 0. While Turtle is at 0.x the macOS jobs pass
+`--init-script turtle/scripts/mac-package-version.init.gradle`, which gives the bundle
+`1.<minor>.<patch>` and leaves the version the app shows and compares alone. `turtle-builds.yml`
+builds the same way, so a test build shows whether it holds; no run has built a DMG this way yet
+(5 Dec 2026).
 
 Drafts are invisible to the updaters (GitHub's unauthenticated releases API leaves them out), so
 nothing reaches users before step 6.
@@ -237,6 +263,25 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
 (two upstream lines) and is a separate owner decision. What Turtle sends where is in
 [Turtle's privacy policy](privacy.md).
 
+### The website
+
+Turtle's pages are at `https://dhawal.org/turtle/` (what Turtle is, screenshots, downloads) and
+`https://dhawal.org/turtle/privacy/` (the privacy policy). The app opens the second one from
+Settings › Privacy and from first run (`TurtleLinks.PRIVACY_POLICY`, HOOKS.md #80 and #81), so that
+address must keep working.
+
+The pages are plain HTML in `turtle/site/`, with no build step and no scripts. To publish them:
+
+```
+bash turtle/scripts/build-site.sh <a folder>
+```
+
+That gathers the pages, the app's fonts, the screenshots from `turtle/docs/images` and the icon
+into one folder. Copy it into the dhawal.org site's repository as `public/turtle/` and deploy that
+site as usual. Change the policy in both `turtle/docs/privacy.md` and
+`turtle/site/privacy/index.html`: they are the same text, and `TurtleReleaseTest` checks that both
+still name the update check's address and the crash-report receiver.
+
 ### iOS: sideloaded IPA only
 
 - iOS ships only as an unsigned IPA that the listener installs with SideStore, AltStore, iloader or
@@ -274,7 +319,7 @@ Metrolist; changing it needs an upstream line. Giving Turtle its own Sentry proj
   read from the screenshots as text in the job's log). Nothing past that screen has been driven,
   and no real iPhone or iPad has run Turtle yet.
 - A tagged release builds the IPA too (`turtle-release.yml`, job `ios`, added 5 Dec 2026 and not
-  yet run by a release): `Turtle-ios-<version>.ipa`, unsigned, with its line in `SHA256SUMS`. The
+  yet run by a release): `Turtle-ios.ipa`, unsigned, with its line in `SHA256SUMS`. The
   draft does not wait on it: if that job fails, the draft is made from the Android and Windows
   apps with a warning, and the IPA can be attached after re-running the job. Still to do: a
   Turtle-branded AltStore/SideStore source in place of the Metrolist one that
@@ -295,9 +340,10 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac and a debug build starts on iPhone and iPad simulators (5 Dec); no device has run it; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 
 On macOS and Linux the app and its window are still named Metrolist in places, as on Windows (the
-rename is in the table below). A signed release still goes through `turtle-release.yml`, which
-builds Android and Windows only; add macOS and Linux jobs there once a test build of each has been
-run on a real machine.
+rename is in the table below). A signed release still goes through `turtle-release.yml`. Since
+5 Dec 2026 it builds the macOS and Linux apps too, so that every platform has a download; neither
+has been run on a real machine yet, which the README says. The desktop test builds here use
+Turtle's own version, as a release does.
 
 ## Deliberately not done (yet)
 
