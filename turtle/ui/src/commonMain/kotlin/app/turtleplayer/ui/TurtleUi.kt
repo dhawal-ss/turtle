@@ -66,6 +66,7 @@ object TurtleUi {
         TurtleUiSlots.statisticsPage = { app.turtleplayer.ui.screens.ShellListeningPage(it) }
         TurtleUiSlots.homeTopBarAction = app.turtleplayer.ui.screens.themeTopBarAction()
         TurtleUiSlots.floatingActionsHidden = { app.turtleplayer.ui.components.ShellTv.active }
+        TurtleUiSlots.snackbar = { app.turtleplayer.ui.components.ShellSnackbar.showIfHosted(it) }
     }
 
     /** Shell's scheme for the whole app; reading [ShellThemes.active] recomposes the app when the theme changes. */

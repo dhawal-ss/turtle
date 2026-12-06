@@ -2,7 +2,6 @@ package com.metrolist.android.playback
 
 import android.content.Context
 import androidx.media3.common.Player
-import app.turtleplayer.ui.components.ShellSnackbar
 import com.metrolist.android.R
 import com.metrolist.shared.playback.PlaybackFailure
 import com.metrolist.shared.playback.PlaybackFailureCategory
@@ -89,8 +88,7 @@ internal object TurtlePlaybackStall {
             videoId = stall.videoId,
             details = mapOf("playbackPositionMs" to stall.positionMs.toString()),
         )
-        // Shell's snackbar: upstream's PlaybackSnackbarEvents only reach the app root Shell covers.
-        ShellSnackbar.show(
+        PlaybackSnackbarEvents.emit(
             context.getString(R.string.playback_error_message, context.getString(R.string.playback_unable_to_play_queued_track)),
         )
         return giveUpFailure(stall, cause, resumePlayback)
