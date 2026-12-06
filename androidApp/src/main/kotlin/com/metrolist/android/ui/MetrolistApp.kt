@@ -778,7 +778,7 @@ fun MetrolistApp(
         val hasMedia = currentSong != null
         LaunchedEffect(Unit) {
             PlaybackSnackbarEvents.messages.collect { message ->
-                snackbarHostState.showSnackbar(message)
+                if (com.metrolist.shared.turtle.TurtleUiSlots.snackbar?.invoke(message) != true) snackbarHostState.showSnackbar(message) // Turtle: HOOKS.md #85
             }
         }
 

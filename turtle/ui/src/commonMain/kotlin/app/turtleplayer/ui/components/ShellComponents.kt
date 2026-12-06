@@ -520,6 +520,9 @@ object ShellSnackbar {
         current = ShellSnack(message, actionLabel.takeIf { onAction != null }, onAction, onDismiss)
     }
 
+    /** Shows [message] when a [ShellSnackbarHost] is on screen to draw it; false (and nothing shown) otherwise. */
+    fun showIfHosted(message: String): Boolean = hosts.isNotEmpty().also { if (it) show(message) }
+
     /** Ends the snackbar showing (if [snack] is given, only when it is still that one) without its action. */
     fun dismiss(snack: ShellSnack? = null) {
         val shown = current ?: return

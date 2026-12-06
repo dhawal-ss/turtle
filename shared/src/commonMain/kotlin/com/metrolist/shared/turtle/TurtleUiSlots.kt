@@ -110,6 +110,12 @@ object TurtleUiSlots {
     var floatingActionsHidden: (() -> Boolean)? = null
 
     /**
+     * Shows one of upstream's app-wide messages (Android's playback errors, for one) in Shell's snackbar.
+     * Returns false when no Shell snackbar is on screen, and upstream's own snackbar shows it instead.
+     */
+    var snackbar: ((String) -> Boolean)? = null
+
+    /**
      * Re-ranks a radio page with Turtle's taste engine, on iOS. Android and desktop call the bridge
      * from their own app modules; the iOS player lives in this module, which cannot see the bridge,
      * so it asks through here. The arguments are the page, the song the station grew from, and
