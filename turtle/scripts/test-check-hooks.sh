@@ -96,18 +96,21 @@ echo "a3" > app/A.kt
 expect 1 HEAD "an uncommitted upstream edit fails"
 reset
 
-# Turtle's own README and security policy live in .github/ and need no ledger change each time
-# their text changes.
-mkdir -p .github
+# GitHub's community files are Turtle's own and need no ledger change each time their text changes.
+mkdir -p .github/ISSUE_TEMPLATE
 echo "readme" > .github/README.md
 echo "security" > .github/SECURITY.md
-commit "edit Turtle's README and security policy"
-expect 0 "$t1" "Turtle's own README and security policy pass without HOOKS.md"
+echo "contributing" > .github/CONTRIBUTING.md
+echo "funding" > .github/FUNDING.yml
+echo "pr" > .github/pull_request_template.md
+echo "bug" > .github/ISSUE_TEMPLATE/issue.yml
+commit "edit Turtle's community files"
+expect 0 "$t1" "Turtle's own community files pass without HOOKS.md"
 reset
 
-mkdir -p .github
-echo "funding" > .github/FUNDING.yml
-commit "edit upstream's funding file"
+mkdir -p .github/workflows
+echo "ci" > .github/workflows/ci.yml
+commit "edit one of upstream's workflows"
 expect 1 "$t1" "another .github file without HOOKS.md still fails"
 reset
 

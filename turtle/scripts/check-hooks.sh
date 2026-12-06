@@ -28,9 +28,10 @@ commit_files() {
   done
 }
 changed=$({ commit_files; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
-# .github/README.md and .github/SECURITY.md are Turtle's own files (HOOKS.md #71, #82): upstream
-# keeps its copies in the root, and GitHub shows the ones in .github/ instead.
-upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|[.]github/(README|SECURITY)[.]md$|$)' || true)
+# What GitHub shows around the code is Turtle's own (HOOKS.md, "GitHub's community files"): the
+# README, security policy and contributing guide in .github/, the funding file, and the issue and
+# pull request templates. Editing them needs no ledger change.
+upstream_changes=$(echo "$changed" | grep -vE '^(turtle/|\.github/workflows/turtle-|[.]github/(README|SECURITY|CONTRIBUTING)[.]md$|[.]github/(FUNDING[.]yml|pull_request_template[.]md)$|[.]github/ISSUE_TEMPLATE/|$)' || true)
 if [[ -z "$upstream_changes" ]]; then
   echo "No upstream files changed."
   exit 0

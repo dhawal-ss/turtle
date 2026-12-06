@@ -10,10 +10,14 @@ The product and engineering plan is the source of truth for what we build and wh
 
 - Build features in our modules under `turtle/`. Never edit upstream files to add behavior.
 - When an upstream file must change, keep it to a one-line call into our code and add a row to
-  `turtle/HOOKS.md` in the same PR. CI (Turtle verify) fails the push or PR otherwise. Budget:
-  93 hook lines, all used (raised from 90 on 5 Dec 2026 for first run's privacy link and the funding file; the ledger
+  `turtle/HOOKS.md` in the same PR. CI (Turtle verify) fails a push to `main` otherwise. Budget:
+  92 hook lines, one free (raised from 90 on 5 Dec 2026 for first run's privacy link; the ledger
   records each raise and the running total; reconcile with the owner before adding one). Release identity lives in
   `turtle/branding.properties` and `TurtleRelease`; see `turtle/docs/release.md`.
+- A pull request from a contributor may touch upstream files without a ledger row: on a PR the guard
+  only notes which ones. Add the row yourself, on their branch before merging or straight after, so
+  `main` stays green. GitHub's community files (README, security policy, contributing guide, funding,
+  issue and PR templates) are ours and need no row; `HOOKS.md` lists them.
 - Write hook lines with fully qualified names (`com.metrolist.shared.turtle.TurtleUiSlots...`)
   instead of adding imports: one line per hook keeps the budget and merge conflicts small.
 - UI takeovers go through `shared/.../turtle/TurtleUiSlots.kt` (a file we own): add a nullable
