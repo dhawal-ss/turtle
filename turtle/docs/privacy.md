@@ -69,7 +69,7 @@ Exporting and importing Turtle's own data are not available yet.
 | **Project Gutenberg** (`gutenberg.org`, a free library of books out of copyright) | The title of the audiobook, as a search of its catalogue, and a request for that book's text. Nothing about you is in it, but Project Gutenberg sees your IP address, as with any web request | When you open Read along on an audiobook | On | There is no switch yet: it happens only when you open Read along on an audiobook |
 | **AI lyric translation** (OpenRouter, OpenAI, Anthropic, Google, DeepL, Google Translate and others you add) | The lyric text to translate | Only after you set up translation, with your own key where the service needs one | Off | Settings, Lyrics: turn translation off |
 | **Crash reports** (a Sentry project run by Metrolist's developers) | Crashes, errors, performance data and playback details, such as which track was playing. Sign-in details are removed first | When something goes wrong, only if you turned crash reports on | Off | Settings, Privacy: turn crash reports off |
-| **GitHub** (update check) | A request to `api.github.com/repos/dhawal-ss/turtle-player` for Turtle's releases. Nothing about you is in it, but GitHub sees your IP address and the app's user agent, as with any web request. Updates download from `github.com` | When the app checks for updates, usually when it starts | On | There is no switch for it in Turtle's settings yet. Block the app's network access to stop it |
+| **GitHub** (update check) | A request to `api.github.com/repos/dhawal-ss/turtle` for Turtle's releases. Nothing about you is in it, but GitHub sees your IP address and the app's user agent, as with any web request. Updates download from `github.com` | When the app checks for updates, usually when it starts | On | There is no switch for it in Turtle's settings yet. Block the app's network access to stop it |
 | **Last.fm, ListenBrainz** | What you play, with times (scrobbles) | Only after you sign in to them | Off | Settings, Integrations: sign out or turn scrobbling off |
 | **Discord** (Rich Presence) | The song you are playing, shown on your Discord profile | Only after you connect Discord | Off | Settings, Integrations: turn it off |
 | **SponsorBlock** (`sponsor.ajay.app`) | The video id of what you play, to skip marked segments | Only if you turn it on | Off | Turn it off where you turned it on |
@@ -116,4 +116,4 @@ Secret Service on Linux. They are sent only to the service they belong to.
 ## Changes and questions
 
 Every change to this policy is in this file's history in the repository. Questions go in the
-repository's issues: https://github.com/dhawal-ss/turtle-player/issues.
+repository's issues: https://github.com/dhawal-ss/turtle/issues.

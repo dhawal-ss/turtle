@@ -1,7 +1,7 @@
 # Contributing to Turtle
 
 Thanks for wanting to help. Bug fixes, features, docs and bug reports are all welcome, and you don't
-need permission to send a fix. For something big, [start a discussion](https://github.com/dhawal-ss/turtle-player/discussions)
+need permission to send a fix. For something big, [start a discussion](https://github.com/dhawal-ss/turtle/discussions)
 first so you don't build something that can't be merged.
 
 ## Getting it to build
@@ -11,7 +11,7 @@ The Android app also needs the Android SDK, and the iPhone app needs a Mac with 
 keys or accounts are needed to build or run anything.
 
 ```sh
-git clone --recursive https://github.com/dhawal-ss/turtle-player
+git clone --recursive https://github.com/dhawal-ss/turtle
 cd turtle-player
 
 ./gradlew :desktopApp:run               # run the desktop app, the quickest way to try a change

@@ -15,14 +15,14 @@
 </p>
 
 <p>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/androidApp-release.apk"><img src="https://img.shields.io/badge/Android-APK-D4F55A?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Download for Android"></a>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/androidApp-release.apk"><img src="https://img.shields.io/badge/Android_TV-APK-D4F55A?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Download for Android TV"></a>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-windows-x64.zip"><img src="https://img.shields.io/badge/Windows-ZIP-D4F55A?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTF2MTFIMHpNMTMgMGgxMXYxMUgxM3pNMCAxM2gxMXYxMUgwek0xMyAxM2gxMXYxMUgxM3oiLz48L3N2Zz4%3D&labelColor=161616" alt="Download for Windows"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/androidApp-release.apk"><img src="https://img.shields.io/badge/Android-APK-D4F55A?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Download for Android"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/androidApp-release.apk"><img src="https://img.shields.io/badge/Android_TV-APK-D4F55A?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Download for Android TV"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-windows-x64.zip"><img src="https://img.shields.io/badge/Windows-ZIP-D4F55A?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTF2MTFIMHpNMTMgMGgxMXYxMUgxM3pNMCAxM2gxMXYxMUgwek0xMyAxM2gxMXYxMUgxM3oiLz48L3N2Zz4%3D&labelColor=161616" alt="Download for Windows"></a>
 <br>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple_silicon-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Macs with Apple silicon"></a>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-macos-x64.dmg"><img src="https://img.shields.io/badge/macOS-Intel-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Intel Macs"></a>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-linux-x64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-D4F55A?style=for-the-badge&logo=linux&logoColor=white&labelColor=161616" alt="Download for Linux"></a>
-<a href="https://github.com/dhawal-ss/turtle-player/releases/latest/download/Turtle-ios.ipa"><img src="https://img.shields.io/badge/iPhone_%26_iPad-IPA-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for iPhone and iPad"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple_silicon-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Macs with Apple silicon"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-macos-x64.dmg"><img src="https://img.shields.io/badge/macOS-Intel-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Intel Macs"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-linux-x64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-D4F55A?style=for-the-badge&logo=linux&logoColor=white&labelColor=161616" alt="Download for Linux"></a>
+<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-ios.ipa"><img src="https://img.shields.io/badge/iPhone_%26_iPad-IPA-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for iPhone and iPad"></a>
 </p>
 
 <a href="https://ko-fi.com/H2N72BO3IY"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
@@ -49,7 +49,7 @@ Turtle also has a page at [dhawal.org/turtle](https://dhawal.org/turtle/).
 > first release.
 
 Use the buttons at the top, or pick a file from the
-[latest release](https://github.com/dhawal-ss/turtle-player/releases/latest). Each release has a
+[latest release](https://github.com/dhawal-ss/turtle/releases/latest). Each release has a
 `SHA256SUMS` file if you want to check your download.
 
 | | File | Good to know |
@@ -152,7 +152,7 @@ mean, and what happens to a pull request. Pull requests are welcome.
 To build it you need JDK 25 and, for the Android app, the Android SDK.
 
 ```sh
-git clone --recursive https://github.com/dhawal-ss/turtle-player
+git clone --recursive https://github.com/dhawal-ss/turtle
 cd turtle-player
 
 ./gradlew :androidApp:assembleDebug     # phone, tablet and TV app
@@ -168,8 +168,8 @@ More reading:
 - [House rules](turtle/AGENTS.md): how code, tests and writing are done here
 - [Release steps](turtle/docs/release.md)
 
-Found a bug? [Open an issue](https://github.com/dhawal-ss/turtle-player/issues). Have an idea or a
-question? [Start a discussion](https://github.com/dhawal-ss/turtle-player/discussions).
+Found a bug? [Open an issue](https://github.com/dhawal-ss/turtle/issues). Have an idea or a
+question? [Start a discussion](https://github.com/dhawal-ss/turtle/discussions).
 
 ## Support
 

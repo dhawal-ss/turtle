@@ -8,7 +8,7 @@ package app.turtleplayer.bridge
  */
 object TurtleRelease {
     /** `owner/repo` on GitHub. */
-    const val REPOSITORY = "dhawal-ss/turtle-player"
+    const val REPOSITORY = "dhawal-ss/turtle"
 
     /** GitHub REST base for the repository; the updaters append `/releases`. */
     const val RELEASES_API = "https://api.github.com/repos/$REPOSITORY"

@@ -34,7 +34,7 @@ The engines build on their own, without the Android SDK, so their tests are fast
 | Name | Meaning |
 | --- | --- |
 | `upstream` remote | `MetrolistGroup/Metrolist` |
-| `origin` remote | `dhawal-ss/turtle-player` |
+| `origin` remote | `dhawal-ss/turtle` |
 | `upstream-mirror` | Tracks `upstream/main` untouched. Never commit to it. |
 | `main` | Ours. Contributors send pull requests into it (`.github/CONTRIBUTING.md`). No force pushes. |
 
