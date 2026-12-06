@@ -143,7 +143,10 @@
     <string name="shell_phone_tv_stale">That code is no longer on the TV. Scan the one showing now.</string>
     <string name="shell_phone_tv_unreachable">The TV did not answer. Check the phone and the TV are on the same Wi-Fi and the code is still on screen.</string>
     <string name="shell_update_title">Turtle %1$s is out</string>
-    <string name="shell_update_body">Turtle cannot update itself on an iPhone or iPad. Download the new Turtle.ipa from the releases page and install it with the tool you used before.</string>
+    <string name="shell_update_body">Turtle cannot update itself on an iPhone or iPad. Download the new Turtle-ios.ipa from the releases page and install it with the tool you used before.</string>
+    <string name="shell_set_updates">Updates</string>
+    <string name="shell_set_latest_release">Get the latest version</string>
+    <string name="shell_set_latest_release_body">Opens Turtle's newest release on GitHub. You have %1$s.</string>
     <string name="shell_update_open">Open releases</string>
     <string name="shell_update_later">Not now</string>
 </resources>
