@@ -58,7 +58,9 @@ Things to know:
   Metrolist team for their work. If Metrolist is on your computer, Turtle copies its library,
   settings and sign-in into its own folder on first start and leaves the originals alone.
 - The Mac and Linux builds aren't signed, and nobody has run them on a real Mac or Linux PC yet. On
-  a Mac, right-click the app and choose Open the first time.
+  a Mac, right-click the app and choose Open the first time. The app in the DMG is still named
+  `Metrolist.app`; it's Turtle inside, and the name gets fixed in a later release.
 - The iPhone and iPad build has only been run in Apple's simulator so far.
+- Last.fm scrobbling isn't set up in this release yet, so signing in to Last.fm fails.
 - If you had a Turtle test build on Android, its history doesn't carry over, because the app id
   changed (`turtle/docs/release.md` has the details).
