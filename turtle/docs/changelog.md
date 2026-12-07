@@ -8,6 +8,27 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
+## 0.1.1
+
+A small one, mostly for the Mac.
+
+- **The Mac app is called Turtle.** The app in the DMG is `Turtle.app` and the menu bar says
+  Turtle. In 0.1.0 both still said Metrolist.
+- When macOS asks whether the app may find devices on your network (that's for casting), the
+  question now names Turtle.
+
+Things to know:
+
+- If 0.1.0 is already on your Mac, the update fixes the menu bar, but the app's file keeps its old
+  name. To get `Turtle.app`, drag the app from the new DMG into Applications and delete the old
+  one. Your library and settings stay either way.
+- This is the first update, so it's the first time Turtle updates itself. On Android it asks once
+  for permission to install apps.
+- Last.fm sign-in still fails. It needs a key from Last.fm that Turtle doesn't have yet.
+- The Mac build now gets started once on a test Mac before each release, and it opens. Nobody has
+  used it on a real Mac yet, and the same goes for Linux, iPhone and iPad. Nothing is signed, so
+  the first-start warnings from 0.1.0 still apply.
+
 ## 0.1.0
 
 The first release. There are builds for Android, Android TV, Windows, macOS, Linux, and iPhone and
