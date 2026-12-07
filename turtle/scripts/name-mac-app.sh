@@ -4,9 +4,9 @@
 #
 #   bash turtle/scripts/name-mac-app.sh <dmg from the build> <dmg to ship>
 #
-# Only the bundle's folder is renamed. Nothing inside it changes, so its signature stays as the
-# build made it (checked below). The name in the menu bar and the Dock comes from
-# turtle/scripts/mac-package-version.init.gradle.
+# The bundle's folder is renamed, and its Info.plist gets Turtle as the name the menu bar shows.
+# The plist edit breaks the build's ad hoc signature, so the bundle is signed again the same way
+# (ad hoc) and checked. The launcher inside (Contents/MacOS/Metrolist) keeps its name.
 #
 # Done here and not in the packaging build because upstream's own DMG step looks for
 # "Metrolist.app" by name, and changing that needs upstream lines (turtle/HOOKS.md).
@@ -42,15 +42,44 @@ hdiutil attach "$work/writable.dmg" -mountpoint "$mount" -nobrowse -noautoopen >
 [[ -d "$mount/$old" ]] || { echo "error: the DMG has no $old, so its layout changed. Read this script again before shipping." >&2; ls -la "$mount" >&2; exit 1; }
 [[ ! -e "$mount/$new" ]] || { echo "error: the DMG already has $new" >&2; exit 1; }
 
-signed=0
-codesign --verify --deep --strict "$mount/$old" 2> /dev/null && signed=1
-mv "$mount/$old" "$mount/$new"
-if (( signed )); then
-  codesign --verify --deep --strict "$mount/$new" || { echo "error: renaming the bundle broke its signature" >&2; exit 1; }
-  echo "The signature still verifies after the rename."
-else
-  echo "The bundle had no signature that verifies, before or after the rename."
+# What kind of signature the build left: none, ad hoc (made on the spot, tied to no one), or a real
+# identity. The name in the menu bar is in Info.plist, and changing that file breaks any signature,
+# so the bundle is signed again afterwards. That is only possible for an ad hoc one.
+details=$(codesign -dv "$mount/$old" 2>&1) && kind=identity || kind=none
+grep -q '^Signature=adhoc' <<< "$details" && kind=adhoc
+echo "Signature from the build: $kind"
+if [[ "$kind" == identity ]]; then
+  echo "error: the build signed $old with a real identity. Renaming has to happen before that signing now; this script cannot do it afterwards." >&2
+  exit 1
 fi
+deep=0
+codesign --verify --deep --strict "$mount/$old" 2> /dev/null && deep=1
+
+mv "$mount/$old" "$mount/$new"
+app="$mount/$new"
+plist="$app/Contents/Info.plist"
+buddy=/usr/libexec/PlistBuddy
+# CFBundleName is the bold name in the menu bar. The other one is the sentence macOS shows when it
+# asks whether Turtle may look for devices on the local network.
+"$buddy" -c 'Set :CFBundleName Turtle' "$plist"
+if "$buddy" -c 'Print :NSLocalNetworkUsageDescription' "$plist" > /dev/null 2>&1; then
+  "$buddy" -c 'Set :NSLocalNetworkUsageDescription Turtle uses the local network to find and control casting devices.' "$plist"
+fi
+plutil -lint "$plist" > /dev/null || { echo "error: Info.plist is not valid after the edit" >&2; exit 1; }
+
+if [[ "$kind" == adhoc ]]; then
+  # Only the outer seal is made again. Everything nested (the Java runtime, the libraries) keeps the
+  # signature the build gave it.
+  codesign --force --sign - --preserve-metadata=entitlements,flags "$app"
+  codesign --verify --strict "$app" || { echo "error: the bundle does not verify after signing it again" >&2; exit 1; }
+  if (( deep )); then
+    codesign --verify --deep --strict "$app" || { echo "error: the bundle verified in depth before the rename and does not now" >&2; exit 1; }
+  fi
+  echo "Signed again (ad hoc) and it verifies."
+else
+  echo "The build left the bundle unsigned, so it stays unsigned."
+fi
+echo "Menu bar name: $("$buddy" -c 'Print :CFBundleName' "$plist")"
 
 # Finder remembers where each icon sits by its name, so the renamed app would lose its place on the
 # DMG's background. Put it back where upstream's artwork expects the app (packaging-integrity.gradle.kts).
