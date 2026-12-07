@@ -381,7 +381,7 @@ Turtle's own version, as a release does.
 
 | Item | Why |
 | --- | --- |
-| Rename the desktop package (`packageName = "Metrolist"`, so the Mac app bundle and the name Windows shows for the process) | About 20 upstream lines across packaging, and the hook budget has no room. The release workflow renames the zip and its launcher instead (`turtle/scripts/name-windows-launcher.ps1`), so Windows people get `Turtle.exe` |
+| Rename the desktop package itself (`packageName = "Metrolist"`) | About 20 upstream lines across packaging, and the hook budget has no room. The workflows rename what people see instead, after packaging: `turtle/scripts/name-windows-launcher.ps1` gives Windows `Turtle.exe`, and `turtle/scripts/name-mac-app.sh` with `mac-package-version.init.gradle` gives the Mac `Turtle.app` and "Turtle" in the menu bar and Dock. Still upstream's name: the launcher inside the Mac bundle, the Mac's local-network permission text, and the Linux package's internals |
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
 | Windows installer | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip, which updates itself (see [Updates](#updates)) |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |
