@@ -8,6 +8,7 @@ import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.update.ReleaseVersion
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +37,10 @@ internal actual fun startPlatformUpdates() = TurtleDesktopUpdates.start()
  * own setting and turns upstream's off. Upstream still checks, for the account menu's update row.
  */
 internal object TurtleDesktopUpdates {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Keeping Turtle up to date must never take Turtle down: whatever this throws, an Error from a
+    // class that will not load included, ends here and not in the app's crash dialog.
+    private val quiet = CoroutineExceptionHandler { _, e -> println("[Turtle] updates: stopped checking: $e") }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + quiet)
     private val started = AtomicBoolean(false)
 
     private object Book : TurtleUpdateCheck.Bookkeeping {
@@ -55,7 +59,7 @@ internal object TurtleDesktopUpdates {
             val installed = BuildConfig.APP_VERSION
             val installation = runCatching { TurtleSelfUpdate.installation() }.getOrNull()
             installation?.let { runCatching { resume(it, installed) } }
-            val suffix = TurtleSelfUpdate.fileSuffix() ?: return@launch
+            val suffix = runCatching { TurtleSelfUpdate.fileSuffix() }.getOrNull() ?: return@launch
             while (isActive) {
                 try {
                     checkOnce(installed, suffix, installation)

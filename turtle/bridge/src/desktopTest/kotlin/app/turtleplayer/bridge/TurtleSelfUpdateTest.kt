@@ -2,10 +2,12 @@ package app.turtleplayer.bridge
 
 import app.turtleplayer.bridge.TurtleSelfUpdate.Installation
 import app.turtleplayer.bridge.TurtleSelfUpdate.Kind
+import com.sun.net.httpserver.HttpServer
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -45,7 +47,7 @@ class TurtleSelfUpdateTest {
     @Test
     fun aReleasedWindowsFolderCanUpdateItself() {
         val root = windowsFolder("old")
-        val found = assertNotNull(TurtleSelfUpdate.installation("Windows 11", File(root, "Metrolist.exe").path, null))
+        val found = assertNotNull(TurtleSelfUpdate.installation("Windows 11", File(root, "Turtle.exe").path, null))
         assertEquals(Kind.WINDOWS_FOLDER, found.kind)
         assertEquals(root.absoluteFile, found.target)
         assertEquals(File(root, TurtleSelfUpdate.WORK_DIR), found.work)
@@ -55,8 +57,8 @@ class TurtleSelfUpdateTest {
     fun aDevelopmentRunOrAStrayLauncherCannot() {
         assertNull(TurtleSelfUpdate.installation("Windows 11", null, null))
         val bare = File(temp, "bare").apply { mkdirs() }
-        File(bare, "Metrolist.exe").writeText("x")
-        assertNull(TurtleSelfUpdate.installation("Windows 11", File(bare, "Metrolist.exe").path, null), "no manifest, no app folder")
+        File(bare, "Turtle.exe").writeText("x")
+        assertNull(TurtleSelfUpdate.installation("Windows 11", File(bare, "Turtle.exe").path, null), "no manifest, no app folder")
         assertNull(TurtleSelfUpdate.installation("Linux", null, null), "not an AppImage")
         assertNull(TurtleSelfUpdate.installation("Linux", null, File(temp, "missing.AppImage").path))
         assertNull(TurtleSelfUpdate.installation("Mac OS X", File(temp, "bin/java").path, null), "not inside an app bundle")
@@ -77,7 +79,7 @@ class TurtleSelfUpdateTest {
 
     @Test
     fun aDownloadIsKeptOnlyWhenItMatchesGitHub() {
-        val install = Installation(Kind.WINDOWS_FOLDER, windowsFolder("old"), File("Metrolist.exe"))
+        val install = Installation(Kind.WINDOWS_FOLDER, windowsFolder("old"), File("Turtle.exe"))
         val bytes = "the new Turtle".toByteArray()
         val good = asset(bytes)
         val file = TurtleSelfUpdate.download(install, good, open = { ByteArrayInputStream(bytes) })
@@ -98,12 +100,63 @@ class TurtleSelfUpdateTest {
         assertFalse(File(install.work, "download.part").exists(), "a refused download is not left behind")
     }
 
+    /** The download as an installed copy makes it: over HTTP, through a redirect like GitHub's to the file's host. */
+    @Test
+    fun aDownloadFollowsARedirectAndRefusesAFailedResponse() {
+        val bytes = "the new Turtle, over the network".toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/download") { exchange ->
+            exchange.responseHeaders.add("Location", "/file")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/file") { exchange ->
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/gone") { exchange ->
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val install = Installation(Kind.WINDOWS_FOLDER, windowsFolder("old"), File("Turtle.exe"))
+            val file = TurtleSelfUpdate.download(install, asset(bytes).copy(url = "$base/download"))
+            assertEquals("the new Turtle, over the network", file.readText())
+            assertFailsWith<IOException>("a 404 is not a download") {
+                TurtleSelfUpdate.download(install, asset(bytes).copy(url = "$base/gone"))
+            }
+            assertFalse(File(install.work, "download.part").exists(), "a refused download is not left behind")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /**
+     * The runtime packed into the released apps holds only the modules desktopApp's build lists.
+     * `java.net.http` is not one of them, and using it once made every released desktop copy fail to
+     * load its updater, while these tests passed on a full JDK.
+     */
+    @Test
+    fun turtlesDesktopCodeUsesOnlyWhatThePackedRuntimeHas() {
+        val absent = listOf("java.net.http.", "com.sun.net.httpserver.", "java.rmi.", "javax.script.")
+        val sources = listOf("bridge/src/desktopMain", "bridge/src/jvmSharedMain", "ui/src/desktopMain").map { File("..", it) }
+        val offenders = sources.filter(File::isDirectory).flatMap { dir ->
+            dir.walkTopDown().filter { it.extension == "kt" }.filter { file ->
+                file.useLines { lines -> lines.any { line -> absent.any { line.trimStart().startsWith("import $it") } } }
+            }.map { it.name }.toList()
+        }
+        assertTrue(sources.any(File::isDirectory), "the desktop sources were not found from ${File(".").absolutePath}")
+        assertEquals(emptyList(), offenders, "these files import a Java module the released apps do not ship")
+    }
+
     @Test
     fun aWindowsZipIsStagedOnlyWhenItIsAWholeTurtleFolder() {
         val root = windowsFolder("old")
-        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Metrolist.exe"))
+        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Turtle.exe"))
         TurtleSelfUpdate.stage(install, zip("good.zip", packageFiles("new")), "0.2.0")
-        assertEquals("new exe", File(install.staged, "Metrolist.exe").readText())
+        assertEquals("new exe", File(install.staged, "Turtle.exe").readText())
         assertEquals("0.2.0", TurtleSelfUpdate.stagedVersion(install))
 
         assertFailsWith<IOException> {
@@ -122,12 +175,12 @@ class TurtleSelfUpdateTest {
     fun theWindowsSwapReplacesThePackageAndKeepsPortableData() {
         if (!windows) return
         val root = windowsFolder("old")
-        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Metrolist.exe"))
+        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Turtle.exe"))
         TurtleSelfUpdate.stage(install, zip("new.zip", packageFiles("new")), "0.2.0")
 
         runScript(install, TurtleSelfUpdate.windowsScript(install, finishedPid(), relaunch = false))
 
-        assertEquals("new exe", File(root, "Metrolist.exe").readText())
+        assertEquals("new exe", File(root, "Turtle.exe").readText())
         assertTrue(File(root, "app/new.jar").isFile)
         assertFalse(File(root, "app/old.jar").exists(), "the old app folder is replaced whole")
         assertEquals("my library", File(root, ".metrolist/library.db").readText(), "portable data is kept")
@@ -140,7 +193,7 @@ class TurtleSelfUpdateTest {
     fun aWindowsSwapThatFailsPutsTheOldCopyBack() {
         if (!windows) return
         val root = windowsFolder("old")
-        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Metrolist.exe"))
+        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Turtle.exe"))
         TurtleSelfUpdate.stage(install, zip("new.zip", packageFiles("new")), "0.2.0")
 
         // An open file in the app folder (another copy running, an antivirus scan) stops the move.
@@ -148,7 +201,7 @@ class TurtleSelfUpdateTest {
             runScript(install, TurtleSelfUpdate.windowsScript(install, finishedPid(), relaunch = false))
         }
 
-        assertEquals("old exe", File(root, "Metrolist.exe").readText())
+        assertEquals("old exe", File(root, "Turtle.exe").readText())
         assertTrue(File(root, "app/old.jar").isFile)
         assertEquals("my library", File(root, ".metrolist/library.db").readText())
         assertTrue(File(install.work, "update.log").readText().contains("Update failed"))
@@ -172,7 +225,7 @@ class TurtleSelfUpdateTest {
     @Test
     fun cleaningUpKeepsAStagedUpdate() {
         val root = windowsFolder("old")
-        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Metrolist.exe"))
+        val install = Installation(Kind.WINDOWS_FOLDER, root, File(root, "Turtle.exe"))
         TurtleSelfUpdate.stage(install, zip("new.zip", packageFiles("new")), "0.2.0")
         File(install.work, "old").mkdirs()
         TurtleSelfUpdate.cleanUp(install)
@@ -192,7 +245,7 @@ class TurtleSelfUpdateTest {
     }
 
     private fun packageFiles(which: String) = mapOf(
-        "Metrolist.exe" to "$which exe",
+        "Turtle.exe" to "$which exe",
         "install-manifest.json" to """{"version":"$which"}""",
         "app/$which.jar" to which,
         "runtime/release" to which,
