@@ -167,7 +167,8 @@ jobs:
           # Turtle's own version, as a release builds it (turtle/branding.properties).
           version=$(sed -n 's/^version=//p' turtle/branding.properties | tr -d '\r' | head -n1)
           # The init script gives the bundle a version macOS packaging accepts while Turtle is at 0.x.
-          ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$version"             --init-script turtle/scripts/mac-package-version.init.gradle \
+          # Run again if upstream's Finder step fails, which it sometimes does on the Intel runner.
+          bash turtle/scripts/retry-mac-packaging.sh ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$version"             --init-script turtle/scripts/mac-package-version.init.gradle \
             -Pmetrolist.debug=false \
             -Pmetrolist.verifyPackaging=false \
             --no-configuration-cache --no-daemon --console=plain
