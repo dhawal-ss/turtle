@@ -355,7 +355,11 @@ private fun ArtistChip(
             .padding(start = 4.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ShellArt(artist.thumbnail, Modifier.size(32.dp), shape = CircleShape)
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            ShellArt(artist.thumbnail, Modifier.fillMaxSize(), shape = CircleShape)
+            // A song's artist credit carries no picture, so its suggestion would be an empty disc.
+            if (artist.thumbnail.isNullOrBlank()) Glyph(Glyphs.Artist, c.ink2, 16.dp)
+        }
         Spacer(Modifier.width(8.dp))
         Text(
             artist.title, style = Shell.type.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
