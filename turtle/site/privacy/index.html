@@ -31,7 +31,7 @@
 
 <aside>
   <h1 class="shout">Privacy</h1>
-  <p>Last changed 5 December 2026. This covers Turtle on Android, Android TV, iPhone and iPad, Windows, macOS and Linux.</p>
+  <p>Last changed 6 December 2026. This covers Turtle on Android, Android TV, iPhone and iPad, Windows, macOS and Linux.</p>
   <svg class="shell" viewBox="8 29 84 42" aria-hidden="true" focusable="false"><defs><pattern id="half-s" width="1.6" height="1.6" patternUnits="userSpaceOnUse"><rect width="1.6" height="1.6" fill="#d4f55a"/><circle cx=".8" cy=".8" r=".24" fill="#0b0b0c" fill-opacity=".5"/></pattern></defs><path fill="url(#half-s)" d="M16,56a26,26 0 0 1 52,0v1a3,3 0 0 1 -3,3H19a3,3 0 0 1 -3,-3z"/><circle fill="#d4f55a" cx="77" cy="53.5" r="6.5"/><path fill="#d4f55a" fill-opacity=".3" d="M11,65.5H89a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/><path fill="#d4f55a" d="M11,65.5H45a2.5,2.5 0 0 1 0,5H11a2.5,2.5 0 0 1 0,-5z"/></svg>
 </aside>
 
@@ -54,7 +54,7 @@
   <li><b>The Android drive log.</b> <code>no_backup/turtle-drive.log</code> and <code>turtle-drive.1.log</code> in the app's private data, together at most about 6 MB, with the oldest part deleted as it grows. Android's own backup and phone-to-phone transfer skip that folder. It records playback events and device signals (screen on or off, charging, Bluetooth and audio devices, network, and why the app last closed) so playback problems in the car can be diagnosed. It is never sent anywhere; you would have to copy it off the phone yourself. Other platforms have no drive log.</li>
   <li><b>The desktop migration log.</b> If Metrolist was already on the computer, Turtle copies its library, settings and sign-in into its own folder on first start. <code>data-migration.log</code> in Turtle's data folder records which folders were copied, not what was in them.</li>
 </ul>
-<p>Turtle's database is not part of the app's backup (Settings, Backup and restore), so a backup file you make or share holds none of it.</p>
+<p>Turtle's database is not part of the library backup (Settings, Backup and import), so that backup file holds none of it. Turtle's own backup (Settings, Turtle data) does: it saves your plays, votes, taste and Turtle settings to a file you choose. That file stays on the device unless you move it.</p>
 
 <p>Android's own backup is a different thing. Today <code>turtle.db</code> and the library database are included in it, so if your phone backs up apps to your Google account, or you move to a new phone with Android's transfer, your plays and taste go along. That backup is tied to your account and, on Android 9 and later with a screen lock, encrypted so Google can't read it, but it does leave the phone. Turn off app backup in Android's settings if you don't want that.</p>
 
@@ -66,8 +66,8 @@
   <li><b>Reset taste</b> (Settings, Recommendations): recommendations start over from your next play. Nothing is deleted, so you can undo it.</li>
   <li><b>Not interested</b> and <b>Never play</b> (song menus): keep a song or artist out of your mixes and radio.</li>
   <li><b>Uninstall</b> (Android, iPhone, iPad) or <b>delete Turtle's data folder</b> (desktop) removes everything listed above.</li>
+  <li><b>Back up Turtle data</b> and <b>Restore from a backup</b> (Settings, Turtle data): copy Turtle's plays, taste and settings to a file you choose, or bring them back from one.</li>
 </ul>
-<p>Exporting and importing Turtle's own data are not available yet.</p>
 
 <h2 id="leaves">What leaves your device, and where it goes</h2>
 <p>The tag on each one is how it starts out: on, or off until you turn it on.</p>
@@ -198,8 +198,11 @@
 <ul>
   <li>Turtle's listening history: Settings, Privacy, Clear listening history.</li>
   <li>Everything on the device: uninstall on Android, iPhone or iPad, or delete Turtle's data folder on desktop (<code>%LOCALAPPDATA%\TurtlePlayer</code>, or <code>~/.turtleplayer</code>).</li>
-  <li>What other services hold (your YouTube history, scrobbles, crash reports you chose to send) is kept by them under their own policies; delete it with them.</li>
+  <li>What other services hold (your YouTube history, scrobbles) is kept by them under their own policies; delete it with them.</li>
 </ul>
+
+<h2 id="website">This website</h2>
+<p>The pages at dhawal.org/turtle are separate from the app. The site's host, Cloudflare, counts page views with its Web Analytics, which Cloudflare says uses no cookies and doesn't follow people from site to site. The download buttons go to GitHub. Nothing on the site knows what you do in the app.</p>
 
 <h2 id="changes">Changes and questions</h2>
 <p>Every change to this policy is in <a href="https://github.com/dhawal-ss/turtle/commits/main/turtle/docs/privacy.md">the file's history on GitHub</a>. Questions go in the <a href="https://github.com/dhawal-ss/turtle/issues">repository's issues</a>.</p>

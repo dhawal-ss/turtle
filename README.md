@@ -56,7 +56,7 @@ Use the buttons at the top, or pick a file from the
 | --- | --- | --- |
 | Android 7 or newer | `androidApp-release.apk` | Open the APK and allow the install. |
 | Android TV, Google TV | the same APK | Sideload it (the Downloader app or `adb install` both work). TVs get their own layout, made for a remote. |
-| Windows 10 and 11 | `Turtle-windows-x64.zip` | Unzip it anywhere and run it. Nothing to install. |
+| Windows 10 and 11 | `Turtle-windows-x64.zip` | Unzip it anywhere and run `Turtle.exe`. Nothing to install. |
 | macOS 15 or newer | `Turtle-macos-arm64.dmg` for Apple silicon, `Turtle-macos-x64.dmg` for Intel | It isn't signed, so the first time right-click the app and choose Open. |
 | Linux, x64 | `Turtle-linux-x64.AppImage` | `chmod +x` it, then run it. |
 | iPhone and iPad, iOS 15 or newer | `Turtle-ios.ipa` | Unsigned. Install it with SideStore, AltStore or whatever sideloading tool you already use. It isn't on the App Store and won't be. |
@@ -94,8 +94,8 @@ fine in Apple's simulator and hasn't been run on a real phone yet, so expect rou
   that takes its colour from the cover art).
 
 What Turtle learns about your taste stays on your device. The things that do go over the network
-(YouTube Music itself, lyrics lookups, the update check, crash reports if you turn them on) are all
-listed on the [privacy page](https://dhawal.org/turtle/privacy/).
+(YouTube Music itself, lyrics lookups, the update check) are all listed on the
+[privacy page](https://dhawal.org/turtle/privacy/).
 
 ### On a computer
 
@@ -117,9 +117,11 @@ The TV app is kept simple on purpose: find something, play it, and have it look 
 Turtle checks this repo's releases for a new version when it starts. What happens next depends on
 where you run it:
 
-- **Android and Android TV:** it offers the update in the app, downloads it and installs it.
-- **Windows, macOS and Linux:** it tells you a new version is out and opens the release page. Download
-  the new file and replace the old one.
+- **Android and Android TV:** the first update asks once for Android's permission to install apps.
+  After that updates install on their own when nothing is playing (Android 12 and newer). Settings,
+  Updates turns that off.
+- **Windows, macOS and Linux:** it downloads the update in the background, checks it against
+  GitHub's checksum and installs it when you close Turtle, or right away with Restart now.
 - **iPhone and iPad:** it tells you and links to the release. Install the new IPA with the same tool
   you used the first time.
 
@@ -153,7 +155,7 @@ To build it you need JDK 25 and, for the Android app, the Android SDK.
 
 ```sh
 git clone --recursive https://github.com/dhawal-ss/turtle
-cd turtle-player
+cd turtle
 
 ./gradlew :androidApp:assembleDebug     # phone, tablet and TV app
 ./gradlew :desktopApp:run               # run the desktop app
