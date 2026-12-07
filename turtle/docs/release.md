@@ -195,7 +195,8 @@ and starts empty.
   made the backup. After Clear listening history nothing is imported again, and a song removed from
   Your listening stays out of later imports.
 - **Turtle-only data** (`turtle.db`: Turtle's play history, feedback, Not interested, artist links,
-  kept shelves) is **not** in that backup. Until Turtle's own export and import ship (roadmap area 5),
+  kept shelves) is **not** in that backup. Builds that have Settings, Turtle data can back it up to a
+  file and restore it in the new app. From an older test build without it,
   the only way across is a developer copy with adb between two debuggable builds. With the new
   debug build installed and the backup restored, but before opening the new app again:
   ```
@@ -273,7 +274,7 @@ out), at start and then at most once an hour, and offers each version once.
   the AppImage or app bundle. `update.log` there says what the last swap did.
 - **The asset names are a contract.** Installed copies look for files ending
   `-windows-x64.zip`, `-macos-arm64.dmg`, `-macos-x64.dmg` and `-linux-x64.AppImage`, and the
-  zip must keep `Metrolist.exe` at its top level. Renaming any of them strands every installed
+  zip must keep `Turtle.exe` at its top level. Renaming any of them strands every installed
   copy on its old version, falling back to the notice.
 - Tested: download checks, zip unpacking (including a zip that tries to write outside its folder),
   and the Windows swap and rollback with real PowerShell, on Windows. The AppImage swap has a test
@@ -380,9 +381,8 @@ Turtle's own version, as a release does.
 
 | Item | Why |
 | --- | --- |
-| Rename the Windows executable, package name and zip (`Metrolist.exe`, `packageName = "Metrolist"`) | About 20 upstream lines across packaging; the hook budget (under 90, 85 used) has no room. The workflow renames the zip instead |
+| Rename the desktop package (`packageName = "Metrolist"`, so the Mac app bundle and the name Windows shows for the process) | About 20 upstream lines across packaging, and the hook budget has no room. The release workflow renames the zip and its launcher instead (`turtle/scripts/name-windows-launcher.ps1`), so Windows people get `Turtle.exe` |
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
 | Windows installer | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip, which updates itself (see [Updates](#updates)) |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |
 | iOS builds and updates | Sideloaded IPA only, not built yet; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
-| Android `turtle.db` export and import | Roadmap area 5 |

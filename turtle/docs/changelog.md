@@ -34,6 +34,8 @@ What's in it:
 - **Your listening.** A page for Turtle's own history, where you can remove single plays or clear
   the lot.
 - **Queue.** Play next and Add to queue can be undone, and every row has its own menu.
+- **Turtle data backup.** Settings, Turtle data saves your plays, taste and Turtle settings to a
+  file, and restores them on another device.
 - **Updates.** Turtle updates itself. On Android and Android TV the first update asks once for
   Android's permission to install apps; after that, updates install on their own when nothing is
   playing (Android 12 and later; Settings, Updates turns this off). On Windows, macOS and Linux it

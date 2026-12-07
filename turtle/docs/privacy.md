@@ -1,6 +1,6 @@
 # Turtle privacy policy
 
-Last changed: 5 December 2026. This covers Turtle on Android, Android TV, iPhone and iPad, Windows,
+Last changed: 6 December 2026. This covers Turtle on Android, Android TV, iPhone and iPad, Windows,
 macOS and Linux. The same policy is at https://dhawal.org/turtle/privacy/, which is the page the app
 opens.
 
@@ -35,8 +35,9 @@ opens.
   settings and sign-in into its own folder on first start. `data-migration.log` in Turtle's data
   folder records which folders were copied, not what was in them.
 
-Turtle's database is not part of the app's backup (Settings, Backup and restore), so a backup file
-you make or share holds none of it.
+Turtle's database is not part of the library backup (Settings, Backup and import), so that backup
+file holds none of it. Turtle's own backup (Settings, Turtle data) does: it saves your plays, votes,
+taste and Turtle settings to a file you choose. That file stays on the device unless you move it.
 
 Android's own backup is a different thing. Today `turtle.db` and the library database are included
 in it, so if your phone backs up apps to your Google account, or you move to a new phone with
@@ -57,8 +58,8 @@ phone. Turn off app backup in Android's settings if you don't want that.
   radio.
 - **Uninstall** (Android, iPhone, iPad) or **delete Turtle's data folder** (desktop) removes
   everything listed above.
-
-Exporting and importing Turtle's own data are not available yet.
+- **Back up Turtle data** and **Restore from a backup** (Settings, Turtle data): copy Turtle's
+  plays, taste and settings to a file you choose, or bring them back from one.
 
 ## What leaves your device, and where it goes
 
@@ -114,8 +115,14 @@ Secret Service on Linux. They are sent only to the service they belong to.
 - Turtle's listening history: Settings, Privacy, Clear listening history.
 - Everything on the device: uninstall on Android, iPhone or iPad, or delete Turtle's data folder on
   desktop (`%LOCALAPPDATA%\TurtlePlayer`, or `~/.turtleplayer`).
-- What other services hold (your YouTube history, scrobbles, crash reports you chose to send) is
-  kept by them under their own policies; delete it with them.
+- What other services hold (your YouTube history, scrobbles) is kept by them under their own
+  policies; delete it with them.
+
+## This website
+
+The pages at dhawal.org/turtle are separate from the app. The site's host, Cloudflare, counts page
+views with its Web Analytics, which Cloudflare says uses no cookies and doesn't follow people from
+site to site. The download buttons go to GitHub. Nothing on the site knows what you do in the app.
 
 ## Changes and questions
 
