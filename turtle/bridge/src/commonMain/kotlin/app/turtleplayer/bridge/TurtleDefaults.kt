@@ -21,6 +21,15 @@ internal object TurtleDefaults {
         Settings.shared.stopMusicOnTaskClear = false
     }
 
+    /**
+     * A song that won't play is skipped instead of pausing everything, as in Spotify. Upstream pauses,
+     * which on a TV left playing in the background looked like the music just stopped. Upstream still
+     * stops after three failures in a row and never skips over a lost connection.
+     */
+    private val skipSongsThatFail = Default("default_skip_failed_songs_v1") {
+        Settings.shared.autoSkipNextOnError = true
+    }
+
     // Upstream's dark theme is not a once-only default: Shell has no theme control, so TurtleUi.install
     // re-applies it at every start (shellThemeMode).
 
@@ -36,7 +45,7 @@ internal object TurtleDefaults {
             enabledLyricsProvidersWithout(LyricsProvider.PAXSENIX, s.lyricsProviderOrder, s.lyricsEnabledProviders)
     }
 
-    private val all = listOf(keepPlayingOnTaskClear, paxsenixLyricsOff)
+    private val all = listOf(keepPlayingOnTaskClear, skipSongsThatFail, paxsenixLyricsOff)
 
     suspend fun applyOnce(store: SqlitePlayEventStore) = applyOnce(all, store::pref, store::setPref)
 
