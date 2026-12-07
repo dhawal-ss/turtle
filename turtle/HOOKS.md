@@ -151,7 +151,7 @@ applied on 23 Nov 2026. Deferred, with no lines left in the budget (see
 
 | Seam | Upstream location | Why deferred |
 | --- | --- | --- |
-| Desktop executable, package name and zip (`Metrolist.exe`, `packageName = "Metrolist"`, `Metrolist-Desktop-Windows.zip`) | `desktopApp/build.gradle.kts` `nativeDistributions`, `packaging-launchers.gradle.kts`, the manager contract in `DesktopUpdateManager.kt` | About 20 lines; the release workflow renames the zip instead |
+| Desktop executable, package name and zip (`Metrolist.exe`, `packageName = "Metrolist"`, `Metrolist-Desktop-Windows.zip`) | `desktopApp/build.gradle.kts` `nativeDistributions`, `packaging-launchers.gradle.kts`, the manager contract in `DesktopUpdateManager.kt` | About 20 lines; the release workflow renames the zip and the launcher inside it instead (`turtle/scripts/name-windows-launcher.ps1`) |
 | Link schemes (`metrolist`, `metrolist-auth`) and the Discord app id | `WindowsAppIdentity.kt`, `DesktopDiscordRegistration.kt`, `AndroidManifest.xml`, `androidApp/build.gradle.kts` `DISCORD_APP_ID` | Needs several lines and Turtle's own Discord application |
 | Turtle's own Sentry project | `SentryManager.kt` (Android release, desktop) | Owner kept upstream's opt-in reporting unchanged (2 lines if a Turtle DSN is wanted) |
 
