@@ -269,6 +269,8 @@ object TurtleBridge {
      */
     fun observePlayer(scope: CoroutineScope, currentSong: StateFlow<SongItem?>, isPlaying: StateFlow<Boolean>, onEndOfTrack: Flow<*>) {
         val ours = isolatedChild(scope, "player observer")
+        // Needs nothing from the runtime, so it starts now: a TV's screensaver pauses the music otherwise.
+        ours.launch { TvAwake.whilePlaying(isPlaying) }
         ours.launch {
             val r = withTimeoutOrNull(STARTUP_WAIT_MS) {
                 var found: TurtleRuntime? = null
