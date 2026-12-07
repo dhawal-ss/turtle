@@ -514,8 +514,8 @@ jobs:
           shopt -s nullglob
           files=(desktopApp/build/compose/binaries/main-release/dmg/*.dmg)
           (( ${#files[@]} == 1 )) || { echo "::error::Expected one DMG, found ${#files[@]}: ${files[*]}"; exit 1; }
-          mkdir -p release-assets
-          cp "${files[0]}" "release-assets/Turtle-macos-$ARCH.dmg"
+          # The build names the app after upstream; the DMG Turtle ships has Turtle.app inside.
+          bash turtle/scripts/name-mac-app.sh "${files[0]}" "release-assets/Turtle-macos-$ARCH.dmg"
 
       - name: Keep the DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
