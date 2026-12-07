@@ -36,6 +36,23 @@ launcher=$(find "$app/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n1)
 [[ -n "$launcher" ]] || { echo "error: no launcher in $app/Contents/MacOS" >&2; exit 1; }
 grep -h 'Xdock' "$app"/Contents/app/*.cfg || true
 
+# Turtle keeps sign-in secrets in the keychain, and a throwaway home has none, so macOS puts
+# "Keychain Not Found" over the window. On CI the throwaway home gets a keychain of its own. Not on
+# anyone's own Mac: if macOS ignored HOME here, this would change that person's default keychain.
+if [[ -n "${CI:-}" ]]; then
+  kc="$work/home/Library/Keychains/login.keychain-db"
+  mkdir -p "$(dirname "$kc")"
+  (
+    export HOME="$work/home"
+    security create-keychain -p turtle-try "$kc" &&
+      security set-keychain-settings "$kc" &&
+      security unlock-keychain -p turtle-try "$kc" &&
+      security list-keychains -d user -s "$kc" &&
+      security default-keychain -d user -s "$kc"
+  ) && echo "The throwaway home has its own keychain." \
+    || echo "warning: could not give the throwaway home a keychain; expect a Keychain Not Found dialog in the screenshot"
+fi
+
 HOME="$work/home" JAVA_TOOL_OPTIONS="-Duser.home=$work/home" "$launcher" > "$out/mac-start.log" 2>&1 &
 sleep 35
 screencapture -x "$out/mac-start.png" > /dev/null 2>&1 || echo "No screenshot (no screen to capture)."
