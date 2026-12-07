@@ -1,7 +1,7 @@
 // Two things for the macOS package, passed to Gradle with --init-script by the macOS jobs.
 //
-// The name: the menu bar and the Dock say Turtle, not upstream's name. The bundle itself is renamed
-// afterwards by turtle/scripts/name-mac-app.sh.
+// The name: Java's own menu items (About Turtle, Quit Turtle) say Turtle, not upstream's name. The
+// bundle and the bold name in the menu bar are renamed afterwards by turtle/scripts/name-mac-app.sh.
 //
 // The version: macOS packaging refuses an app version that starts with 0, and Turtle is at 0.x,
 // so the DMG and the app bundle get 1.<minor>.<patch> instead. Only the bundle's own version

@@ -28,6 +28,10 @@ app=$(find "$mount" -maxdepth 1 -name '*.app' -type d | head -n1)
 [[ -n "$app" ]] || { echo "error: no app in the DMG" >&2; exit 1; }
 echo "App: $(basename "$app")"
 /usr/libexec/PlistBuddy -c 'Print :CFBundleName' -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" || true
+menu=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$app/Contents/Info.plist" 2> /dev/null || true)
+[[ "$(basename "$app")" == "Turtle.app" && "$menu" == "Turtle" ]] || { echo "error: the app or its menu bar name is not Turtle" >&2; exit 1; }
+# Apple silicon refuses to run a bundle whose signature is broken, so say what state it is in.
+codesign --verify --strict "$app" && echo "The signature verifies." || echo "The signature does not verify (or there is none)."
 launcher=$(find "$app/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n1)
 [[ -n "$launcher" ]] || { echo "error: no launcher in $app/Contents/MacOS" >&2; exit 1; }
 grep -h 'Xdock' "$app"/Contents/app/*.cfg || true
