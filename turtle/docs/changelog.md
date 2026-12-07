@@ -8,10 +8,17 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
-## 0.1.1
+## 0.1.2
 
-A small one, mostly for the Mac.
+Mostly a fix for Android TV, plus the Mac changes from 0.1.1, which never went out.
 
+- **Music on the TV doesn't stop after a few minutes any more.** When nobody touched the remote
+  for a while, the TV started its screensaver, and some TVs (TCL's, at least) pause whatever is
+  playing when that happens. So music stopped 10 to 20 minutes in. Now Turtle keeps the screen on
+  while something is playing. Pause it and the screensaver comes back on the TV's usual timer.
+- A song that won't play gets skipped instead of stopping everything. If three in a row fail, or
+  the internet drops, it still stops. If you liked it the old way, turn off "Skip to the next song
+  on error" in Settings, Playback & audio.
 - **The Mac app is called Turtle.** The app in the DMG is `Turtle.app` and the menu bar says
   Turtle. In 0.1.0 both still said Metrolist.
 - When macOS asks whether the app may find devices on your network (that's for casting), the
@@ -19,13 +26,15 @@ A small one, mostly for the Mac.
 
 Things to know:
 
+- On a TV, the screen stays on for as long as music plays. Leave something playing all night and
+  the TV stays on all night.
 - If 0.1.0 is already on your Mac, the update fixes the menu bar, but the app's file keeps its old
   name. To get `Turtle.app`, drag the app from the new DMG into Applications and delete the old
   one. Your library and settings stay either way.
 - This is the first update, so it's the first time Turtle updates itself. On Android it asks once
   for permission to install apps.
 - Last.fm sign-in still fails. It needs a key from Last.fm that Turtle doesn't have yet.
-- The Mac build now gets started once on a test Mac before each release, and it opens. Nobody has
+- The Mac build gets started once on a test Mac before each release, and it opens. Nobody has
   used it on a real Mac yet, and the same goes for Linux, iPhone and iPad. Nothing is signed, so
   the first-start warnings from 0.1.0 still apply.
 
