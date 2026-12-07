@@ -2,12 +2,9 @@ package app.turtleplayer.bridge
 
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.security.MessageDigest
-import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
@@ -337,6 +334,8 @@ object TurtleSelfUpdate {
     private const val MANIFEST = "install-manifest.json"
     private const val LOG = "update.log"
     private const val WAIT_SECONDS = 120
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 60_000
 
     private fun writable(dir: File): Boolean {
         val probe = File(dir, ".turtle-write-check-${ProcessHandle.current().pid()}")
@@ -361,20 +360,29 @@ object TurtleSelfUpdate {
         }
     }
 
-    private val http by lazy {
-        HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(20)).build()
-    }
-
+    /**
+     * HttpURLConnection on purpose: the runtime packed into the released apps has no `java.net.http`
+     * module, so its HttpClient is missing there and this whole object would fail to load. It
+     * follows GitHub's redirect to the file's own host by itself.
+     */
     private fun openStream(uri: URI): java.io.InputStream {
-        val response = http.send(
-            HttpRequest.newBuilder(uri).header("Accept", "application/octet-stream").timeout(Duration.ofMinutes(10)).GET().build(),
-            HttpResponse.BodyHandlers.ofInputStream(),
-        )
-        if (response.statusCode() !in 200..299) {
-            response.body().close()
-            throw IOException("Download returned ${response.statusCode()}")
+        val connection = uri.toURL().openConnection() as HttpURLConnection
+        connection.connectTimeout = CONNECT_TIMEOUT_MS
+        // Per read, not for the whole file: a slow line may take as long as it needs, a dead one may not.
+        connection.readTimeout = READ_TIMEOUT_MS
+        connection.instanceFollowRedirects = true
+        connection.setRequestProperty("Accept", "application/octet-stream")
+        val status = try {
+            connection.responseCode
+        } catch (e: IOException) {
+            connection.disconnect()
+            throw e
         }
-        return response.body()
+        if (status !in 200..299) {
+            connection.disconnect()
+            throw IOException("Download returned $status")
+        }
+        return connection.inputStream
     }
 
     private fun runChecked(command: List<String>) {
