@@ -45,9 +45,6 @@ Turtle also has a page at [dhawal.org/turtle](https://dhawal.org/turtle/).
 
 ## Download
 
-> **0.1.0 isn't out yet.** Until it is, the buttons above go nowhere. This note goes away with the
-> first release.
-
 Use the buttons at the top, or pick a file from the
 [latest release](https://github.com/dhawal-ss/turtle/releases/latest). Each release has a
 `SHA256SUMS` file if you want to check your download.
