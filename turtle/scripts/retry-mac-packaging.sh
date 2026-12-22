@@ -7,8 +7,8 @@
 # Macs that step sometimes fails ("osascript failed", "Could not detach DMG"). It is upstream's
 # code, so it is not changed here (turtle/HOOKS.md); a second run only repeats what failed.
 # Between runs, whatever the failed one left mounted is detached and Finder is restarted.
-# That step also keeps its tools' own errors out of the build's output, so the end of Gradle's
-# log is printed here after a failure.
+# That step also keeps its tools' own errors out of the build's output, so what they wrote to
+# Gradle's log is printed here after a failure.
 set -uo pipefail
 
 (( $# > 0 )) || { echo "usage: retry-mac-packaging.sh <command> [arguments]" >&2; exit 2; }
@@ -20,8 +20,9 @@ for (( n = 1; n <= tries; n++ )); do
 
   log=$(ls -t "${GRADLE_USER_HOME:-$HOME/.gradle}"/daemon/*/daemon-*.out.log 2> /dev/null | head -n1)
   if [[ -n "$log" ]]; then
-    echo "The end of $log:"
-    tail -n 40 "$log" || true
+    # The end of the log is only Gradle shutting down, so pick out what the Mac tools said.
+    echo "What hdiutil and osascript said in $log:"
+    grep -iE 'hdiutil|osascript|execution error|resource busy|could not detach' "$log" | tail -n 20 || echo "  nothing"
   fi
   (( n < tries )) || exit "$status"
 
