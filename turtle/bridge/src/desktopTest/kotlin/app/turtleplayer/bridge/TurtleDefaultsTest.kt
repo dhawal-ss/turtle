@@ -38,6 +38,20 @@ class TurtleDefaultsTest {
         assertEquals(1, later)
     }
 
+    /** Upstream locks the queue by default and Shell has no switch for it: Clear, remove and reorder would be refused for good. */
+    @Test
+    fun theQueueNeverStaysLocked() {
+        val settings = com.metrolist.shared.settings.Settings.shared
+        val before = settings.isQueueLocked
+        try {
+            settings.isQueueLocked = true
+            TurtleDefaults.unlockQueue()
+            assertFalse(settings.isQueueLocked)
+        } finally {
+            settings.isQueueLocked = before
+        }
+    }
+
     private val allButPaxsenix = LyricsProvider.userConfigurable.toSet() - LyricsProvider.PAXSENIX
     private val defaultOrder = LyricsProvider.userConfigurable.joinToString(",") { it.name }
 

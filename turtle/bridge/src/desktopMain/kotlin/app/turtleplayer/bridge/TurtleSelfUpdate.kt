@@ -177,6 +177,8 @@ object TurtleSelfUpdate {
                     staged.deleteRecursively()
                     throw IOException("The download isn't a Turtle Windows folder")
                 }
+                // So the first start after the update is already a quick one.
+                runCatching { TurtleStartCache.repair(staged) }
             }
             Kind.LINUX_APPIMAGE -> {
                 downloaded.copyTo(staged, overwrite = true)

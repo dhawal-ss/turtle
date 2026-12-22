@@ -58,7 +58,7 @@ class TurtleSearch(
     suspend fun historyChanged() = affinity.invalidate()
 
     /** [playable], when given (offline), limits the ranked songs to those ids; see [local]. */
-    suspend fun rerank(query: String, page: SearchSummaryPage, playable: Set<String>? = null): SearchSummaryPage? {
+    suspend fun rerank(query: String, page: SearchSummaryPage, playable: Set<String>? = null, typing: Boolean = false): SearchSummaryPage? {
         // Blocked items are dropped before the engine sees them, so none can be ranked or become the
         // top result, and again on the way out, which is what catches the songs the local stage takes
         // from the library index and the song cache rather than from this page.
@@ -73,7 +73,22 @@ class TurtleSearch(
             artists = artists.map { OnlineArtist(it.title, browseId = it.id) },
             albums = albums.map { OnlineAlbum(it.title, it.artists.firstOrNull()?.name.orEmpty(), browseId = it.id, year = it.year?.toIntOrNull()) },
         )
-        val engine = SearchEngine(library = library, online = PageResults(online), affinity = affinity, config = PAGE_CONFIG)
+        var localBlocked = false
+        val engine = SearchEngine(
+            library = library,
+            online = if (page.summaries.isEmpty()) OnlineSearchProvider.None else PageResults(online),
+            affinity = if (typing) app.turtleplayer.search.AffinityProvider.None else affinity,
+            config = PAGE_CONFIG,
+            eligible = playable?.let { ids -> { track -> track.meta.youtubeId in ids } },
+            allowedIds = { ids ->
+                val candidates = cache.lookup(ids)
+                val allowed = safeBlocked(candidates)
+                if (allowed.size < candidates.size) localBlocked = true
+                allowed.mapNotNullTo(HashSet()) {
+                    it.id.takeIf { id -> playable == null || id in playable }
+                }
+            },
+        )
         val results = withTimeoutOrNull(RERANK_TIMEOUT_MS) { engine.search(query).first { it.isFinal } } ?: return null
 
         val songById = songs.associateBy { it.id }
@@ -108,7 +123,7 @@ class TurtleSearch(
         // screen. `withoutBlocked` returns the page itself when it filtered nothing, so this compares by
         // identity.
         if (ourTop == null && rankedSongs.isEmpty() && rankedArtists.isEmpty() && rankedAlbums.isEmpty()) {
-            return if (visible === page) null else visible
+            return if (visible === page && !localBlocked) null else visible
         }
 
         val summaries = buildList {
@@ -147,8 +162,8 @@ class TurtleSearch(
      * replaces this one when it lands. Offline, [playable] keeps only the songs that can play there.
      * Null when nothing matches (or nothing playable does), so upstream's offline page shows instead.
      */
-    suspend fun local(query: String, playable: Set<String>? = null): SearchSummaryPage? =
-        rerank(query, SearchSummaryPage(emptyList()), playable)
+    suspend fun local(query: String, playable: Set<String>? = null, typing: Boolean = false): SearchSummaryPage? =
+        rerank(query, SearchSummaryPage(emptyList()), playable, typing)
 
     /**
      * [query], trimmed, when our engine reads it as a mood phrase ("rainy sunday jazz"), so search can

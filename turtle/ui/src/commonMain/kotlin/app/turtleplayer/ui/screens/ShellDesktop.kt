@@ -629,14 +629,9 @@ private fun rememberDesktopServices(library: DesktopLibrarySlot, onToast: (Strin
     val copiedText = stringResource(SharedRes.string.link_copied_to_clipboard)
     val toast by rememberUpdatedState(onToast)
     return remember(extras, library, controller, clipboard, scope, copiedText) {
-        // Removal goes through hook #30 (the controller's index removal is a no-op on desktop); undo re-adds.
         val editor = ShellQueueEditor(
-            remove = remove@{ indices ->
-                val original = controller.state.value.queue
-                val removed = indices.filter { it in original.indices }.sorted().map { it to original[it] }
-                if (removed.isEmpty()) return@remove null
-                removed.asReversed().forEach { (index, _) -> extras.removeQueueIndex(index) }
-                QueueUndo(restore = { ShellQueueRestore.reinsert(controller, original, removed) })
+            remove = { indices ->
+                extras.queueEdits?.apply(controller.state.value.queue, indices)?.let { QueueUndo(restore = it) }
             },
             reorder = controller::reorderQueue,
         )

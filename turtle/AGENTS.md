@@ -93,6 +93,8 @@ this on 5 Dec 2026 and it applies to the whole repo.
 ./gradlew -p turtle/engines check                 # all engine tests
 ./gradlew -p turtle/engines :turtle-search:jvmTest  # one module
 ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest  # bridge and Shell tests
+# :shared and :desktopApp tests read your own settings unless XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME
+# and XDG_CACHE_HOME point somewhere else: set all four to scratch folders before running them.
 bash turtle/scripts/check-hooks.sh origin/main     # hook-ledger guard (HEAD: uncommitted work only)
 bash turtle/scripts/test-check-hooks.sh            # the guard's self-test
 bash turtle/scripts/check-release-endpoints.sh     # updaters point at Turtle's releases

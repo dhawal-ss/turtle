@@ -60,7 +60,7 @@ internal object ShellTv {
     /** Opens Now Playing. Upstream hands it to the mini player, which the TV rail stands in for. */
     var openPlayer: (() -> Unit)? by mutableStateOf(null)
 
-    /** True while Now Playing covers the screen, so the rail can take focus back when it closes. */
+    /** True while Now Playing covers the screen, on phones too: the rail takes focus back when it closes, and marks under it hold still. */
     var playerOpen by mutableStateOf(false)
 
     /** Room kept clear at the screen's left edge, for sets that still crop the picture. */

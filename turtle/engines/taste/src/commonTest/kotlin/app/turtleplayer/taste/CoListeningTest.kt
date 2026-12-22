@@ -72,6 +72,17 @@ class CoListeningTest {
     }
 
     @Test
+    fun aForgottenPlayIsNotLinkedToTheNextOne() = runTest {
+        val graph = CoListeningGraph()
+        val (a, b) = listOf(world.artists[0], world.artists[20]).map { world.tracksOf(it).first().playable() }
+        graph.observePlay(play(a, 0).copy(sessionId = "s"))
+        graph.forgetLast { it.key == b.key }
+        graph.forgetLast { it.key == a.key }
+        graph.observePlay(play(b, 1).copy(sessionId = "s"))
+        assertTrue(graph.export().edges.isEmpty())
+    }
+
+    @Test
     fun savedGraphRestoresTheSameVectors() = runTest {
         val graph = learnedGraph(pagesPerArtist = 1)
         val store = CoListeningStore(graph).also { it.rebuild() }

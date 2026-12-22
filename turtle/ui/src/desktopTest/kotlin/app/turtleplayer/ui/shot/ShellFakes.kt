@@ -93,6 +93,7 @@ class FakePlaybackController(
     index: Int = 0,
     playing: Boolean = false,
 ) : PlaybackController {
+    val musicQueue = com.metrolist.shared.playback.MusicQueue().apply { setQueue(queue, index) }
     val mutable = MutableStateFlow(
         PlaybackUiState(
             currentSong = queue.getOrNull(index),
@@ -109,6 +110,9 @@ class FakePlaybackController(
 
     fun update(transform: (PlaybackUiState) -> PlaybackUiState) {
         mutable.value = transform(mutable.value)
+        if (musicQueue.items.value != mutable.value.queue) {
+            musicQueue.setQueue(mutable.value.queue, mutable.value.currentQueueIndex)
+        }
     }
 
     /** No current song: the right panel and the player bar's song area go away. */
@@ -276,9 +280,12 @@ class FakeLibrary(items: List<YTItem> = fakeLibraryItems()) {
  * Desktop player services (hook #30). Without them Shell shows only Now Playing and Devices in the
  * right panel; with them Queue, Lyrics, More and Sleep render too. Lyrics are static lines.
  */
-class FakeExtras {
+class FakeExtras(controller: FakePlaybackController = FakePlaybackController()) {
     val removed = mutableListOf<Int>()
     var sleepActive = false
+
+    /** True makes the player refuse queue edits, as for a Listen Together guest. */
+    var refuseEdits = false
     val extras = DesktopPlayerExtras(
         lyrics = { List(24) { LyricsEntry(time = it * 4_000L, text = "Lyric line $it") } },
         lyricsLoading = { false },
@@ -286,6 +293,19 @@ class FakeExtras {
         lyricsSongId = { null },
         loadLyrics = {},
         removeQueueIndex = { removed += it },
+        queueEdits = com.metrolist.shared.turtle.DesktopQueueEdits(
+            controller.musicQueue, { false },
+            { ids, _ ->
+                if (!refuseEdits) removed += ids
+                (if (refuseEdits) null else controller.musicQueue.removeAt(ids)).also {
+                    controller.update { state -> state.copy(queue = controller.musicQueue.items.value) }
+                }
+            },
+            { removal ->
+                controller.musicQueue.restore(removal)
+                controller.update { state -> state.copy(queue = controller.musicQueue.items.value) }
+            },
+        ),
         startSleepTimer = { _, _ -> sleepActive = true },
         cancelSleepTimer = { sleepActive = false },
         sleepTimerActive = { sleepActive },

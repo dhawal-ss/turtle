@@ -16,6 +16,7 @@ import app.turtleplayer.events.imports.ImportReport
 import app.turtleplayer.events.imports.StagedImport
 import app.turtleplayer.events.imports.commit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import app.turtleplayer.events.TrackFeedback
@@ -257,7 +258,13 @@ class TurtleRuntime(
             home.start(
                 scope,
                 libraryReady = {
-                    librarySync.awaitReady()
+                    if (withTimeoutOrNull(10_000L) { librarySync.awaitReady() } == null) {
+                        TurtleLog.info("home: library unavailable, refreshing again after recovery")
+                        scope.launch {
+                            librarySync.awaitReady()
+                            home.refresh()
+                        }
+                    }
                     awaitStartupImport()
                 },
             )
@@ -277,7 +284,24 @@ class TurtleRuntime(
                 turtleScope.scope.launch { likesChanged(burst = added >= LIKE_BURST) }
             }
         }
-        if (warmStreamResolverOnStart) scope.launch { warmStreamResolver() }
+        if (warmStreamResolverOnStart) scope.launch {
+            // Leave first composition and database recovery ahead of speculative resolver work.
+            delay(1_000L)
+            warmStreamResolver()
+        }
+        scope.launch(Dispatchers.IO) {
+            delay(1_000L)
+            // A play that comes first or meanwhile waits only for what is left; a failure shows on that play.
+            runCatching { loadAudioDecoder() }.onFailure { TurtleLog.error("audio decoder did not load ahead", it) }
+        }
+        scope.launch {
+            // The first search of a run costs far more than the rest while its code loads, and it used to be
+            // the first letter typed that paid. One broad search nobody sees takes that on instead.
+            librarySync.awaitReady()
+            delay(2_000L)
+            runCatching { search.local("s", typing = true) }
+                .onFailure { if (it is CancellationException) throw it else TurtleLog.error("search did not warm up", it) }
+        }
         scope.launch { watchLikes() }
         TurtleLog.info("runtime started")
     }
@@ -553,7 +577,8 @@ class TurtleRuntime(
      * false (typing) may reuse offline ids read in the last [OFFLINE_IDS_TTL_MS].
      */
     suspend fun searchLocal(query: String, offline: Boolean = false, fresh: Boolean = true): SearchSummaryPage? {
-        if (query.isBlank() || !librarySync.isReady()) return null
+        if (query.isBlank()) return null
+        if (!librarySync.isReady() && withTimeoutOrNull(2_000L) { librarySync.awaitReady() } == null) return null
         return try {
             val playable = if (isOnline() && !offline) {
                 // Online again: the next offline period reads the ids anew.
@@ -562,7 +587,7 @@ class TurtleRuntime(
             } else {
                 librarySync.playableOffline(offlineIdsFor(fresh))
             }
-            search.local(query.trim(), playable)
+            search.local(query.trim(), playable, typing = !fresh)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1064,7 +1089,8 @@ class TurtleRuntime(
                 importWrites.withLock {
                     // First, while Turtle's first play is still stored: the Metrolist import never brings the song back.
                     history.forget(identity, storedKeys)
-                    store.deleteTracks { it.key.value in storedKeys || listeningIdentity(it) == identity }
+                    val isSong = { t: TrackMeta -> t.key.value in storedKeys || listeningIdentity(t) == identity }
+                    observer.forget(isSong).also { coListening.forgetLast(isSong) }
                 }
             TurtleLog.info("listening: removed $n plays of one song")
             // The older-skips count Settings shows.
@@ -1074,7 +1100,12 @@ class TurtleRuntime(
         }
     }
 
-    /** "Clear listening history": deletes every stored play, imports included, then rebuilds. Returns the count. */
+    /**
+     * "Clear listening history": deletes every stored play, imports included, and what was learned from
+     * them (the co-listening graph, exploration, recent recommendations, kept shelves), then rebuilds.
+     * What the listener chose stays: likes, hides, artist picks, the dial and the Infinity Mix's tuning.
+     * Returns the count.
+     */
     suspend fun clearListeningHistory(): Int {
         tasteRestored.await()
         return withContext(NonCancellable) {
@@ -1082,11 +1113,19 @@ class TurtleRuntime(
                 importWrites.withLock {
                     // First: the Metrolist import never brings any of it back.
                     history.clear()
-                    store.deleteAllPlays()
+                    // No save of the graph between the delete and the reload, or it would write the old one back.
+                    coListening.holdingSaves {
+                        observer.clearHistory().also { coListening.reload() }
+                    }
                 }
             TurtleLog.info("listening: cleared $n plays")
+            guarded("end a taste reset") { historyLens.onHistoryCleared() }
+            guarded("forget what taste learned") { taste.forgetHistory() }
+            guarded("rebuild the co-listening vectors") { withTimeoutOrNull(REBUILD_WAIT_MS) { coListening.rebuildNow() } }
             runCatching { historyLens.load() }
             historyReadingChanged()
+            // Fetches from YouTube, so the clear does not wait for it.
+            turtleScope.scope.launch { guarded("learn the artist picks again") { artistPicks.relearn() } }
             n
         }
     }
@@ -1119,8 +1158,19 @@ class TurtleRuntime(
         }
     }
 
+    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("listening: could not $what", e)
+        }
+    }
+
     /** How taste reads history changed: rebuild the profile now, then Home, Jump back in and search. */
     private suspend fun historyReadingChanged() {
+        search.historyChanged()
         // The listening page's kept summaries were read from the old history.
         runCatching { listening?.invalidate() }
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("listening: could not invalidate", it) }
@@ -1129,10 +1179,10 @@ class TurtleRuntime(
         // Shelves kept for the day or week were built from the old reading.
         taste.refreshShelves()
         saveTasteState()
-        search.historyChanged()
         turtleScope.scope.launch {
             homeRows.onControlsChanged()
-            home.refresh()
+            // Not refresh: a build already running was planned from the history before.
+            home.rebuild()
         }
     }
 
@@ -1188,8 +1238,9 @@ class TurtleRuntime(
             return null
         }
         val hits = library.read { lexical, _ ->
-            // History-only songs share the index, so over-fetch before keeping library songs.
-            lexical.search(LexicalQuery.of(term, asYouType = false), limit = (offset + PAGE_SIZE) * 2, types = setOf(DocType.TRACK))
+            lexical.search(LexicalQuery.of(term, asYouType = false), limit = offset + PAGE_SIZE, types = setOf(DocType.TRACK)) {
+                LocalSource.LIBRARY in it.sources
+            }
         }
         return hits.asSequence()
             .mapNotNull { (it.item as? LocalItem.Track)?.track }
@@ -1206,6 +1257,9 @@ class TurtleRuntime(
         const val RANK_TIMEOUT_MS = 1_500L
         const val TAG_TIMEOUT_MS = 200L
         const val RESTORE_WAIT_MS = 1_000L
+
+        /** How long clearing listening history waits for the emptied graph's vectors; the loop finishes them anyway. */
+        const val REBUILD_WAIT_MS = 5_000L
 
         /** How long the radio seed lookup may wait on the player's lock before ranking goes seedless. */
         const val SEED_WAIT_MS = 500L

@@ -64,7 +64,7 @@ class LexicalIndex {
         var artist: ArtistRef? = null
         var album: AlbumRef? = null
         var refCount = 0
-        val nameKey: String = fields.firstOrNull { it.field == LexicalScorer.primaryField(type) }?.tokens?.joinToString(" ").orEmpty()
+        val nameKey: String = fields.firstOrNull { it.field == LexicalScorer.primaryField(type) }?.tokens?.joinToString(" ") { it.text }.orEmpty()
 
         fun item(): LocalItem = when (type) {
             DocType.TRACK -> LocalItem.Track(track!!)
@@ -99,7 +99,7 @@ class LexicalIndex {
      */
     fun upsert(meta: TrackMeta, sources: Set<LocalSource> = setOf(LocalSource.LIBRARY)) {
         if (trackSlots.containsKey(meta.key)) remove(meta.key)
-        val (canonical, fields) = DocBuilder.track(meta)
+        val (canonical, fields) = DocBuilder.track(meta, vocabulary::intern)
         val slot = insert(Doc(DocType.TRACK, fields).also { it.track = IndexedTrack(meta, canonical, sources.ifEmpty { setOf(LocalSource.LIBRARY) }) })
         trackSlots[meta.key] = slot
         meta.artists.filter { it.isNotBlank() }.distinctBy { ArtistKey.of(it) }.forEach { retainArtist(it) }
@@ -130,16 +130,29 @@ class LexicalIndex {
         }
     }
 
-    fun search(query: LexicalQuery, limit: Int = 50, types: Set<DocType> = ALL_TYPES): List<LexicalHit> {
+    fun search(query: LexicalQuery, limit: Int = 50, types: Set<DocType> = ALL_TYPES, eligible: ((IndexedTrack) -> Boolean)? = null): List<LexicalHit> {
         val q = CompiledQuery(query.tokens)
         if (q.size == 0) return emptyList()
-        val termMatches = Array(q.size) { HashMap<String, TermMatch>() }
+        val matched = ArrayList<Term>()
+        try {
+            return search(q, limit, types, eligible, matched)
+        } finally {
+            matched.forEach { it.matches = null }
+        }
+    }
+
+    /** Fills [matched] with the terms whose scratch the caller must clear. */
+    private fun search(q: CompiledQuery, limit: Int, types: Set<DocType>, eligible: ((IndexedTrack) -> Boolean)?, matched: MutableList<Term>): List<LexicalHit> {
         val hitMask = IntArray(docs.size)
         val touched = IntList(64)
         for (qi in 0 until q.size) {
             val required = q.isRequired(qi)
             vocabulary.forEachMatch(q.matchers[qi]) { term, match ->
-                termMatches[qi][term.text] = match
+                val matches = term.matches ?: arrayOfNulls<TermMatch>(q.size).also {
+                    term.matches = it
+                    matched += term
+                }
+                matches[qi] = match
                 if (required) {
                     val bit = 1 shl qi
                     term.postings.forEach { d ->
@@ -151,22 +164,31 @@ class LexicalIndex {
         }
         // With 3+ query tokens, documents matching far fewer tokens than the best ones are noise.
         var maxHits = 0
+        if (eligible != null) {
+            touched.forEach { d ->
+                val track = docs[d]?.track
+                if (track != null && !eligible(track)) hitMask[d] = 0
+            }
+        }
         touched.forEach { d -> maxHits = maxOf(maxHits, hitMask[d].countOneBits()) }
         val minHits = if (maxHits >= 3) maxHits - 1 else 1
-        val lookup = { qi: Int, term: String -> termMatches[qi][term] }
-        val hits = ArrayList<Pair<Int, DocScore>>()
+        val pass = LexicalScorer.Pass(q) { qi, term -> term.matches?.get(qi) }
+        val page = BestDocs(limit)
         touched.forEach { d ->
             if (hitMask[d].countOneBits() < minHits) return@forEach
             val doc = docs[d] ?: return@forEach
             if (doc.type !in types) return@forEach
-            LexicalScorer.score(doc.type, doc.fields, q, lookup)?.let { hits += d to it }
+            val score = pass.rank(doc.type, doc.fields)
+            if (score >= 0f) page.offer(d, score)
         }
-        hits.sortWith(compareByDescending<Pair<Int, DocScore>> { it.second.score }.thenBy { it.first })
-        return hits.take(limit).map { (d, s) -> docs[d]!!.toHit(s) }
+        return page.drain().map { d ->
+            val doc = docs[d]!!
+            doc.toHit(pass.details(pass.rank(doc.type, doc.fields)))
+        }
     }
 
-    fun search(parsed: ParsedQuery, limit: Int = 50, types: Set<DocType> = ALL_TYPES): List<LexicalHit> =
-        search(parsed.toLexicalQuery(), limit, types)
+    fun search(parsed: ParsedQuery, limit: Int = 50, types: Set<DocType> = ALL_TYPES, eligible: ((IndexedTrack) -> Boolean)? = null): List<LexicalHit> =
+        search(parsed.toLexicalQuery(), limit, types, eligible)
 
     /** Known artist names, for query understanding. */
     val artistLexicon: NameLexicon = NameLexicon { tokens, lastIsPrefix -> lookupName(DocType.ARTIST, tokens, lastIsPrefix) }
@@ -212,7 +234,7 @@ class LexicalIndex {
             var quality = 0f
             var ok = true
             for (i in tokens.indices) {
-                val m = matchers[i].match(name[i])
+                val m = matchers[i].match(name[i].text, name[i].signature)
                 if (m == null || m.kind == MatchKind.INFIX) {
                     ok = false
                     break
@@ -242,7 +264,7 @@ class LexicalIndex {
         val key = ArtistKey.of(name)
         if (key.value.isEmpty()) return
         val slot = artistSlots.getOrPut(key) {
-            insert(Doc(DocType.ARTIST, DocBuilder.artist(name)).also { it.artist = ArtistRef(key, name) })
+            insert(Doc(DocType.ARTIST, DocBuilder.artist(name, vocabulary::intern)).also { it.artist = ArtistRef(key, name) })
         }
         docs[slot]!!.refCount++
     }
@@ -259,7 +281,7 @@ class LexicalIndex {
     private fun retainAlbum(meta: TrackMeta) {
         val key = meta.albumKey ?: return
         val slot = albumSlots.getOrPut(key) {
-            insert(Doc(DocType.ALBUM, DocBuilder.album(meta.album!!, meta.primaryArtist)).also { it.album = AlbumRef(key, meta.album!!, meta.primaryArtist) })
+            insert(Doc(DocType.ALBUM, DocBuilder.album(meta.album!!, meta.primaryArtist, vocabulary::intern)).also { it.album = AlbumRef(key, meta.album!!, meta.primaryArtist) })
         }
         docs[slot]!!.refCount++
     }
@@ -277,7 +299,7 @@ class LexicalIndex {
         lookupCache.clear()
         val slot = if (freeSlots.isNotEmpty()) freeSlots.removeAt(freeSlots.lastIndex) else docs.size.also { docs.add(null) }
         docs[slot] = doc
-        doc.fields.asSequence().flatMap { it.allTerms() }.distinct().forEach { vocabulary.addPosting(it, slot) }
+        doc.fields.asSequence().flatMap { it.allTerms() }.distinct().forEach { it.postings.add(slot) }
         if (doc.nameKey.isNotEmpty()) {
             val names = namesByType.getValue(doc.type)
             names.getOrPut(doc.nameKey) { ArrayList(1) }.add(slot)
@@ -308,4 +330,61 @@ class LexicalIndex {
         val ALL_TYPES: Set<DocType> = DocType.entries.toSet()
         private const val LOOKUP_CACHE_SIZE = 512
     }
+}
+
+/** Keeps the [limit] best-scored documents, equal scores going to the lower slot: a heap with the worst one on top. */
+internal class BestDocs(private val limit: Int) {
+    private var docs = IntArray(minOf(maxOf(limit, 0), 64))
+    private var scores = FloatArray(docs.size)
+    private var size = 0
+
+    fun offer(doc: Int, score: Float) {
+        if (size < limit) {
+            if (size == docs.size) {
+                docs = docs.copyOf(minOf(size * 2, limit))
+                scores = scores.copyOf(docs.size)
+            }
+            var i = size++
+            while (i > 0) {
+                val parent = (i - 1) / 2
+                if (!worse(doc, score, docs[parent], scores[parent])) break
+                docs[i] = docs[parent]
+                scores[i] = scores[parent]
+                i = parent
+            }
+            docs[i] = doc
+            scores[i] = score
+        } else if (size > 0 && worse(docs[0], scores[0], doc, score)) {
+            sink(doc, score)
+        }
+    }
+
+    /** Best first. Empties the heap. */
+    fun drain(): IntArray {
+        val out = IntArray(size)
+        while (size > 0) {
+            out[size - 1] = docs[0]
+            size--
+            if (size > 0) sink(docs[size], scores[size])
+        }
+        return out
+    }
+
+    /** Replaces the worst document with [doc]. */
+    private fun sink(doc: Int, score: Float) {
+        var i = 0
+        while (true) {
+            var child = 2 * i + 1
+            if (child >= size) break
+            if (child + 1 < size && worse(docs[child + 1], scores[child + 1], docs[child], scores[child])) child++
+            if (!worse(docs[child], scores[child], doc, score)) break
+            docs[i] = docs[child]
+            scores[i] = scores[child]
+            i = child
+        }
+        docs[i] = doc
+        scores[i] = score
+    }
+
+    private fun worse(doc: Int, score: Float, other: Int, otherScore: Float) = score < otherScore || (score == otherScore && doc > other)
 }

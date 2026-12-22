@@ -16,6 +16,8 @@ internal actual fun Scope.turtleDatabaseSpec(): TurtleDatabaseSpec {
 
 internal actual val warmStreamResolverOnStart: Boolean = true
 
+internal actual fun loadAudioDecoder() = TurtleAudioDecoder.load()
+
 internal actual val platformDbFiles: TurtleDbFiles =
     object : TurtleDbFiles {
         override fun exists(path: String): Boolean = File(path).exists()

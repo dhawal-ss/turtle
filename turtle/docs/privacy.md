@@ -50,7 +50,8 @@ phone. Turn off app backup in Android's settings if you don't want that.
 - **Pause listening history** (Settings, Privacy): songs you play are not recorded or used to learn
   your taste. Likes, playlist adds and Not interested still count, because you chose them.
 - **Clear listening history** (Settings, Privacy): deletes every play Turtle has stored, imported
-  history included.
+  history included, and what it learned from them, so recommendations start over. What you chose
+  stays: likes, playlists, artist picks, hidden songs and artists, and the Infinity Mix's tuning.
 - **Remove from your listening** (Your listening): deletes one song's plays.
 - **Reset taste** (Settings, Recommendations): recommendations start over from your next play.
   Nothing is deleted, so you can undo it.

@@ -174,14 +174,41 @@ class TurtleArtistPicks internal constructor(
             for (artist in chosen) learnFrom(artist)
             taste.onboard(chosen.map { ArtistKey.of(it.title) })
             saveTaste()
-            // In the sync loop, never beside it; bounded, as the loop may not run (tests, a failed start).
-            withTimeoutOrNull(REBUILD_WAIT_MS) { coListening.rebuildNow() }
+            rebuildVectors()
             // A daily mix kept for today would otherwise hide the picks until tomorrow.
             taste.refreshShelves()
             refreshHomeSafely()
             refresh()
         }
         TurtleLog.info("artist picks: saved ${chosen.size}")
+    }
+
+    /**
+     * Clearing listening history emptied the co-listening graph, which the picks' mixes are built
+     * from: learns the saved picks again. Does nothing without picks.
+     */
+    suspend fun relearn() {
+        lock.withLock {
+            val picks = readPicks()
+            if (picks.isEmpty()) return@withLock
+            for (p in picks) learnFrom(ArtistItem(id = p.id, title = p.title, thumbnail = p.thumbnail))
+            rebuildVectors()
+            taste.refreshShelves()
+            refreshHomeSafely()
+            refresh()
+        }
+    }
+
+    // In the sync loop, never beside it; bounded, as the loop may not run (tests, a failed start). A
+    // failed rebuild is tried again by the loop, so it must not stop the picks from being used.
+    private suspend fun rebuildVectors() {
+        try {
+            withTimeoutOrNull(REBUILD_WAIT_MS) { coListening.rebuildNow() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("artist picks: could not rebuild the vectors", e)
+        }
     }
 
     /** "Skip" on Home's card: it does not come back (Turtle settings still open the picks). */

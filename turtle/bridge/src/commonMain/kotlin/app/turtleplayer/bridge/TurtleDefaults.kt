@@ -87,6 +87,7 @@ internal object TurtleDefaults {
 
     /** Resets what Turtle never keeps between runs. A failure is logged and never blocks the start. */
     fun applyEveryStart() {
+        unlockQueue()
         try {
             if (forgetSpotifySession({ Settings.shared.spotifySession }, { Settings.shared.spotifySession = it })) {
                 Snapshot.sendApplyNotifications()
@@ -96,6 +97,21 @@ internal object TurtleDefaults {
             throw e
         } catch (e: Exception) {
             TurtleLog.error("Turtle start reset failed", e)
+        }
+    }
+
+    /**
+     * Upstream's queue lock is on by default and its only switch is on upstream's own queue screen,
+     * which Shell replaces. Left on, the player refuses to clear, remove or reorder on desktop with no
+     * way to turn it off, so Turtle never keeps it.
+     */
+    internal fun unlockQueue(settings: Settings = Settings.shared) {
+        try {
+            if (!settings.isQueueLocked) return
+            settings.isQueueLocked = false
+            Snapshot.sendApplyNotifications()
+        } catch (e: Exception) {
+            TurtleLog.error("could not unlock the queue", e)
         }
     }
 

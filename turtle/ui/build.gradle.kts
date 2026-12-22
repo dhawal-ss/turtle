@@ -89,6 +89,10 @@ kotlin {
 // A deadlocked screenshot test must fail the run, not hold it (one held a run for 100 minutes on
 // 4 Dec 2026). The whole suite takes a few minutes.
 tasks.withType<Test>().configureEach {
+    // Tests never open the developer's own Turtle settings or library (as in turtle-bridge).
+    val xdg = layout.buildDirectory.dir("test-xdg").get().asFile
+    val homes = mapOf("XDG_DATA_HOME" to "data", "XDG_CONFIG_HOME" to "config", "XDG_STATE_HOME" to "state", "XDG_CACHE_HOME" to "cache")
+    for ((variable, dir) in homes) environment(variable, xdg.resolve(dir).absolutePath)
     timeout.set(Duration.ofMinutes(20))
     // A failed test says why in the log itself, which is all CI leaves to read without its report.
     testLogging {

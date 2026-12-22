@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.Canvas
@@ -20,6 +19,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -70,7 +72,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -82,7 +83,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -227,25 +227,49 @@ fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)?
     }
 }
 
-/** Three bars bouncing out of phase: the "this is playing" mark. Still bars of three heights under reduced motion. */
+/**
+ * Three bars bouncing out of phase: the "this is playing" mark. Still bars of three heights under reduced motion.
+ * It is on screen for as long as music plays, so it moves [EQUALIZER_STEP_MS] apart instead of on every frame: a
+ * phone or TV then redraws about 12 times a second, not 60 to 120. Every mark on screen steps in the same frame, and
+ * the ones under an open player hold still.
+ */
 @Composable
 fun Equalizer(color: Color = Shell.colors.accent, height: Dp = 14.dp, modifier: Modifier = Modifier) {
-    if (Shell.reducedMotion) {
-        Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-            for (s in StillBars) {
-                Box(Modifier.width(3.dp).height(height).graphicsLayer { scaleY = s; transformOrigin = TransformOrigin(0.5f, 1f) }.background(color))
+    val still = Shell.reducedMotion
+    val step = remember { mutableIntStateOf(0) }
+    val seen = shellVisible() && (LocalInPlayer.current || !ShellTv.playerOpen)
+    if (!still && seen) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                // Waits here, not in the timer, while the app is in the background: no frames come then.
+                val now = withFrameMillis { it }
+                step.intValue = (now / EQUALIZER_STEP_MS % EQUALIZER_STEPS).toInt()
+                delay(EQUALIZER_STEP_MS - now % EQUALIZER_STEP_MS)
             }
         }
-        return
     }
-    val t = rememberInfiniteTransition()
-    Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        repeat(3) { i ->
-            val s by t.animateFloat(0.3f, 1f, infiniteRepeatable(tween(400, delayMillis = i * 130, easing = ShellMotion.Emphasized), RepeatMode.Reverse))
-            Box(Modifier.width(3.dp).height(height).graphicsLayer { scaleY = s; transformOrigin = TransformOrigin(0.5f, 1f) }.background(color))
+    Canvas(modifier.size(13.dp, height)) {
+        val bar = 3.dp.toPx()
+        for (i in 0 until 3) {
+            val h = size.height * if (still) StillBars[i] else equalizerBar(i, step.intValue)
+            drawRect(color, Offset(i * (bar + 2.dp.toPx()), size.height - h), Size(bar, h))
         }
     }
 }
+
+/** True inside the full player, where its own marks are the ones in view. */
+internal val LocalInPlayer = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** How tall bar [bar] stands at [step], as a part of the whole: each swings at its own pace, and all meet again after [EQUALIZER_STEPS]. */
+internal fun equalizerBar(bar: Int, step: Int): Float {
+    val swings = EqualizerSwings[bar]
+    val at = kotlin.math.sin(2.0 * kotlin.math.PI * (swings * step.toDouble() / EQUALIZER_STEPS + bar / 3.0))
+    return (0.65 + 0.35 * at).toFloat()
+}
+
+private const val EQUALIZER_STEP_MS = 80L
+internal const val EQUALIZER_STEPS = 60
+private val EqualizerSwings = intArrayOf(5, 7, 6)
 
 /** The Equalizer's bar heights when it stands still. */
 private val StillBars = floatArrayOf(0.55f, 1f, 0.75f)

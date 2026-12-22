@@ -106,6 +106,33 @@ class ShellDesktopQueueShotTest {
         assertTrue(ui.onAllNodes(hasText("Song 5")).fetchSemanticsNodes().isEmpty(), "queue rows still on screen after Escape")
     }
 
+    /** Clear empties what is next and Undo puts it back; a refused Clear says so and offers no Undo. */
+    @Test
+    fun clearUndoAndRefusalSayWhatHappened() = shellShots(1600.dp, 900.dp) {
+        val controller = FakePlaybackController(playing = true)
+        val extras = FakeExtras(controller)
+        val shell = ShellDesktopFixture(controller = controller, extras = extras)
+        render { shell.Content() }
+        clickLabel("Queue")
+        val before = controller.state.value.queue
+        assertTrue(before.size > 2)
+        fun clickText(text: String) {
+            ui.onNode(hasText(text), useUnmergedTree = true).performTouchInput { click() }
+            idle()
+        }
+
+        clickText("Clear queue")
+        assertEquals(1, controller.state.value.queue.size)
+        clickText("Undo")
+        assertEquals(before, controller.state.value.queue)
+
+        extras.refuseEdits = true
+        clickText("Clear queue")
+        assertEquals(before, controller.state.value.queue)
+        text("Couldn't change the queue").assertIsDisplayed()
+        assertTrue(ui.onAllNodes(hasText("Undo")).fetchSemanticsNodes().isEmpty(), "a refused Clear offered Undo")
+    }
+
     /** 3: an open narrow queue docks when the window widens, and becomes the overlay again when it narrows. */
     @Test
     fun queueMovesBetweenOverlayAndDockOnResize() = shellShots(1080.dp, 720.dp) {

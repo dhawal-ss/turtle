@@ -241,7 +241,7 @@ class ShellDesktopFixture(
     val navigator: Navigator = fakeNavigator(),
     val library: FakeLibrary = FakeLibrary(),
     /** Null drops desktop services: the right panel then shows only Now Playing and Devices. */
-    val extras: FakeExtras? = FakeExtras(),
+    val extras: FakeExtras? = FakeExtras(controller),
     val playerBar: Boolean = true,
     /** The player bar's slot: volume and its callbacks. */
     val playerBarSlot: DesktopPlayerBarSlot = fakePlayerBarSlot(),

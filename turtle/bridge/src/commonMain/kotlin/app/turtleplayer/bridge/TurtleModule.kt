@@ -291,6 +291,7 @@ object TurtleBridge {
             }
             r.observer.attach(ours, currentSong, isPlaying, onEndOfTrack)
             TurtleLog.info("player observer attached")
+            if (!supportsPlaybackDiagnostics) return@launch
             ours.launch { r.crashResume(currentSong, isPlaying) }
             // Drive log heartbeat: a gap between two beats means the system froze or killed the player.
             // Only while something is playing, which is when a gap means anything; a bare timer wrote to
@@ -1306,6 +1307,13 @@ object TurtleBridge {
  * do this from their UI; desktop never does, so its first play pays the full extractor warm-up.
  */
 internal expect val warmStreamResolverOnStart: Boolean
+
+/**
+ * Loads the audio decoder ahead of the first play, where it is a set of native files that otherwise
+ * load on that play. The first time a PC sees them its antivirus checks each one: on Windows that made
+ * the first song take 9 to 10 seconds to start. Slow, so off the UI thread. Nothing to do on phones.
+ */
+internal expect fun loadAudioDecoder()
 
 /**
  * Off in tests that fill upstream's database before they start the runtime themselves: an automatic

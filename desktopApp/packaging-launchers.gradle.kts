@@ -45,11 +45,11 @@ tasks.register("createAppImageLocal") {
             """
 [Desktop Entry]
 Type=Application
-Name=Metrolist
+Name=Turtle
 Exec=Metrolist %u
 Icon=Metrolist
 StartupWMClass=Metrolist
-Comment=Metrolist music client
+Comment=Turtle Player
 Categories=AudioVideo;Player;
 Terminal=false
 MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;

@@ -50,6 +50,18 @@ interface OpenPlayCheckpoint {
     suspend fun take(): PlayEvent?
 }
 
+/**
+ * A checkpoint kept in the same database as the plays, so storing a play and clearing its checkpoint
+ * commit together: a crash between the two can neither lose the play nor store it twice.
+ */
+interface AtomicPlayCheckpoint : OpenPlayCheckpoint {
+    /** Stores [event] (null: nothing to store) and clears the saved play, as one write. */
+    suspend fun finishPlay(event: PlayEvent?)
+
+    /** Stores what [transform] makes of the saved play (null drops it) and clears it, as one write. */
+    suspend fun recoverPlay(transform: (PlayEvent) -> PlayEvent?): PlayEvent?
+}
+
 /** Resolves local hour and ISO weekday for an epoch time; the bridge supplies the device time zone. */
 fun interface LocalTimeResolver {
     fun hourAndWeekday(epochMs: Long): Pair<Int, Int>
@@ -131,11 +143,50 @@ class ListeningSessionTracker(
     private var device = DeviceType.UNKNOWN
     private var network = NetworkType.UNKNOWN
 
+    private var lastSaved: PlayEvent? = null
+    private val writes = Mutex()
+
+    /** Serialize clears with the entire close, including a possibly suspended append. */
+    suspend fun forget(matching: (TrackMeta) -> Boolean): Int = writes.withLock {
+        checkpointLock.withLock {
+            val affected = mutex.withLock {
+                open?.takeIf { matching(it.start.track) }?.also { it.recordable = false } != null
+            }
+            val count = store.deleteTracks(matching)
+            if (affected) {
+                if (checkpoint !is AtomicPlayCheckpoint) checkpoint?.save(null)
+                lastSaved = null
+            }
+            count
+        }
+    }
+
+    suspend fun clearHistory(): Int = writes.withLock {
+        checkpointLock.withLock {
+            mutex.withLock { open?.recordable = false }
+            val count = store.deleteAllPlays()
+            if (checkpoint !is AtomicPlayCheckpoint) checkpoint?.save(null)
+            lastSaved = null
+            count
+        }
+    }
+
     suspend fun onSignal(signal: PlaybackSignal) {
-        val closed: Closed? = mutex.withLock { handle(signal, clock.nowMs()) }
-        closed?.event?.let { store.append(it) }
-        // A closed play, stored or dropped, must never be recovered after a restart: replace its checkpoint right away.
-        if (closed != null) checkpoint()
+        writes.withLock {
+            val closed = mutex.withLock { handle(signal, clock.nowMs()) } ?: return
+            if (checkpoint is AtomicPlayCheckpoint) {
+                checkpointLock.withLock {
+                    checkpoint.finishPlay(closed.event)
+                    lastSaved = null
+                }
+            } else {
+                closed.event?.let { store.append(it) }
+                checkpointLock.withLock {
+                    checkpoint?.save(null)
+                    lastSaved = null
+                }
+            }
+        }
     }
 
     /** Saves the play in progress (if it has been heard) through [checkpoint]; call every few seconds. */
@@ -148,7 +199,10 @@ class ListeningSessionTracker(
                 if (!recording()) o.recordable = false
                 if (o.recordable && o.playedMs(now) >= MIN_CHECKPOINT_MS) event(o, EndReason.STOPPED, now) else null
             }
-            cp.save(provisional)
+            if (provisional != lastSaved) {
+                cp.save(provisional)
+                lastSaved = provisional
+            }
         }
     }
 
@@ -157,8 +211,14 @@ class ListeningSessionTracker(
      * ends, and its saved checkpoint is cleared right away.
      */
     suspend fun onHistoryPaused() {
-        mutex.withLock { open?.recordable = false }
-        checkpoint()
+        writes.withLock {
+            checkpointLock.withLock {
+                mutex.withLock { open?.recordable = false }
+                // A privacy action clears even a checkpoint left by a previous process.
+                checkpoint?.save(null)
+                lastSaved = null
+            }
+        }
     }
 
     /**
@@ -166,13 +226,17 @@ class ListeningSessionTracker(
      * STOPPED, or COMPLETED when it had been heard nearly to the end. Call once at startup. Dropped
      * (but still cleared) when listening history is paused by then.
      */
-    suspend fun recover(): PlayEvent? {
-        val saved = checkpoint?.take() ?: return null
-        if (!recording()) return null
-        val finished = (saved.completion ?: 0f) >= COMPLETED_SHARE
-        val event = saved.copy(endReason = if (finished) EndReason.COMPLETED else EndReason.STOPPED)
-        store.append(event)
-        return event
+    suspend fun recover(): PlayEvent? = writes.withLock {
+        checkpointLock.withLock {
+            fun restored(saved: PlayEvent): PlayEvent? {
+                if (!recording()) return null
+                val finished = (saved.completion ?: 0f) >= COMPLETED_SHARE
+                return saved.copy(endReason = if (finished) EndReason.COMPLETED else EndReason.STOPPED)
+            }
+            lastSaved = null
+            if (checkpoint is AtomicPlayCheckpoint) checkpoint.recoverPlay(::restored)
+            else checkpoint?.take()?.let(::restored)?.also { store.append(it) }
+        }
     }
 
     /** Closes the open play, e.g. when the app is shutting down. */

@@ -36,6 +36,27 @@ class LibrarySyncTest {
         artist: String = "Queen",
     ) = SongItem(id = id, title = "Title $id", thumbnail = null, artists = listOf(ArtistTiny(null, artist)), album = null, duration = 200)
 
+    @Test
+    fun firstDatabaseFailureRetriesAndReachesReady() = runBlocking {
+        val dir = Files.createTempDirectory("turtle-retry-test").toFile()
+        val db = getDatabaseBuilder(dir.resolve("metrolist.db")).build()
+        var attempts = 0
+        val sync = LibrarySync(
+            { if (++attempts == 1) error("temporarily unavailable") else db },
+            LocalLibrary(), SongCache(), { likes }, LikeTimes(read = { null }, write = {}, nowMs = { now }),
+        )
+        val job = sync.start(this)
+        try {
+            withTimeout(10_000) { sync.awaitReady() }
+            assertTrue(attempts >= 2)
+        } finally {
+            job.cancel()
+            job.join()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
+
     private fun newSync(
         db: MusicDatabase,
         likes: () -> Flow<List<SongItem>> = { this.likes },

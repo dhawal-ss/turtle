@@ -18,6 +18,10 @@ class SongCache(private val capacity: Int = 20_000) {
 
     suspend fun get(id: String): SongItem? = mutex.withLock { library[id] ?: shelf[id] ?: recent[id] }
 
+    suspend fun lookup(ids: Set<String>): List<SongItem> = mutex.withLock {
+        ids.mapNotNull { library[it] ?: shelf[it] ?: recent[it] }
+    }
+
     suspend fun putAll(songs: Iterable<SongItem>) = mutex.withLock {
         for (song in songs) {
             if (song.id.isBlank() || song.id in library) continue
@@ -25,6 +29,11 @@ class SongCache(private val capacity: Int = 20_000) {
             recent[song.id] = song
         }
         while (recent.size > capacity) recent.remove(recent.keys.first())
+    }
+
+    suspend fun updateLibrary(changed: List<SongItem>, removed: Set<String>) = mutex.withLock {
+        removed.forEach { library.remove(it) }
+        for (song in changed) library[song.id] = song
     }
 
     suspend fun replaceLibrary(songs: Collection<SongItem>) = mutex.withLock {

@@ -161,6 +161,42 @@ class LexicalIndexTest {
     }
 
     @Test
+    fun aPageIsTheStartOfTheFullRanking() {
+        val random = Random(11)
+        val words = listOf("silver", "sun", "sea", "song", "summer", "night", "river", "sand", "star", "stone")
+        val idx = LexicalIndex()
+        repeat(600) { i -> idx.upsert(track("t$i", words.random(random), List(1 + random.nextInt(3)) { words.random(random) }.joinToString(" "), words.random(random))) }
+        for (q in listOf("s", "su", "silver", "silver su", "night river", "smmer")) {
+            val query = LexicalQuery.of(q)
+            val all = idx.search(query, limit = 10_000)
+            assertEquals(all.sortedByDescending { it.score }, all, "$q: best first, and equal scores keep their order")
+            for (limit in listOf(0, 1, 7, 64, 65, 200)) assertEquals(all.take(limit), idx.search(query, limit), "$q, first $limit")
+        }
+    }
+
+    @Test
+    fun aSearchLeavesNothingBehindForTheNext() {
+        val idx = index(track("a", "Coldplay", "Yellow"), track("b", "Queen", "Bohemian Rhapsody"), track("c", "Coldplay", "Clocks"))
+        val yellow = idx.search(LexicalQuery.of("yellow"))
+        val failed = runCatching { idx.search(LexicalQuery.of("coldplay yellow clocks"), eligible = { error("offline list unreadable") }) }
+        assertTrue(failed.isFailure)
+        assertEquals(yellow, idx.search(LexicalQuery.of("yellow")))
+        assertEquals(listOf("b"), idx.trackIds("bohemian rhapsody"))
+        assertEquals(emptyList(), idx.trackIds("zebra"))
+    }
+
+    @Test
+    fun songsSharingWordsComeAndGoSeparately() {
+        val idx = index(track("a", "Coldplay", "Yellow"), track("b", "Coldplay", "Yellow Moon"))
+        idx.remove(track("a", "Coldplay", "Yellow").key)
+        assertEquals(listOf("b"), idx.trackIds("yellow"))
+        idx.remove(track("b", "Coldplay", "Yellow Moon").key)
+        assertEquals(emptyList(), idx.trackIds("yellow"))
+        idx.upsert(track("a", "Coldplay", "Yellow"))
+        assertEquals(listOf("a"), idx.trackIds("yellow"))
+    }
+
+    @Test
     fun fiftyThousandTracksSearchWithinBudget() {
         val random = Random(2026)
         val syllables = listOf(

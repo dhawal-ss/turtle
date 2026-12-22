@@ -76,6 +76,7 @@ class SaveWatcher(
             launch { saved.collect { snapshot -> if (snapshot != null) guarded("read the library") { observeLibrary(snapshot) } } }
             launch {
                 while (isActive) {
+                    adds.awaitPending()
                     delay(pollMs)
                     guarded("record library adds") { recordDue() }
                 }

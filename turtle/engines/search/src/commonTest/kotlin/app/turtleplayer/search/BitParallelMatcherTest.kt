@@ -8,6 +8,19 @@ import kotlin.test.assertTrue
 
 class BitParallelMatcherTest {
     @Test
+    fun repeatedCharacterAndDisjointSignaturesPreserveFuzzyMatches() {
+        val random = Random(5)
+        repeat(1_000) {
+            val token = listOf("aaaa", "éééé", "aabbaabb", "水水水水水水水水").random(random)
+            val candidate = List(token.length) { if (random.nextBoolean()) token[it] else 'x' }.joinToString("")
+            val expected = EditDistance.distance(token, candidate) <= TypoTolerance.maxTypos(token.length)
+            assertEquals(expected, TermMatcher(token, asPrefix = false).match(candidate) != null)
+        }
+        assertEquals(MatchKind.FUZZY_PREFIX, TermMatcher("aaaa", true).match("axaaxxx")?.kind)
+        assertEquals(MatchKind.INFIX, TermMatcher("zzzzzzzz", false).match("xxxyzzzzzzzz")?.kind)
+    }
+
+    @Test
     fun wholeTokenDistances() {
         assertEquals(0, EditDistance.distance("coldplay", "coldplay"))
         assertEquals(1, EditDistance.distance("colplay", "coldplay"))

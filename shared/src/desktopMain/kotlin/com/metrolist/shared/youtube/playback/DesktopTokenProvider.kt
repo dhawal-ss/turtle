@@ -380,7 +380,7 @@ class DesktopTokenProvider internal constructor(
                         }
                     }
                 }
-                delay(5_000)
+                delay(5 * 60_000L) // Turtle: was 5 s; see turtle/HOOKS.md (#87)
                 mutex.withLock {
                     resetPageBoundMinter()
                     runtime.reset()

@@ -69,10 +69,17 @@ class TermMatcher(
     internal val maxTermLength: Int get() =
         if (asPrefix || partialPrefix || infix) Int.MAX_VALUE else token.length + maxTypos
 
+    /** False when the letters alone rule a term out. */
+    internal fun mayMatch(termSignature: Long): Boolean =
+        (signature and termSignature) != 0L && (signature and termSignature.inv()).countOneBits() <= maxTypos
+
     fun match(term: String, termSignature: Long = charSignature(term)): TermMatch? {
         val q = token.length
         val t = term.length
-        if (q == 0) return null
+        // Every allowed alignment consumes the query and allows fewer edits than its
+        // length. Disjoint signatures cannot match, even for repeated letters where
+        // the distinct-character test alone would admit the entire vocabulary.
+        if (q == 0 || !mayMatch(termSignature)) return null
         if (term == token) return EXACT
         if (t > q && term.startsWith(token)) {
             val ratio = q.toFloat() / t
@@ -81,8 +88,6 @@ class TermMatcher(
         }
         if (t == q && term in transpositions) return SWAPPED
         val p = pattern ?: return null
-        // Prefilter: each distinct query character absent from the term needs at least one edit.
-        if ((signature and termSignature.inv()).countOneBits() > maxTypos) return null
         if (abs(t - q) <= maxTypos) {
             val d = p.distance(term, AlignMode.WHOLE)
             if (d <= maxTypos) return TermMatch(MatchKind.FUZZY, d, 0.9f - 0.15f * d)
@@ -115,8 +120,8 @@ class TermMatcher(
 }
 
 /** Minimal growable int list (postings), avoiding boxed collections on the hot path. */
-internal class IntList(capacity: Int = 4) {
-    private var data = IntArray(capacity)
+internal class IntList(capacity: Int = 0) {
+    private var data = if (capacity == 0) EMPTY else IntArray(capacity)
     var size: Int = 0
         private set
 
@@ -139,12 +144,19 @@ internal class IntList(capacity: Int = 4) {
     inline fun forEach(action: (Int) -> Unit) {
         for (i in 0 until size) action(this[i])
     }
+
+    private companion object {
+        val EMPTY = IntArray(0)
+    }
 }
 
 /** A distinct normalized token with its postings. */
 internal class Term(val text: String) {
     val signature: Long = charSignature(text)
     val postings = IntList()
+
+    /** Scratch for the search running now: how each query token matched this term. Null between searches. */
+    var matches: Array<TermMatch?>? = null
 }
 
 /**
@@ -155,8 +167,26 @@ internal class Term(val text: String) {
  * This is the hot loop the plan earmarks for Rust; the Kotlin version stays as the reference.
  */
 internal class Vocabulary {
+    /** Terms of one length. Their signatures sit side by side, so a scan reads only the terms it cannot rule out. */
+    private class Bucket {
+        val terms = ArrayList<Term>()
+        var signatures = LongArray(8)
+            private set
+
+        fun add(term: Term) {
+            if (terms.size == signatures.size) signatures = signatures.copyOf(signatures.size * 2)
+            signatures[terms.size] = term.signature
+            terms.add(term)
+        }
+
+        fun removeDead() {
+            if (!terms.removeAll { it.postings.isEmpty() }) return
+            for (i in terms.indices) signatures[i] = terms[i].signature
+        }
+    }
+
     private val terms = HashMap<String, Term>()
-    private val buckets = Array(MAX_BUCKET + 1) { ArrayList<Term>() }
+    private val buckets = Array(MAX_BUCKET + 1) { Bucket() }
     private var deadTerms = 0
 
     val size: Int get() = terms.size
@@ -168,7 +198,10 @@ internal class Vocabulary {
     fun addPosting(text: String, posting: Int) = intern(text).postings.add(posting)
 
     fun removePosting(text: String, posting: Int) {
-        val term = terms[text] ?: return
+        removePosting(terms[text] ?: return, posting)
+    }
+
+    fun removePosting(term: Term, posting: Int) {
         term.postings.removeValue(posting)
         if (term.postings.isEmpty()) {
             deadTerms++
@@ -188,7 +221,11 @@ internal class Vocabulary {
         val from = bucket(matcher.minTermLength)
         val to = if (matcher.maxTermLength == Int.MAX_VALUE) MAX_BUCKET else bucket(matcher.maxTermLength)
         for (b in from..to) {
-            for (term in buckets[b]) {
+            val bucket = buckets[b]
+            val signatures = bucket.signatures
+            for (i in bucket.terms.indices) {
+                if (!matcher.mayMatch(signatures[i])) continue
+                val term = bucket.terms[i]
                 if (term.postings.isEmpty()) continue
                 val m = matcher.match(term.text, term.signature) ?: continue
                 onMatch(term, m)
@@ -198,7 +235,7 @@ internal class Vocabulary {
 
     private fun compact() {
         terms.values.removeAll { it.postings.isEmpty() }
-        for (b in buckets) b.removeAll { it.postings.isEmpty() }
+        for (b in buckets) b.removeDead()
         deadTerms = 0
     }
 

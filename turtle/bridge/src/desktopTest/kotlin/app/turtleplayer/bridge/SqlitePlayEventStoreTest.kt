@@ -25,6 +25,81 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SqlitePlayEventStoreTest {
+    @Test
+    fun clearForgetAndAtomicRecoveryAcrossRestarts() = runTest {
+        val file = tempDbFile()
+        fun reopen() = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+        val play = event("saved", 100L)
+        var store = reopen()
+        try {
+            store.save(play)
+            store.append(play)
+            assertEquals(1, store.deleteAllPlays())
+            store.close()
+            store = reopen()
+            assertNull(store.recoverPlay { it })
+            store.save(play)
+            store.deleteTracks { it.key == play.trackKey }
+            assertNull(store.take())
+            store.save(play)
+            assertFailsWith<IllegalStateException> { store.recoverPlay { error("interrupted") } }
+            store.close()
+            store = reopen()
+            assertEquals(play.trackKey, store.recoverPlay { it }?.trackKey)
+            assertNull(store.recoverPlay { it })
+            assertEquals(1L, store.count())
+            store.save(play)
+            store.finishPlay(play)
+            assertNull(store.take())
+            assertEquals(2L, store.count())
+        } finally {
+            store.close()
+        }
+    }
+
+    /** What the co-listening graph learned goes in the same write as the plays it came from. */
+    @Test
+    fun clearDeletesTheLearnedGraphWithThePlays() = runTest {
+        val file = tempDbFile()
+        var store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+        try {
+            store.append(event("a", 100L))
+            store.saveCoListening(listOf(Triple("a", "b", 1f)), listOf("s" to "{}"))
+            store.deleteAllPlays()
+            store.close()
+            store = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+            val (links, songs) = store.loadCoListening()
+            assertTrue(links.isEmpty() && songs.isEmpty())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun aggregateMatchesReferenceAtListenAndSkipBoundaries() = runTest {
+        val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
+        try {
+            val plays = EndReason.entries.flatMap { reason ->
+                listOf(null, 0L, 20_000L, 20_001L, 180_000L).flatMap { duration ->
+                    listOf(9_999L, 10_000L, 29_999L, 30_000L).map { heard ->
+                        event(reason.name, heard).copy(endReason = reason, durationMs = duration, msPlayed = heard)
+                    }
+                }
+            }
+            store.appendAll(plays)
+            val expected = store.since(10_000L).filter { it.isListen && !it.isQuickSkip }
+            val counts = store.listenCounts(10_000L)
+            assertEquals(expected.groupingBy { it.artistKey }.eachCount(), counts.first)
+            assertEquals(expected.groupingBy { it.trackKey }.eachCount(), counts.second)
+            val lens = app.turtleplayer.events.LensedPlayEventStore(store) {
+                app.turtleplayer.events.HistoryLens(ignoreThroughId = 1L)
+            }
+            assertNull(lens.listenCounts(0L))
+        } finally {
+            store.close()
+        }
+    }
+
     private fun event(
         id: String,
         at: Long,
@@ -508,7 +583,7 @@ class SqlitePlayEventStoreTest {
         }
 
     @Test
-    fun deleteAllPlaysLeavesFeedbackPrefsAndThePlayInProgress() =
+    fun deleteAllPlaysKeepsFeedbackAndPrefsButDropsThePlayInProgress() =
         runTest {
             val store = SqlitePlayEventStore(JdbcSQLiteDriver(), tempDbFile().absolutePath)
             store.append(event("a", 1_000))
@@ -528,7 +603,7 @@ class SqlitePlayEventStoreTest {
             assertEquals("1", store.pref("metrolist_history_cutoff"))
             assertEquals("5", store.pref("metrolist_history_cleared_at"))
             assertEquals(1, store.feedbackSince(0).size)
-            assertEquals(open, store.take())
+            assertNull(store.take())
             store.close()
         }
 

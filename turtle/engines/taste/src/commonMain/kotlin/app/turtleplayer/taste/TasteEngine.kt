@@ -208,6 +208,23 @@ class TasteEngine(
      */
     suspend fun setExploration(state: ExplorationState) = mutex.withLock { explorationState = state }
 
+    /**
+     * Listening history was deleted: drops everything kept here that was worked out from it (the
+     * exploration posterior, what was recommended lately, the kept shelves, Weekly Discovery's memory
+     * and the short-term session) and rebuilds the profile from what is left. The listener's own
+     * controls and saved songs stay.
+     */
+    suspend fun forgetHistory() = mutex.withLock {
+        explorationState = ExplorationState()
+        recent.restore(emptyList())
+        stable.clear()
+        rightNowKept = null
+        weeklyShown = WeeklyShown()
+        queue = emptyList()
+        refreshLocked()
+        resetShortTermLocked(clock.nowMs())
+    }
+
     private fun collector(generators: List<CandidateGenerator>, target: Int = config.candidateTarget) =
         CandidateCollector(generators, config.budget, target, config.generatorTimeoutMs)
 

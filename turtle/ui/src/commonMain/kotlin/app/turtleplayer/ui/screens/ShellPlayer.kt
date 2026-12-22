@@ -576,7 +576,11 @@ private data class PlayerModes(val shuffle: Boolean, val repeat: Int, val queueT
  * Shell takes back over when the sheet collapses.
  */
 @Composable
-fun ShellNowPlaying(slot: PlayerSlot) = ShellTheme {
+fun ShellNowPlaying(slot: PlayerSlot) =
+    androidx.compose.runtime.CompositionLocalProvider(app.turtleplayer.ui.components.LocalInPlayer provides true) { NowPlaying(slot) }
+
+@Composable
+private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
     SideEffect { if (slot.collapsed) TurtleUiSlots.showUpstreamPlayer = false }
     SideEffect { ShellTv.playerOpen = !slot.collapsed }
     val vm = slot.viewModel

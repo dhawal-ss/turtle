@@ -81,6 +81,13 @@ class SearchEngine(
     private val extraArtists: NameLexicon = NameLexicon.Empty,
     /** Where CPU-bound local retrieval runs. */
     private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
+     * Offline: the only songs that can play. Applied before the local page is cut, and then only songs are
+     * looked up, so neither better-ranked songs nor artists and albums can crowd out the one that plays.
+     */
+    private val eligible: ((IndexedTrack) -> Boolean)? = null,
+    /** Which of these song ids may be shown (block lists); the local page is widened to make up for the rest. */
+    private val allowedIds: (suspend (Set<String>) -> Set<String>)? = null,
 ) {
     private val merger = ResultMerger(config.weights, affinity, config.groups)
 
@@ -168,13 +175,28 @@ class SearchEngine(
         Outcome(retriever, RetrieverStatus.FAILED, null)
     }
 
-    private suspend fun retrieveLocal(query: ParsedQuery): LocalRetrieval = library.read { index, lyrics ->
-        val lexical = index.search(query, config.localLimit)
-        val lyricHits = if (query.tokens.size >= LyricsIndex.MIN_FRAGMENT_TOKENS) {
-            lyrics.search(query.tokens, lastIsPrefix = query.typedToken != null, limit = config.lyricsLimit)
-        } else {
-            emptyList()
+    private suspend fun retrieveLocal(query: ParsedQuery): LocalRetrieval {
+        var limit = config.localLimit
+        val types = if (eligible == null) LexicalIndex.ALL_TYPES else setOf(DocType.TRACK)
+        while (true) {
+            val result = library.read { index, lyrics ->
+                val lexical = index.search(query, limit, types, eligible)
+                val lyricHits = if (query.tokens.size >= LyricsIndex.MIN_FRAGMENT_TOKENS) {
+                    lyrics.search(query.tokens, lastIsPrefix = query.typedToken != null, limit = config.lyricsLimit)
+                } else emptyList()
+                LocalRetrieval(lexical, lyricHits)
+            }
+            val filter = allowedIds ?: return result
+            fun LexicalHit.id() = (item as? LocalItem.Track)?.track?.meta?.youtubeId
+            val ids = result.lexical.mapNotNullTo(HashSet()) { it.id() }
+            result.lyrics.mapNotNullTo(ids) { it.track.youtubeId }
+            val allowed = filter(ids)
+            val hits = result.lexical.filter { it.id()?.let(allowed::contains) ?: true }
+            if (hits.size >= config.localLimit || result.lexical.size < limit) {
+                return LocalRetrieval(hits.take(config.localLimit), result.lyrics.filter { it.track.youtubeId in allowed })
+            }
+            kotlinx.coroutines.yield()
+            limit *= 2
         }
-        LocalRetrieval(lexical, lyricHits)
     }
 }

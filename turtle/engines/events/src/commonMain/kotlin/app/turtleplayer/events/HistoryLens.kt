@@ -178,6 +178,9 @@ class LensedPlayEventStore(
     private val inner: PlayEventStore,
     private val lens: suspend () -> HistoryLens,
 ) : PlayEventStore by inner {
+    override suspend fun listenCounts(sinceMs: Long) =
+        if (lens().isDefault) inner.listenCounts(sinceMs) else null
+
     override val newEvents: Flow<PlayEvent> = inner.newEvents.filter { lens().admits(it) }
 
     override suspend fun since(sinceMs: Long, limit: Int): List<PlayEvent> {

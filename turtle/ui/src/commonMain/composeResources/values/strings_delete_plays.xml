@@ -8,7 +8,7 @@
     <string name="shell_listen_remove_failed">Could not remove this song. Try again.</string>
     <string name="shell_set_clear_listening">Clear listening history</string>
     <string name="shell_set_clear_listening_body">Deletes every play Turtle has stored on this device, imported history included.</string>
-    <string name="shell_set_clear_listening_confirm">Turtle deletes every play it has stored on this device, including history imported from Spotify, Last.fm, ListenBrainz or Metrolist. Your listening page empties and recommendations start over from your next play. Your likes, playlists, hidden songs and artists, and the History page are not changed, nor are diagnostic logs of recent playback kept only on this device. This cannot be undone.</string>
+    <string name="shell_set_clear_listening_confirm">Turtle deletes every play it has stored on this device, including history imported from Spotify, Last.fm, ListenBrainz or Metrolist. Your listening page empties and recommendations start over from your next play. Your likes, playlists, artist picks, hidden songs and artists, the Infinity Mix's tuning and the History page are not changed, nor are diagnostic logs of recent playback kept only on this device. This cannot be undone.</string>
     <string name="shell_set_clear_listening_action">Delete</string>
     <string name="shell_set_clear_listening_done">Listening history deleted</string>
     <string name="shell_set_clear_listening_failed">Could not delete your listening history. Try again.</string>

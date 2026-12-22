@@ -14,6 +14,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
@@ -53,6 +54,12 @@ class PlaylistAdds(
     private var baselined = false
     private val seen = HashSet<Membership>()
     private val bursts = LinkedHashMap<String, Burst>()
+    private val pending = MutableStateFlow(false)
+
+    /** No timer is needed between bursts. Called outside the watcher's mutation lock. */
+    internal suspend fun awaitPending() {
+        pending.first { it }
+    }
 
     /** Song id to the time its bulk save stops being expected. */
     private val bulk = HashMap<String, Long>()
@@ -86,6 +93,7 @@ class PlaylistAdds(
             burst.pairs += pair
             burst.lastMs = nowMs
         }
+        pending.value = bursts.isNotEmpty()
     }
 
     /** The adds whose playlist has settled by [nowMs], each returned once. */
@@ -96,6 +104,7 @@ class PlaylistAdds(
             bursts.remove(playlist)
             if (burst.pairs.size <= maxBurst) out += burst.pairs
         }
+        pending.value = bursts.isNotEmpty()
         return out
     }
 
@@ -156,6 +165,7 @@ class PlaylistAddWatcher(
             }
             launch {
                 while (isActive) {
+                    adds.awaitPending()
                     delay(POLL_MS)
                     guarded("record adds") { recordDue() }
                 }

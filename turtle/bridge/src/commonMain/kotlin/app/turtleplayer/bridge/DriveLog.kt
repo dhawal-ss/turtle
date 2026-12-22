@@ -39,6 +39,7 @@ internal object DriveLog {
 
     /** Records one line; never throws and never blocks. Lines before [start] are kept until it runs. */
     fun line(source: String, message: String) {
+        if (!supportsPlaybackDiagnostics) return
         lines.trySend("${Clock.System.now()} $source $message")
     }
 
@@ -188,6 +189,8 @@ internal interface DriveLogSink {
     /** Deletes the current and the rotated file. */
     fun clear()
 }
+
+internal expect val supportsPlaybackDiagnostics: Boolean
 
 internal expect fun driveLogSink(): DriveLogSink?
 

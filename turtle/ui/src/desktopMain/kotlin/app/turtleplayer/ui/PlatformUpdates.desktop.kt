@@ -2,6 +2,7 @@ package app.turtleplayer.ui
 
 import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.bridge.TurtleSelfUpdate
+import app.turtleplayer.bridge.TurtleStartCache
 import app.turtleplayer.bridge.TurtleUpdateCheck
 import app.turtleplayer.ui.screens.TurtleUpdateNotice
 import com.metrolist.shared.BuildConfig
@@ -59,6 +60,8 @@ internal object TurtleDesktopUpdates {
             val installed = BuildConfig.APP_VERSION
             val installation = runCatching { TurtleSelfUpdate.installation() }.getOrNull()
             installation?.let { runCatching { resume(it, installed) } }
+            // A Windows folder unzipped in another time zone opens slowly until this has run once.
+            if (installation?.kind == TurtleSelfUpdate.Kind.WINDOWS_FOLDER) runCatching { TurtleStartCache.repair(installation.target) }
             val suffix = runCatching { TurtleSelfUpdate.fileSuffix() }.getOrNull() ?: return@launch
             while (isActive) {
                 try {

@@ -171,6 +171,39 @@ class TurtleSelfUpdateTest {
         assertFalse(install.staged.exists(), "a half-unpacked zip is removed")
     }
 
+    /** Java refuses the shipped start-up cache when a jar's time is off, and unpacking changes them all. */
+    @Test
+    fun aStagedWindowsFolderKeepsItsStartCacheUsable() {
+        val install = Installation(Kind.WINDOWS_FOLDER, windowsFolder("old"), File(temp, "Turtle/Turtle.exe"))
+        val cached = packageFiles("new") + mapOf("app/turtle.aot" to "cache", "app/a.jar" to "a", "runtime/lib/modules" to "m")
+        TurtleSelfUpdate.stage(install, zip("cached.zip", cached), "0.3.0")
+        for (name in listOf("app/a.jar", "runtime/lib/modules")) {
+            assertEquals(TurtleStartCache.FILE_TIME_MS, File(install.staged, name).lastModified(), name)
+        }
+        assertEquals(0, TurtleStartCache.repair(install.staged), "nothing left to change")
+
+        val zone = File(install.staged, "app/a.jar").apply { setLastModified(TurtleStartCache.FILE_TIME_MS + 6 * 3_600_000L) }
+        assertEquals(1, TurtleStartCache.repair(install.staged))
+        assertEquals(TurtleStartCache.FILE_TIME_MS, zone.lastModified())
+
+        // A package without the cache is left alone.
+        assertEquals(0, TurtleStartCache.repair(install.target))
+    }
+
+    /** The script and the app must agree on the time, and on where Turtle keeps its error logs. */
+    @Test
+    fun theWindowsPackagingScriptMatchesTheApp() {
+        val script = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "turtle/scripts/name-windows-launcher.ps1") }.first { it.isFile }.readText()
+        val time = Regex("""fileTime = \[DateTime]::new\((\d+), (\d+), (\d+)""").find(script)!!.groupValues.drop(1).map(String::toInt)
+        assertEquals(TurtleStartCache.FILE_TIME_MS, java.time.LocalDate.of(time[0], time[1], time[2]).toEpochDay() * 86_400_000L)
+        val state = com.metrolist.shared.turtle.TurtleDesktopPaths.root("Windows 11", "C:\\Local", "C:\\Users\\a").resolve("state")
+        assertTrue(
+            "\$LOCALAPPDATA/" + state.relativeTo(File("C:\\Local")).path.replace('\\', '/') + "/metrolist/logs/hs_err_pid%p.log" in script,
+            "an error log path the app does not expect makes it start twice",
+        )
+    }
+
     @Test
     fun theWindowsSwapReplacesThePackageAndKeepsPortableData() {
         if (!windows) return

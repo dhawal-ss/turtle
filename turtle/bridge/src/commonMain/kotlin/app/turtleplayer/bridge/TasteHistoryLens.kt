@@ -143,6 +143,17 @@ class TasteHistoryLens(
             }
         }
 
+    /**
+     * Every stored play was deleted: nothing is left for a reset to leave out or its undo to bring
+     * back, so the reset ends and the exploration it saved goes. The other choices stay.
+     */
+    suspend fun onHistoryCleared() =
+        lock.withLock {
+            store.setPref(PREF_EXPLORATION_BEFORE_RESET, "")
+            val before = lens()
+            if (before.ignoreThroughId != null) save(before.copy(ignoreThroughId = null))
+        }
+
     private suspend fun records(): List<NotLearnedEntry> = NotLearnedRecords.decode(store.pref(PREF_NOT_LEARNED))
 
     /** Counts the stored plays each of [records] leaves out, publishes them with their counts and returns the counts by key. */

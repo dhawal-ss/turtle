@@ -70,6 +70,10 @@ object ShellQueue {
      */
     internal fun remove(controller: PlaybackController, indices: Set<Int>) {
         if (indices.isEmpty()) return
+        com.metrolist.shared.turtle.TurtleUiSlots.desktopExtras?.queueEdits?.let {
+            it.apply(controller.state.value.queue, indices)
+            return
+        }
         val descending = indices.sortedDescending()
         val desktopRemove = com.metrolist.shared.turtle.TurtleUiSlots.desktopExtras?.removeQueueIndex
         when {
@@ -196,33 +200,6 @@ internal class ShellQueueEditor(
     /** The whole queue in a new order (old index at each position); false when the platform refused. */
     val reorder: ((List<Int>) -> Boolean)?,
 )
-
-/**
- * Desktop's undo for a queue removal: upstream exposes no restore there, so the songs go back on the
- * end of the queue and are then moved to where they were.
- */
-internal object ShellQueueRestore {
-    private val scope = kotlinx.coroutines.MainScope()
-
-    fun reinsert(controller: PlaybackController, original: List<SongItem>, removed: List<Pair<Int, SongItem>>) {
-        scope.launch {
-            val before = controller.state.value.queue
-            // Only songs actually gone: the platform may have refused the removal (locked queue).
-            val missing = removed.filter { (_, song) -> before.count { it.id == song.id } < original.count { it.id == song.id } }
-            if (missing.isEmpty()) return@launch
-            controller.addToQueue(missing.map { it.second })
-            val after = kotlinx.coroutines.withTimeoutOrNull(RESTORE_WAIT_MS) {
-                controller.state.first { it.queue.size >= before.size + missing.size }
-            }?.queue ?: return@launch
-            if (after.size != before.size + missing.size) return@launch
-            val order = before.indices.toMutableList()
-            missing.forEachIndexed { k, (index, _) -> order.add(index.coerceIn(0, order.size), before.size + k) }
-            controller.reorderQueue(order)
-        }
-    }
-
-    private const val RESTORE_WAIT_MS = 2_000L
-}
 
 private fun PlaybackUiState.calm() = copy(
     positionMs = 0L,

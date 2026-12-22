@@ -262,3 +262,5 @@ private fun registerNetwork(context: Context) {
         },
     )
 }
+
+internal actual val supportsPlaybackDiagnostics: Boolean = true

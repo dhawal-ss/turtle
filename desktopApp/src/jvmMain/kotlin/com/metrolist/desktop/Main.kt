@@ -68,7 +68,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
@@ -90,7 +89,6 @@ import androidx.compose.ui.window.rememberWindowState
 import app.turtleplayer.ui.turtleAppModule
 import coil3.compose.setSingletonImageLoaderFactory
 import com.materialkolor.ktx.isLight
-import com.materialkolor.utils.ColorUtils
 import com.metrolist.desktop.backup.DesktopAutomaticBackupScheduler
 import com.metrolist.desktop.backup.DesktopBackupRestoreManager
 import com.metrolist.desktop.crash.DesktopCrashRecovery
@@ -772,10 +770,10 @@ private fun startupRuntimeAvailable(): Boolean {
         if (error !is Exception && error !is LinkageError) throw error
         val location = System.getProperty("java.io.tmpdir")
         val message =
-            "Metrolist cannot initialize its native runtime or temporary storage.\n\n" +
+            "Turtle cannot initialize its native runtime or temporary storage.\n\n" +
                 "Location: $location\n" +
                 "Error: ${error.message ?: error::class.simpleName}\n\n" +
-                "Free disk space or adjust the temporary directory, then restart Metrolist."
+                "Free disk space or adjust the temporary directory, then restart Turtle."
         System.err.println(message)
         error.printStackTrace(System.err)
         if (!GraphicsEnvironment.isHeadless()) {
@@ -783,7 +781,7 @@ private fun startupRuntimeAvailable(): Boolean {
                 JOptionPane.showMessageDialog(
                     null,
                     message,
-                    "Metrolist startup error",
+                    "Turtle startup error",
                     JOptionPane.ERROR_MESSAGE,
                 )
             }
@@ -982,30 +980,10 @@ private fun DrawScope.drawIconForeground(
     contentTopLeft: Offset,
     contentSize: Size,
 ) {
-    val center = contentTopLeft + Offset(contentSize.width / 2f, contentSize.height / 2f)
-    drawCircle(color = iconColor, radius = contentSize.minDimension / 2.5f, center = center)
-
+    // Turtle: HOOKS.md #88. Upstream paints its logo as a one-colour shape, which made ours, a mark on a
+    // tile, a blank square. The tile fills the icon and keeps its own colours; it is 100 of the drawing's 108.
     with(logoPainter) {
-        val logoSize = contentSize * 0.75f
-        val offset = contentTopLeft + Offset((contentSize.width - logoSize.width) / 2f, (contentSize.height - logoSize.height) / 2f)
-        translate(offset.x, offset.y) {
-            draw(
-                logoSize,
-                colorFilter =
-                    ColorFilter.tint(
-                        color =
-                            if (ColorUtils.calculateLuminance(iconColor.toArgb()) > 0.4) {
-                                Color(
-                                    red = (iconColor.red / 255) * (32 / 255),
-                                    green = (iconColor.green / 255) * (32 / 255),
-                                    blue = (iconColor.blue / 255) * (32 / 255),
-                                )
-                            } else {
-                                Color.White
-                            },
-                    ),
-            )
-        }
+        translate(contentTopLeft.x - contentSize.width * 0.04f, contentTopLeft.y - contentSize.height * 0.04f) { draw(contentSize * 1.08f) }
     }
 }
 
@@ -1142,7 +1120,7 @@ private fun runDesktopApp(args: Array<String>) {
                     turtleAppModule,
                 )
             }
-            com.metrolist.shared.turtle.TurtleUiSlots.desktopLibrary = com.metrolist.shared.turtle.DesktopLibrarySlot({ com.metrolist.desktop.state.content.LibraryContentState.librarySections.values.flatten() }, { com.metrolist.desktop.ui.screens.openHomeItem(it) }); com.metrolist.shared.turtle.TurtleUiSlots.desktopExtras = com.metrolist.shared.turtle.DesktopPlayerExtras({ com.metrolist.desktop.state.playback.LyricsState.currentLyricsEntries }, { com.metrolist.desktop.state.playback.LyricsState.isLyricsLoading }, { com.metrolist.desktop.state.playback.LyricsState.currentLyricsOffsetMs }, { com.metrolist.desktop.state.playback.LyricsState.currentLyricsSongId }, { com.metrolist.desktop.state.playback.LyricsState.fetchLyrics(it) }, { com.metrolist.desktop.state.playback.PlayerState.removeQueueItems(setOf(it)) }, { ms, afterSong -> com.metrolist.desktop.state.playback.PlayerState.startSleepTimer(ms, afterSong, fadeOut = false) }, { com.metrolist.desktop.state.playback.PlayerState.clearSleepTimer() }, { com.metrolist.desktop.state.playback.PlayerState.sleepTimerEnabled }, { com.metrolist.desktop.state.playback.PlayerState.showAddToPlaylistSong = it }, addSongsToPlaylist = { com.metrolist.desktop.state.playback.PlayerState.showAddToPlaylistSongs = it })
+            com.metrolist.shared.turtle.TurtleUiSlots.desktopLibrary = com.metrolist.shared.turtle.DesktopLibrarySlot({ com.metrolist.desktop.state.content.LibraryContentState.librarySections.values.flatten() }, { com.metrolist.desktop.ui.screens.openHomeItem(it) }); com.metrolist.shared.turtle.TurtleUiSlots.desktopExtras = com.metrolist.shared.turtle.DesktopPlayerExtras({ com.metrolist.desktop.state.playback.LyricsState.currentLyricsEntries }, { com.metrolist.desktop.state.playback.LyricsState.isLyricsLoading }, { com.metrolist.desktop.state.playback.LyricsState.currentLyricsOffsetMs }, { com.metrolist.desktop.state.playback.LyricsState.currentLyricsSongId }, { com.metrolist.desktop.state.playback.LyricsState.fetchLyrics(it) }, { com.metrolist.desktop.state.playback.PlayerState.removeQueueItems(setOf(it)) }, { ms, afterSong -> com.metrolist.desktop.state.playback.PlayerState.startSleepTimer(ms, afterSong, fadeOut = false) }, { com.metrolist.desktop.state.playback.PlayerState.clearSleepTimer() }, { com.metrolist.desktop.state.playback.PlayerState.sleepTimerEnabled }, { com.metrolist.desktop.state.playback.PlayerState.showAddToPlaylistSong = it }, addSongsToPlaylist = { com.metrolist.desktop.state.playback.PlayerState.showAddToPlaylistSongs = it }, queueEdits = com.metrolist.shared.turtle.DesktopQueueEdits(com.metrolist.desktop.state.playback.PlayerState.queue, { Settings.shared.isQueueLocked }, { ids, expected -> com.metrolist.desktop.state.playback.PlayerState.removeQueueItems(ids, expected) }, com.metrolist.desktop.state.playback.PlayerState::restoreQueueItems))
             val database =
                 try {
                     GlobalContext.get().get<MusicDatabase>()
@@ -1416,7 +1394,7 @@ private fun runDesktopApp(args: Array<String>) {
                             brush = iconGradient(iconColor, contentTopLeft, contentTopLeft + Offset(contentSize.width, contentSize.height)),
                             topLeft = contentTopLeft,
                             size = contentSize,
-                            cornerRadius = CornerRadius(contentSize.minDimension * 0.22f),
+                            cornerRadius = CornerRadius(contentSize.minDimension * 0.26f),
                         )
                         drawIconForeground(logoPainter, iconColor, contentTopLeft, contentSize)
                     }

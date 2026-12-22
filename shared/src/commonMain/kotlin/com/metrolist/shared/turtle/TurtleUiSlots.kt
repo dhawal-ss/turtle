@@ -260,7 +260,37 @@ class DesktopPlayerExtras(
     val addToPlaylist: (SongItem) -> Unit,
     /** Upstream's add-to-playlist dialog for several songs (a Turtle mix's Save); null hides Save on desktop. */
     val addSongsToPlaylist: ((List<SongItem>) -> Unit)? = null,
+    val queueEdits: DesktopQueueEdits? = null,
 )
+
+/**
+ * Shell's queue edits on desktop: one removal for the whole set, undone with the player's own
+ * token. [apply] refuses (null) what was chosen from a queue that has changed since, and whatever
+ * the player refuses (a locked queue, a Listen Together guest).
+ *
+ * The undo leaves "can this still be restored" to the player: its token knows a replaced queue from
+ * one autoplay has only added to, and a connected device applies the removal after [remove] returned,
+ * so the queue as it stands here says nothing yet.
+ */
+class DesktopQueueEdits(
+    private val queue: com.metrolist.shared.playback.MusicQueue,
+    private val locked: () -> Boolean,
+    private val remove: (Set<Int>, com.metrolist.shared.playback.MusicQueueSnapshot) -> com.metrolist.shared.playback.QueueRemoval?,
+    private val restore: (com.metrolist.shared.playback.QueueRemoval) -> Unit,
+) {
+    fun apply(expected: List<SongItem>, indices: Set<Int>): (() -> Unit)? {
+        val snapshot = queue.snapshots.value
+        if (locked() || snapshot.displayedItems != expected || indices.isEmpty() || indices.any { it !in expected.indices }) return null
+        val removal = remove(indices, snapshot) ?: return null
+        var consumed = false
+        return {
+            if (!consumed && !locked()) {
+                consumed = true
+                restore(removal)
+            }
+        }
+    }
+}
 
 /** A playlist the user can add to, for Shell's picker. [contains] is true when the songs are already in it. */
 class PickerPlaylist(val id: String, val name: String, val songCount: Int, val thumbnail: String?, val contains: Boolean)

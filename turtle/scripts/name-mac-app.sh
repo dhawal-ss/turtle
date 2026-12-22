@@ -62,9 +62,21 @@ buddy=/usr/libexec/PlistBuddy
 # CFBundleName is the bold name in the menu bar. The other one is the sentence macOS shows when it
 # asks whether Turtle may look for devices on the local network.
 "$buddy" -c 'Set :CFBundleName Turtle' "$plist"
+# The name and the copyright line in Get Info and About, where the build wrote them.
+for entry in 'CFBundleDisplayName Turtle' 'NSHumanReadableCopyright © 2026 Turtle Player contributors, GPL-3.0'; do
+  if "$buddy" -c "Print :${entry%% *}" "$plist" > /dev/null 2>&1; then "$buddy" -c "Set :$entry" "$plist"; fi
+done
 if "$buddy" -c 'Print :NSLocalNetworkUsageDescription' "$plist" > /dev/null 2>&1; then
   "$buddy" -c 'Set :NSLocalNetworkUsageDescription Turtle uses the local network to find and control casting devices.' "$plist"
 fi
+# Java's error logs go where Turtle keeps them (TurtleDesktopPaths), not where Metrolist does. When the
+# two differ upstream starts the app a second time, at every start.
+for cfg in "$app"/Contents/app/*.cfg; do
+  [[ -f "$cfg" ]] || continue
+  sed -i '' 's#\$HOME/\.local/state/metrolist/logs/#$HOME/.turtleplayer/state/metrolist/logs/#' "$cfg"
+done
+grep -qF 'ErrorFile=$HOME/.turtleplayer/state/metrolist/logs/' "$app"/Contents/app/*.cfg \
+  || echo "warning: the launcher's error log path did not change, so Turtle still starts twice" >&2
 plutil -lint "$plist" > /dev/null || { echo "error: Info.plist is not valid after the edit" >&2; exit 1; }
 
 if [[ "$kind" == adhoc ]]; then

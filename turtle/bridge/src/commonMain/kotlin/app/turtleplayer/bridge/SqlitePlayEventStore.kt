@@ -12,7 +12,7 @@ import app.turtleplayer.events.EndReason
 import app.turtleplayer.events.EventSource
 import app.turtleplayer.events.HistoryLens
 import app.turtleplayer.events.NetworkType
-import app.turtleplayer.events.OpenPlayCheckpoint
+import app.turtleplayer.events.AtomicPlayCheckpoint
 import app.turtleplayer.events.PlayContext
 import app.turtleplayer.events.PlayEvent
 import app.turtleplayer.events.PlayEventStore
@@ -54,7 +54,7 @@ class SqlitePlayEventStore(
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val zone: TimeZone = TimeZone.currentSystemDefault(),
 ) : PlayEventStore,
-    OpenPlayCheckpoint {
+    AtomicPlayCheckpoint {
     private var opened: SQLiteConnection? = null
 
     /** Set by [close]; a closed store stays closed rather than quietly reopening the file. */
@@ -382,9 +382,34 @@ class SqlitePlayEventStore(
     }
 
     override suspend fun save(play: PlayEvent?) = db {
-        connection.execSQL("DELETE FROM open_play")
-        if (play != null) insert(play, table = "open_play")
-        Unit
+        transaction {
+            connection.execSQL("DELETE FROM open_play")
+            if (play != null) insert(play, table = "open_play")
+        }
+    }
+
+    override suspend fun finishPlay(event: PlayEvent?) {
+        var saved: PlayEvent? = null
+        db {
+            transaction {
+                if (event != null) saved = event.copy(id = insert(event))
+                connection.execSQL("DELETE FROM open_play")
+            }
+        }
+        saved?.let { stream.emit(it) }
+    }
+
+    override suspend fun recoverPlay(transform: (PlayEvent) -> PlayEvent?): PlayEvent? {
+        var recovered: PlayEvent? = null
+        db {
+            transaction {
+                val prior = query("SELECT * FROM open_play LIMIT 1") {}.firstOrNull() ?: return@transaction
+                transform(prior.copy(id = 0))?.let { recovered = it.copy(id = insert(it)) }
+                connection.execSQL("DELETE FROM open_play")
+            }
+        }
+        recovered?.let { stream.emit(it) }
+        return recovered?.copy(id = 0)
     }
 
     override suspend fun take(): PlayEvent? = db {
@@ -618,10 +643,11 @@ class SqlitePlayEventStore(
             }
         // A key goes only when every name it is stored under matches.
         val keys = metas.groupBy { it.key.value }.filterValues { variants -> variants.all(matching) }.keys
-        if (keys.isEmpty()) return 0
         return db {
             var n = 0
             transaction {
+                val saved = query("SELECT * FROM open_play LIMIT 1") {}.firstOrNull()
+                if (saved != null && matching(saved.track)) connection.execSQL("DELETE FROM open_play")
                 connection.prepare("DELETE FROM play_event WHERE track_key = ?").use { s ->
                     for (k in keys) {
                         s.bindText(1, k)
@@ -635,11 +661,19 @@ class SqlitePlayEventStore(
         }
     }
 
+    /**
+     * Deletes every play, the one in progress, and what the co-listening graph learned from them, in
+     * one transaction. Votes and settings stay. Hold the graph's saves meanwhile
+     * ([CoListeningSync.holdingSaves]), or its next one writes the old graph back.
+     */
     override suspend fun deleteAllPlays(): Int = db {
         var n = 0
         transaction {
             n = connection.prepare("SELECT COUNT(*) FROM play_event").use { if (it.step()) it.getLong(0).toInt() else 0 }
             connection.execSQL("DELETE FROM play_event")
+            connection.execSQL("DELETE FROM open_play")
+            connection.execSQL("DELETE FROM artist_link")
+            connection.execSQL("DELETE FROM observed_song")
         }
         n
     }
@@ -649,6 +683,31 @@ class SqlitePlayEventStore(
             it.bindText(1, source.name)
             if (it.step() && it.getLong(0) > 0) SourceRange(it.getLong(0), it.getLong(1), it.getLong(2)) else null
         }
+    }
+
+    override suspend fun listenCounts(sinceMs: Long) = db {
+        val artists = HashMap<ArtistKey, Int>()
+        val tracks = HashMap<TrackKey, Int>()
+        // Match PlayEvent.isListen && !isQuickSkip. Both thresholds are 30 seconds.
+        // The artist-first index can force a random table lookup for every play, even
+        // outside the window. Use the time range index present since schema v1.
+        connection.prepare(
+            """SELECT artist_key, track_key, COUNT(*) FROM play_event INDEXED BY idx_play_event_started
+               WHERE started_at_ms >= ? AND (ms_played >= ? OR
+               (duration_ms > 0 AND 2 * ms_played >= duration_ms AND end_reason NOT IN ('SKIPPED', 'SKIPPED_BACK')))
+               GROUP BY artist_key, track_key""",
+        ).use { stmt ->
+            stmt.bindLong(1, sinceMs)
+            stmt.bindLong(2, PlayEvent.LISTEN_MS)
+            while (stmt.step()) {
+                val artist = ArtistKey(stmt.getText(0))
+                val track = TrackKey(stmt.getText(1))
+                val count = stmt.getLong(2).toInt()
+                artists[artist] = (artists[artist] ?: 0) + count
+                tracks[track] = (tracks[track] ?: 0) + count
+            }
+        }
+        artists to tracks
     }
 
     override suspend fun since(sinceMs: Long, limit: Int): List<PlayEvent> = db {

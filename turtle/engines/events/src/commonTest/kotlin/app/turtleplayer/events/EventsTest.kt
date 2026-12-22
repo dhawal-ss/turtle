@@ -386,6 +386,32 @@ class ListeningSessionTrackerTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
+    fun clearWaitsForInflightCheckpointAndSuppressesActivePlay() = runTest {
+        val clock = FakeClock()
+        val store = InMemoryPlayEventStore()
+        val saved = GatedCheckpoint()
+        val tracker = ListeningSessionTracker(store, clock, checkpoint = saved)
+        tracker.onSignal(PlaybackSignal.TrackStarted(track("a"), StartReason.TAPPED, Surface.QUEUE))
+        clock.advance(60_000)
+        val periodic = launch { tracker.checkpoint() }
+        runCurrent()
+        val clear = launch { tracker.clearHistory() }
+        runCurrent()
+        saved.gate.complete(Unit)
+        periodic.join()
+        clear.join()
+        tracker.checkpoint()
+        tracker.flush()
+        assertEquals(null, saved.play)
+        assertEquals(0L, store.count())
+        tracker.onSignal(PlaybackSignal.TrackStarted(track("b"), StartReason.TAPPED, Surface.QUEUE))
+        clock.advance(60_000)
+        tracker.flush()
+        assertEquals(1L, store.count())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
     fun staleCheckpointCannotOverwriteANewerSave() = runTest {
         val clock = FakeClock()
         val store = InMemoryPlayEventStore()

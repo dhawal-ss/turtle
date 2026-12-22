@@ -130,6 +130,7 @@ import app.turtleplayer.ui.generated.resources.shell_np_never_song_done
 import app.turtleplayer.ui.generated.resources.shell_np_never_artist_done
 import app.turtleplayer.ui.generated.resources.shell_np_play_again_next
 import app.turtleplayer.ui.generated.resources.shell_np_queue_plays_next
+import app.turtleplayer.ui.generated.resources.shell_np_queue_edit_failed
 import app.turtleplayer.ui.generated.resources.shell_np_queue_move_failed
 import app.turtleplayer.ui.generated.resources.shell_np_queued
 import app.turtleplayer.ui.generated.resources.shell_np_queued_next
@@ -234,11 +235,18 @@ internal fun ShellQueueList(
     val undoText = stringResource(Res.string.shell_undo)
     val playsNextText = stringResource(Res.string.shell_np_queue_plays_next)
     val moveFailedText = stringResource(Res.string.shell_np_queue_move_failed)
+    val editFailedText = stringResource(Res.string.shell_np_queue_edit_failed)
     fun remove(indices: Set<Int>, message: String): Boolean {
         val edit = editor ?: return false
         // Settle the last undo first: the platforms keep one pending undo at a time.
         ShellSnackbar.dismiss()
-        val undo = edit.remove(indices) ?: return false
+        val live = controller.state.value
+        val undo = if (live.queue == queue && live.currentQueueIndex == current) edit.remove(indices) else null
+        if (undo == null) {
+            // Refused (a Listen Together guest), or the queue moved on under the tap: say so, never "cleared".
+            ShellSnackbar.show(editFailedText)
+            return false
+        }
         ShellSnackbar.show(message, undoText, onAction = undo.restore, onDismiss = undo.discard)
         return true
     }

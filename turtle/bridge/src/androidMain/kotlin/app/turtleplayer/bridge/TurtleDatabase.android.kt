@@ -17,6 +17,8 @@ internal actual fun Scope.turtleDatabaseSpec(): TurtleDatabaseSpec {
 
 internal actual val warmStreamResolverOnStart: Boolean = false
 
+internal actual fun loadAudioDecoder() = Unit
+
 // java.io only: java.nio.file needs API 26 and minSdk is 24.
 internal actual val platformDbFiles: TurtleDbFiles =
     object : TurtleDbFiles {

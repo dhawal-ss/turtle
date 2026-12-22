@@ -15,6 +15,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,13 +26,15 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
 
 /** The taste engine's saved songs; [likesComplete] when the LIKED rows are every current like (see [LibrarySync.saved]). */
 data class SavedSongs(
@@ -57,10 +61,8 @@ class LibrarySync(
     private val likeTimes: LikeTimes,
 ) : TrackCatalog {
     private val mutex = Mutex()
-    private var byKey: Map<TrackKey, TrackMeta> = emptyMap()
-    private var byArtist: Map<ArtistKey, List<TrackMeta>> = emptyMap()
-    // What is in the search index now, so a table change (which happens on every play) only re-indexes the diff.
-    private var indexed: Map<TrackKey, Pair<TrackMeta, Set<LocalSource>>> = emptyMap()
+    private val byKey = HashMap<TrackKey, TrackMeta>()
+    private val byArtist = HashMap<ArtistKey, LinkedHashMap<TrackKey, TrackMeta>>()
     // What can play offline, for search's local stage (see playableOffline).
     private var localIds: Set<String> = emptySet()
     private var storedIds: Set<String> = emptySet()
@@ -70,7 +72,7 @@ class LibrarySync(
     private val firstSync = CompletableDeferred<Unit>()
 
     // The song table's part of [saved], from its latest snapshot.
-    private class Rows(
+    private data class Rows(
         val metaById: Map<String, TrackMeta>,
         val library: List<SavedTrack>,
         val likedDates: Map<String, Long>,
@@ -101,7 +103,33 @@ class LibrarySync(
 
     @OptIn(FlowPreview::class)
     fun start(scope: CoroutineScope): Job = scope.launch {
-        launch { followLikes() }
+        launch { retrySync("likes") { followLikes() } }
+        retrySync("song table") { followTable() }
+    }
+
+    private suspend fun retrySync(name: String, work: suspend () -> Unit) {
+        var backoff = RETRY_MIN_MS
+        while (true) {
+            val started = TimeSource.Monotonic.markNow()
+            try {
+                work()
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // It ran for a while before failing: a new problem, not the last one going on.
+                if (started.elapsedNow().inWholeMilliseconds > RETRY_MAX_MS) backoff = RETRY_MIN_MS
+                TurtleLog.error("library: $name failed; trying again in $backoff ms", e)
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(RETRY_MAX_MS)
+            }
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    private suspend fun followTable() {
+        var reconcile = true
+        val mirror = HashMap<String, Triple<SongItem, TrackMeta, Set<LocalSource>>>()
         // The first snapshot is mirrored at once (a zero timeout emits immediately), so Home's fresh
         // shelves need not wait out the debounce; later changes stay debounced.
         var first = true
@@ -113,17 +141,56 @@ class LibrarySync(
                 DEBOUNCE_MS
             }
         }.collect { rows ->
-            val songs = rows.map { it.toSongItem() to sourcesOf(it.song.inLibrary != null, it.song.totalPlayTime) }
-            val metas = songs.map { (song, sources) -> Triple(song, song.toTrackMeta(), sources) }
-            cache.replaceLibrary(songs.map { it.first })
-            val current = metas.associate { (_, meta, sources) -> meta.key to (meta to sources) }
-            val previous = mutex.withLock { indexed }
-            for ((key, state) in current) {
-                if (previous[key] == state) continue
-                // Upsert replaces the sources, so unsaving a song drops its library boost.
-                library.upsert(state.first, state.second)
+            val changed = ArrayList<SongItem>()
+            val removed = mirror.keys.toMutableSet()
+            val metas = rows.map { row ->
+                val id = row.song.id
+                removed.remove(id)
+                val song = row.toSongItem()
+                val old = mirror[id]
+                val saved = row.song.inLibrary != null
+                val played = row.song.totalPlayTime > 0 || !saved
+                if (old != null && old.first == song &&
+                    saved == (LocalSource.LIBRARY in old.third) && played == (LocalSource.HISTORY in old.third)
+                ) {
+                    old
+                } else {
+                    changed += song
+                    Triple(song, song.toTrackMeta(), sourcesOf(saved, row.song.totalPlayTime)).also { mirror[id] = it }
+                }
             }
-            for (gone in previous.keys - current.keys) library.remove(gone)
+            removed.forEach { mirror.remove(it) }
+            if (reconcile) {
+                // A restarted collector must also reconcile removals missed during the outage.
+                mutex.withLock { byKey.keys.mapTo(removed) { it.id } }
+                removed.removeAll(mirror.keys)
+                cache.replaceLibrary(metas.map { it.first })
+            } else if (changed.isNotEmpty() || removed.isNotEmpty()) {
+                cache.updateLibrary(changed, removed)
+            }
+            for ((i, song) in changed.withIndex()) {
+                val (_, meta, sources) = mirror.getValue(song.id)
+                library.upsert(meta, sources)
+                if ((i + 1) % 128 == 0) yield()
+            }
+            for (id in removed) library.remove(TrackKey.youtube(id))
+            mutex.withLock {
+                fun drop(key: TrackKey) {
+                    val old = byKey.remove(key) ?: return
+                    val artist = byArtist[old.artistKey] ?: return
+                    artist.remove(key)
+                    if (artist.isEmpty()) byArtist.remove(old.artistKey)
+                }
+                removed.forEach { drop(TrackKey.youtube(it)) }
+                for (song in changed) {
+                    val meta = mirror.getValue(song.id).second
+                    if (byKey[meta.key]?.artistKey != meta.artistKey) drop(meta.key)
+                    byKey[meta.key] = meta
+                    byArtist.getOrPut(meta.artistKey) { linkedMapOf() }[meta.key] = meta
+                }
+            }
+            reconcile = false
+            updateAvailability(rows)
             val table = Rows(
                 metaById = rows.indices.associate { rows[it].song.id to metas[it].second },
                 library = rows.indices.mapNotNull { i ->
@@ -140,17 +207,17 @@ class LibrarySync(
             )
             rowsFlow.value = table
             libraryFlow.value = table.library
-            val local = rows.filter { it.song.isLocal }.mapTo(HashSet()) { it.song.id }
-            val stored = rows.filter { it.song.isDownloaded || it.song.isCached }.mapTo(HashSet()) { it.song.id }
-            mutex.withLock {
-                indexed = current
-                localIds = local
-                storedIds = stored
-                synced = true
-                byKey = metas.associate { it.second.key to it.second }
-                byArtist = metas.map { it.second }.groupBy { it.artistKey }
-            }
+            mutex.withLock { synced = true }
             firstSync.complete(Unit)
+        }
+    }
+
+    private suspend fun updateAvailability(rows: List<com.metrolist.shared.db.entities.Song>) {
+        val local = rows.filter { it.song.isLocal }.mapTo(HashSet()) { it.song.id }
+        val stored = rows.filter { it.song.isDownloaded || it.song.isCached }.mapTo(HashSet()) { it.song.id }
+        mutex.withLock {
+            localIds = local
+            storedIds = stored
         }
     }
 
@@ -160,15 +227,15 @@ class LibrarySync(
      */
     @OptIn(FlowPreview::class)
     private suspend fun followLikes() {
-        val liked: Flow<List<SongItem>?> =
-            try {
-                likes()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                TurtleLog.error("library: could not follow in-app likes", e)
-                flowOf(null)
-            }
+        val liked = flow<List<SongItem>?> {
+            likes().collect { emit(it) }
+        }.retryWhen { cause, attempt ->
+            if (cause is CancellationException) throw cause
+            TurtleLog.error("library: using table likes until upstream recovers", cause)
+            emit(null)
+            delay(500L shl attempt.coerceAtMost(6).toInt())
+            true
+        }
         var first = true
         val debounced =
             liked
@@ -217,7 +284,7 @@ class LibrarySync(
         ?: if (key.scheme == TrackKey.YOUTUBE) cache.get(key.id)?.toTrackMeta() else null
 
     override suspend fun tracksByArtist(artist: ArtistKey, limit: Int): List<TrackMeta> =
-        mutex.withLock { byArtist[artist].orEmpty().take(limit) }
+        mutex.withLock { byArtist[artist]?.values?.take(limit).orEmpty() }
 
     /** Saved songs are LIBRARY, played ones HISTORY (both when saved and played); rows that are neither stay HISTORY. */
     private fun sourcesOf(inLibrary: Boolean, playTimeMs: Long): Set<LocalSource> = buildSet {
@@ -231,5 +298,9 @@ class LibrarySync(
     private companion object {
         const val DEBOUNCE_MS = 2_000L
         const val LIKE_DEBOUNCE_MS = 300L
+
+        /** The wait before a failed source is read again: doubles up to the maximum. */
+        const val RETRY_MIN_MS = 500L
+        const val RETRY_MAX_MS = 30_000L
     }
 }

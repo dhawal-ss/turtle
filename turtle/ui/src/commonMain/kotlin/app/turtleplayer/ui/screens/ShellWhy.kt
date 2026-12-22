@@ -177,7 +177,8 @@ internal object ShellWhy {
             }
         val applied = scope.async { TurtleBridge.notForReason(reason, title) }
         scope.launch {
-            val n = indices.size
+            // An editor that refused took nothing out, so the message must not count its songs.
+            val n = if (editor != null && undo == null) 0 else indices.size
             val message = if (n == 0) getString(Res.string.shell_why_done_none) else getPluralString(Res.plurals.shell_why_done, n, n)
             ShellSnackbar.show(
                 message, getString(Res.string.shell_undo),

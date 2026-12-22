@@ -11,6 +11,17 @@ class PlaylistAddsTest {
         s: String,
     ) = Membership(p, s)
 
+    @Test
+    fun wakeOnlyWhileAnAddNeedsSettling() = kotlinx.coroutines.test.runTest {
+        val adds = PlaylistAdds()
+        adds.observe(emptySet(), 0)
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(100L) { adds.awaitPending() })
+        adds.observe(setOf(m("PL1", "a")), 1)
+        kotlinx.coroutines.withTimeout(100L) { adds.awaitPending() }
+        adds.due(1 + settle)
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(100L) { adds.awaitPending() })
+    }
+
     private val settle = PlaylistAdds.SETTLE_MS
 
     @Test

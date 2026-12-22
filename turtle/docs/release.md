@@ -366,7 +366,7 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | --- | --- | --- |
 | Android phones and tablets | `Turtle-android.apk`, the benchmark build, signed with the runner's debug key | Sideload it. It will not install over a copy signed with another key; uninstall that first |
 | Android TV | The same APK: it has a TV launcher entry and banner | `adb install`, or a file manager on the TV. The Shell has a lean TV layout of its own (a rail of Playing, Home, Search, Library, Explore and Settings; three actions per page; a Now Playing that rests into a picture). What it leaves out and what was tested are in the 4 Dec 2026 readiness notes. Settings, Recommendations, TV layout forces it on any Android device |
-| Windows | `Turtle-windows-x64.zip` | Unzip and run |
+| Windows | `Turtle-windows-x64.zip` | Unzip and run. Carries a ready-made Java start-up cache (`app/turtle.aot`), made by opening the app once while packaging (`turtle/scripts/name-windows-launcher.ps1`). If that fails the workflow warns and the zip ships without it, which only makes Turtle open about a second slower |
 | macOS | `Turtle-macos-arm64.dmg` (Apple Silicon) and `Turtle-macos-x64.dmg` (Intel), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
 | iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac and a debug build starts on iPhone and iPad simulators (5 Dec); no device has run it; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |

@@ -36,6 +36,106 @@ class TurtleSearchTest {
         ),
     )
 
+    @Test
+    fun offlineAndBlockedFiltersPrecedeCutoffs() = runBlocking {
+        val songs = List(120) { song("song$it", "Silver $it", "Band $it") }
+        val library = LocalLibrary().apply { upsertAll(songs.map { it.toTrackMeta() }) }
+        val cache = SongCache().apply { replaceLibrary(songs) }
+        val search = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { it })
+        for (id in listOf("song3", "song119")) {
+            val page = assertNotNull(search.local("silver", setOf(id), typing = true))
+            assertEquals(listOf(id), page.summaries.flatMap { it.items }.map { it.id })
+        }
+        val filtered = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { items -> items.filter { it.id == "song119" } })
+        assertEquals("song119", filtered.local("silver")?.summaries?.first()?.items?.first()?.id)
+    }
+
+    @Test
+    fun desktopQueueEditsCheckLockRefusalReplacementAndDuplicateOccurrences() {
+        val queue = com.metrolist.shared.playback.MusicQueue()
+        val songs = List(501) { song("id" + (it % 5), "Same", "Band") }
+        queue.setQueue(songs)
+        var locked = true
+        var refused = false
+        var calls = 0
+        val edits = com.metrolist.shared.turtle.DesktopQueueEdits(
+            queue, { locked },
+            { ids, _ ->
+                calls++
+                if (refused) null else queue.removeAt(ids)
+            },
+            { queue.restore(it) },
+        )
+        val upcoming = (1..500).toSet()
+        assertEquals(null, edits.apply(songs, upcoming))
+        assertEquals(0, calls)
+        assertEquals(null, edits.apply(songs.drop(1), setOf(1)), "chosen from another queue")
+        locked = false
+        refused = true
+        assertEquals(null, edits.apply(songs, upcoming))
+        refused = false
+        val undo = assertNotNull(edits.apply(songs, upcoming))
+        assertEquals(2, calls)
+        assertEquals(1, queue.items.value.size)
+        undo()
+        undo()
+        assertEquals(songs, queue.items.value)
+        val stale = assertNotNull(edits.apply(songs, upcoming))
+        queue.setQueue(songs.take(1))
+        stale()
+        assertEquals(1, queue.items.value.size)
+    }
+
+    /** Autoplay tops the queue up right after a Clear; Undo must still bring the cleared songs back, in place. */
+    @Test
+    fun queueUndoSurvivesAutoplayRefillAndASkip() {
+        for (size in listOf(30, 500, 5_000)) {
+            val queue = com.metrolist.shared.playback.MusicQueue()
+            val songs = List(size + 1) { song("id" + (it % 7), "Same", "Band") }
+            queue.setQueue(songs)
+            val edits = com.metrolist.shared.turtle.DesktopQueueEdits(queue, { false }, { ids, _ -> queue.removeAt(ids) }, queue::restore)
+            val undo = assertNotNull(edits.apply(songs, (1..size).toSet()))
+            val refill = List(3) { song("radio$it", "Radio $it", "Station") }
+            queue.appendPage(refill)
+            undo()
+            assertEquals(songs + refill, queue.items.value)
+            assertEquals(0, queue.currentIndex.value)
+
+            val undoAfterSkip = assertNotNull(edits.apply(songs + refill, (1..size).toSet()))
+            queue.skipTo(1)
+            undoAfterSkip()
+            assertEquals(songs + refill, queue.items.value)
+            assertEquals("radio0", queue.currentItem()?.id, "the song now playing keeps playing")
+        }
+    }
+
+    /** With a connected device the removal reaches the queue only after the call returned. */
+    @Test
+    fun queueUndoWorksWhenTheRemovalIsAppliedLater() {
+        val queue = com.metrolist.shared.playback.MusicQueue()
+        val songs = List(4) { song("id$it", "Song $it", "Band") }
+        queue.setQueue(songs)
+        val removal = com.metrolist.shared.playback.MusicQueue().apply { setQueue(songs) }.removeAt(setOf(1, 2))
+        val restored = mutableListOf<Any>()
+        val edits = com.metrolist.shared.turtle.DesktopQueueEdits(queue, { false }, { _, _ -> removal }, { restored += it })
+        val undo = assertNotNull(edits.apply(songs, setOf(1, 2)))
+        queue.removeAt(setOf(1, 2))
+        undo()
+        undo()
+        assertEquals(listOf<Any>(assertNotNull(removal)), restored)
+    }
+
+    /** Artists named like the query fill the ranked page; the one song that plays offline must still be found. */
+    @Test
+    fun offlineSearchFindsTheOnlyPlayableSongBehindManyMatchingArtists() = runBlocking {
+        val songs = List(300) { song("song$it", "Track $it", "Silver $it") } + song("only", "A Long Way Past The Silver Harbour Lights", "Other Band")
+        val library = LocalLibrary().apply { upsertAll(songs.map { it.toTrackMeta() }) }
+        val cache = SongCache().apply { replaceLibrary(songs) }
+        val search = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { it })
+        val page = assertNotNull(search.local("silver", setOf("only"), typing = true))
+        assertEquals(listOf("only"), page.summaries.flatMap { it.items }.map { it.id })
+    }
+
     private fun search(library: LocalLibrary = LocalLibrary()) = TurtleSearch(library, InMemoryPlayEventStore(), SongCache())
 
     @Test

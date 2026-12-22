@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
@@ -179,6 +180,7 @@ class PlayerObserver(
         }
         scope.launch {
             while (isActive) {
+                if (currentSong.value == null) currentSong.first { it != null }
                 delay(SAMPLE_MS)
                 guarded("playhead") { mutex.withLock { sample() } }
             }
@@ -186,6 +188,11 @@ class PlayerObserver(
     }
 
     /** Explicit feedback on the song playing now (like, less like this), recorded on its play event. */
+    suspend fun forget(matching: (app.turtleplayer.core.TrackMeta) -> Boolean): Int =
+        mutex.withLock { tracker.forget(matching) }
+
+    suspend fun clearHistory(): Int = mutex.withLock { tracker.clearHistory() }
+
     suspend fun feedback(kind: FeedbackKind) = mutex.withLock { if (currentId != null) tracker.onSignal(PlaybackSignal.Feedback(kind)) }
 
     /**
@@ -449,7 +456,7 @@ class PlayerObserver(
         if (state.currentSong?.id != id) return
         // A new queue arrives before its first song starts: keep the one the current song plays in, so
         // the switch reads as choosing something else rather than an unexplained change.
-        if (state.queue.none { it.id == id }) {
+        if (state.queue.getOrNull(state.currentQueueIndex)?.id != id && state.queue.none { it.id == id }) {
             if (!replacedQueueSeen) TurtleLog.info("player observer: new queue arrived before its first song")
             replacedQueueSeen = true
         } else {

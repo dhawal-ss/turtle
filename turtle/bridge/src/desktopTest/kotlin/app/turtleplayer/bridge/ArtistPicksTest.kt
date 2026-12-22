@@ -128,6 +128,25 @@ class ArtistPicksTest {
             assertEquals(listOf(PickedArtist("UCalpha", "Alpha", "https://example.test/a.jpg"), PickedArtist("UCbeta", "Beta", null)), again.state?.picked)
         }
 
+    /** Clearing listening history empties the graph; the picks are the listener's own choice and must keep working. */
+    @Test
+    fun picksAreLearnedAgainAfterTheGraphIsCleared() =
+        runBlocking {
+            val w = World()
+            val picks = w.picks()
+            picks.relearn()
+            assertTrue(w.graph.export().edges.isEmpty(), "nothing to learn without picks")
+            picks.save(listOf(alpha))
+            w.sync.holdingSaves {
+                db.deleteAllPlays()
+                w.sync.reload()
+            }
+            assertTrue(w.graph.export().edges.isEmpty())
+            picks.relearn()
+            assertNotNull(w.vectors.artistVector(ArtistKey.of("Alpha")))
+            assertEquals(listOf(ArtistKey.of("Alpha")), w.taste.controls.onboardingArtists)
+        }
+
     @Test
     fun saveIsCappedAtFiveArtists() =
         runBlocking {

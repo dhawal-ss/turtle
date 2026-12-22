@@ -60,20 +60,29 @@ data class FieldMatch(
     val optional: Boolean,
 )
 
-/** A tokenized field. [joined] holds adjacent token pairs glued together so "acdc" finds "AC/DC". */
-internal class IndexedField(val field: Field, val tokens: List<String>) {
-    val joined: List<String> = if (field == Field.VERSION || field == Field.FEATURED) emptyList() else tokens.zipWithNext { a, b -> a + b }
+/**
+ * A tokenized field. [joined] holds adjacent token pairs glued together so "acdc" finds "AC/DC".
+ * The index passes its vocabulary's [intern], so its documents share one [Term] per word.
+ */
+internal class IndexedField(val field: Field, words: List<String>, intern: (String) -> Term = ::Term) {
+    val tokens: Array<Term> = Array(words.size) { intern(words[it]) }
+    val joined: Array<Term> =
+        if (field == Field.VERSION || field == Field.FEATURED || words.size < 2) NONE else Array(words.size - 1) { intern(words[it] + words[it + 1]) }
 
     /** The whole field glued together when it is an initialism of 3+ letters: "mia" finds "M.I.A.", "rem" "R.E.M.". */
-    val compact: String? =
-        if (field != Field.VERSION && tokens.size >= 3 && tokens.all { it.length <= 2 }) tokens.joinToString("") else null
+    val compact: Term? =
+        if (field != Field.VERSION && words.size >= 3 && words.all { it.length <= 2 }) intern(words.joinToString("")) else null
 
-    fun allTerms(): Sequence<String> = tokens.asSequence() + joined.asSequence() + listOfNotNull(compact).asSequence()
+    fun allTerms(): Sequence<Term> = tokens.asSequence() + joined.asSequence() + listOfNotNull(compact).asSequence()
+
+    private companion object {
+        val NONE = emptyArray<Term>()
+    }
 }
 
 /** Builds the indexed fields of each document type. Shared by the index and ad-hoc scoring of online results. */
 internal object DocBuilder {
-    fun track(meta: TrackMeta): Pair<CanonicalTitle, List<IndexedField>> {
+    fun track(meta: TrackMeta, intern: (String) -> Term = ::Term): Pair<CanonicalTitle, List<IndexedField>> {
         val canonical = TitleCanonicalizer.canonicalize(meta.title, meta.primaryArtist)
         val title = canonical.base.split(' ').filter { it.isNotEmpty() }
         val artists = meta.artists.flatMap { TextNormalizer.normalize(it).tokens }
@@ -83,20 +92,21 @@ internal object DocBuilder {
         val known = title.toSet() + artistSet + featured
         val version = TextNormalizer.normalize(meta.title).tokens.filter { it !in known }.distinct()
         val fields = listOf(
-            IndexedField(Field.TITLE, title),
-            IndexedField(Field.ARTIST, artists),
-            IndexedField(Field.FEATURED, featured),
-            IndexedField(Field.ALBUM, album),
-            IndexedField(Field.VERSION, version),
+            IndexedField(Field.TITLE, title, intern),
+            IndexedField(Field.ARTIST, artists, intern),
+            IndexedField(Field.FEATURED, featured, intern),
+            IndexedField(Field.ALBUM, album, intern),
+            IndexedField(Field.VERSION, version, intern),
         ).filter { it.tokens.isNotEmpty() }
         return canonical to fields
     }
 
-    fun artist(name: String): List<IndexedField> = listOf(IndexedField(Field.ARTIST, TextNormalizer.normalize(name).tokens))
+    fun artist(name: String, intern: (String) -> Term = ::Term): List<IndexedField> =
+        listOf(IndexedField(Field.ARTIST, TextNormalizer.normalize(name).tokens, intern))
 
-    fun album(title: String, artist: String): List<IndexedField> = listOf(
-        IndexedField(Field.ALBUM, TitleCanonicalizer.canonicalize(title).base.split(' ').filter { it.isNotEmpty() }),
-        IndexedField(Field.ARTIST, TextNormalizer.normalize(artist).tokens),
+    fun album(title: String, artist: String, intern: (String) -> Term = ::Term): List<IndexedField> = listOf(
+        IndexedField(Field.ALBUM, TitleCanonicalizer.canonicalize(title).base.split(' ').filter { it.isNotEmpty() }, intern),
+        IndexedField(Field.ARTIST, TextNormalizer.normalize(artist).tokens, intern),
     ).filter { it.tokens.isNotEmpty() }
 }
 
@@ -124,10 +134,10 @@ internal class CompiledQuery(val tokens: List<QueryToken>) {
     private val cache = Array(size) { HashMap<String, TermMatch?>() }
 
     /** Direct matching for documents outside the index (online results). */
-    fun matchAdHoc(qi: Int, term: String): TermMatch? {
+    fun matchAdHoc(qi: Int, term: Term): TermMatch? {
         val c = cache[qi]
-        if (c.containsKey(term)) return c[term]
-        return matchers[qi].match(term).also { c[term] = it }
+        if (c.containsKey(term.text)) return c[term.text]
+        return matchers[qi].match(term.text, term.signature).also { c[term.text] = it }
     }
 }
 
@@ -173,124 +183,148 @@ internal object LexicalScorer {
 
     private fun inPreferred(pref: Field?, field: Field) = pref == null || pref == field || (pref == Field.ARTIST && field == Field.FEATURED)
 
-    fun score(type: DocType, fields: List<IndexedField>, q: CompiledQuery, lookup: (Int, String) -> TermMatch?): DocScore? {
-        val n = q.size
-        if (n == 0) return null
-        val best = FloatArray(n)
-        val bestField = arrayOfNulls<IndexedField>(n)
-        val bestPos = IntArray(n) { -1 }
-        val bestSpan = IntArray(n)
-        val bestMatch = arrayOfNulls<TermMatch>(n)
-        val bestTerm = arrayOfNulls<String>(n)
+    fun score(type: DocType, fields: List<IndexedField>, q: CompiledQuery, lookup: (Int, Term) -> TermMatch?): DocScore? {
+        val pass = Pass(q, lookup)
+        val score = pass.rank(type, fields)
+        return if (score < 0f) null else pass.details(score)
+    }
 
-        for (qi in 0 until n) {
-            val pref = q.tokens[qi].preferredField
-            for (f in fields) {
-                val w = weight(type, f.field) * if (inPreferred(pref, f.field)) 1f else PREFERENCE_MISMATCH
-                if (w <= best[qi]) continue
-                for (pos in f.tokens.indices) {
-                    val m = lookup(qi, f.tokens[pos]) ?: continue
-                    val s = w * m.quality
-                    if (s > best[qi]) {
-                        best[qi] = s; bestField[qi] = f; bestPos[qi] = pos; bestSpan[qi] = 1; bestMatch[qi] = m; bestTerm[qi] = f.tokens[pos]
-                    }
-                }
-                for (pos in f.joined.indices) {
-                    val m = lookup(qi, f.joined[pos]) ?: continue
-                    if (m.kind == MatchKind.INFIX) continue
-                    val s = w * m.quality * JOINED_FACTOR
-                    if (s > best[qi]) {
-                        best[qi] = s; bestField[qi] = f; bestPos[qi] = pos; bestSpan[qi] = 2; bestMatch[qi] = m; bestTerm[qi] = f.joined[pos]
-                    }
-                }
-                f.compact?.let { term ->
-                    val m = lookup(qi, term)
-                    if (m != null && m.kind != MatchKind.INFIX && w * m.quality * JOINED_FACTOR > best[qi]) {
-                        best[qi] = w * m.quality * JOINED_FACTOR
-                        bestField[qi] = f; bestPos[qi] = 0; bestSpan[qi] = f.tokens.size; bestMatch[qi] = m; bestTerm[qi] = term
-                    }
-                }
-            }
-        }
+    /**
+     * Scores many documents for one query, one at a time. A broad prefix ("s") matches much of a large
+     * library while only a page of it is shown, so [rank] creates nothing, and [details] is asked only
+     * for the documents that made the page.
+     */
+    class Pass(private val q: CompiledQuery, private val lookup: (Int, Term) -> TermMatch?) {
+        private val n = q.size
+        private val best = FloatArray(n)
+        private val bestField = arrayOfNulls<IndexedField>(n)
+        private val bestPos = IntArray(n)
+        private val bestSpan = IntArray(n)
+        private val bestMatch = arrayOfNulls<TermMatch>(n)
+        private val bestTerm = arrayOfNulls<Term>(n)
+        private var required = 0
+        private var coverage = 0f
 
-        var required = 0
-        var matchedRequired = 0
-        var sum = 0f
-        for (qi in 0 until n) {
-            if (!q.isRequired(qi)) continue
-            required++
-            if (best[qi] > 0f) {
-                matchedRequired++
-                sum += best[qi]
-            }
-        }
-        if (matchedRequired == 0) return null
-        val coverage = matchedRequired.toFloat() / required
-        var s = (sum / matchedRequired) * coverage * coverage
-        if (matchedRequired == required) s += ALL_MATCHED_BONUS
+        /** The document's score in [0, 1], or -1 when no required token matched it. */
+        fun rank(type: DocType, fields: List<IndexedField>): Float {
+            if (n == 0) return -1f
+            best.fill(0f)
+            bestField.fill(null)
 
-        // Token order: consecutive required tokens matched in the same field, in order and adjacent.
-        var pairs = 0
-        var ordered = 0
-        var adjacent = 0
-        var prev = -1
-        for (qi in 0 until n) {
-            if (!q.isRequired(qi) || best[qi] <= 0f) continue
-            if (prev >= 0) {
-                pairs++
-                if (bestField[prev] === bestField[qi]) {
-                    if (bestPos[qi] > bestPos[prev]) ordered++
-                    if (bestPos[qi] == bestPos[prev] + bestSpan[prev]) adjacent++
-                }
-            }
-            prev = qi
-        }
-        if (pairs > 0) s += ORDER_BONUS * ordered / pairs + ADJACENT_BONUS * adjacent / pairs
-
-        // Primary field coverage: "yellow" should prefer "Yellow" over "Yellow Submarine".
-        val primary = fields.firstOrNull { it.field == primaryField(type) }
-        if (primary != null) {
-            val covered = BooleanArray(primary.tokens.size)
-            var qualitySum = 0f
-            var hits = 0
             for (qi in 0 until n) {
-                if (bestField[qi] !== primary) continue
-                hits++
-                qualitySum += bestMatch[qi]!!.quality
-                for (p in bestPos[qi] until min(bestPos[qi] + bestSpan[qi], covered.size)) covered[p] = true
+                val pref = q.tokens[qi].preferredField
+                for (fi in fields.indices) {
+                    val f = fields[fi]
+                    val w = weight(type, f.field) * if (inPreferred(pref, f.field)) 1f else PREFERENCE_MISMATCH
+                    if (w <= best[qi]) continue
+                    for (pos in f.tokens.indices) {
+                        val m = lookup(qi, f.tokens[pos]) ?: continue
+                        val s = w * m.quality
+                        if (s > best[qi]) {
+                            best[qi] = s; bestField[qi] = f; bestPos[qi] = pos; bestSpan[qi] = 1; bestMatch[qi] = m; bestTerm[qi] = f.tokens[pos]
+                        }
+                    }
+                    for (pos in f.joined.indices) {
+                        val m = lookup(qi, f.joined[pos]) ?: continue
+                        if (m.kind == MatchKind.INFIX) continue
+                        val s = w * m.quality * JOINED_FACTOR
+                        if (s > best[qi]) {
+                            best[qi] = s; bestField[qi] = f; bestPos[qi] = pos; bestSpan[qi] = 2; bestMatch[qi] = m; bestTerm[qi] = f.joined[pos]
+                        }
+                    }
+                    f.compact?.let { term ->
+                        val m = lookup(qi, term)
+                        if (m != null && m.kind != MatchKind.INFIX && w * m.quality * JOINED_FACTOR > best[qi]) {
+                            best[qi] = w * m.quality * JOINED_FACTOR
+                            bestField[qi] = f; bestPos[qi] = 0; bestSpan[qi] = f.tokens.size; bestMatch[qi] = m; bestTerm[qi] = term
+                        }
+                    }
+                }
             }
-            if (hits > 0) {
-                val unmatched = covered.count { !it }
-                s += if (unmatched == 0) FULL_FIELD_BONUS * (qualitySum / hits) else -min(MAX_PRIMARY_PENALTY, UNMATCHED_PRIMARY_PENALTY * unmatched)
+
+            required = 0
+            var matchedRequired = 0
+            var sum = 0f
+            for (qi in 0 until n) {
+                if (!q.isRequired(qi)) continue
+                required++
+                if (best[qi] > 0f) {
+                    matchedRequired++
+                    sum += best[qi]
+                }
             }
+            if (matchedRequired == 0) return -1f
+            coverage = matchedRequired.toFloat() / required
+            var s = (sum / matchedRequired) * coverage * coverage
+            if (matchedRequired == required) s += ALL_MATCHED_BONUS
+
+            // Token order: consecutive required tokens matched in the same field, in order and adjacent.
+            var pairs = 0
+            var ordered = 0
+            var adjacent = 0
+            var prev = -1
+            for (qi in 0 until n) {
+                if (!q.isRequired(qi) || best[qi] <= 0f) continue
+                if (prev >= 0) {
+                    pairs++
+                    if (bestField[prev] === bestField[qi]) {
+                        if (bestPos[qi] > bestPos[prev]) ordered++
+                        if (bestPos[qi] == bestPos[prev] + bestSpan[prev]) adjacent++
+                    }
+                }
+                prev = qi
+            }
+            if (pairs > 0) s += ORDER_BONUS * ordered / pairs + ADJACENT_BONUS * adjacent / pairs
+
+            // Primary field coverage: "yellow" should prefer "Yellow" over "Yellow Submarine".
+            val primary = fields.firstOrNull { it.field == primaryField(type) }
+            if (primary != null) {
+                var covered = 0L // One bit per word; past 64 words the penalty is at its maximum anyway.
+                var qualitySum = 0f
+                var hits = 0
+                for (qi in 0 until n) {
+                    if (bestField[qi] !== primary) continue
+                    hits++
+                    qualitySum += bestMatch[qi]!!.quality
+                    for (p in bestPos[qi] until min(bestPos[qi] + bestSpan[qi], Long.SIZE_BITS)) covered = covered or (1L shl p)
+                }
+                if (hits > 0) {
+                    val unmatched = primary.tokens.size - covered.countOneBits()
+                    s += if (unmatched == 0) FULL_FIELD_BONUS * (qualitySum / hits) else -min(MAX_PRIMARY_PENALTY, UNMATCHED_PRIMARY_PENALTY * unmatched)
+                }
+            }
+
+            var optionalBonus = 0f
+            for (qi in 0 until n) if (!q.isRequired(qi) && best[qi] > 0f) optionalBonus += OPTIONAL_BONUS * best[qi]
+            s += min(optionalBonus, MAX_OPTIONAL_BONUS)
+            return (s / MAX_RAW).coerceIn(0f, 1f)
         }
 
-        var optionalBonus = 0f
-        for (qi in 0 until n) if (!q.isRequired(qi) && best[qi] > 0f) optionalBonus += OPTIONAL_BONUS * best[qi]
-        s += min(optionalBonus, MAX_OPTIONAL_BONUS)
-
-        val shares = HashMap<Field, Float>()
-        var preferred = 0
-        var preferredHit = 0
-        val matches = ArrayList<FieldMatch>(n)
-        for (qi in 0 until n) {
-            val f = bestField[qi]
-            val token = q.tokens[qi]
-            if (q.isRequired(qi) && token.preferredField != null) {
-                preferred++
-                if (f != null && inPreferred(token.preferredField, f.field)) preferredHit++
+        /** The full result for the document [rank] just gave [score]. */
+        fun details(score: Float): DocScore {
+            val shares = HashMap<Field, Float>()
+            var preferred = 0
+            var preferredHit = 0
+            val matches = ArrayList<FieldMatch>(n)
+            for (qi in 0 until n) {
+                val f = bestField[qi]
+                val token = q.tokens[qi]
+                if (q.isRequired(qi) && token.preferredField != null) {
+                    preferred++
+                    if (f != null && inPreferred(token.preferredField, f.field)) preferredHit++
+                }
+                if (f == null) continue
+                if (q.isRequired(qi)) shares[f.field] = (shares[f.field] ?: 0f) + 1f / required
+                val m = bestMatch[qi]!!
+                matches += FieldMatch(f.field, m.kind, m.distance, token.text, bestTerm[qi]!!.text, optional = !q.isRequired(qi))
             }
-            if (f == null) continue
-            if (q.isRequired(qi)) shares[f.field] = (shares[f.field] ?: 0f) + 1f / required
-            val m = bestMatch[qi]!!
-            matches += FieldMatch(f.field, m.kind, m.distance, token.text, bestTerm[qi]!!, optional = !q.isRequired(qi))
+            return DocScore(
+                score = score,
+                matches = matches,
+                coverage = coverage,
+                fieldShares = shares,
+                preferredAgreement = if (preferred == 0) null else preferredHit.toFloat() / preferred,
+            )
         }
-        return DocScore(
-            score = (s / MAX_RAW).coerceIn(0f, 1f),
-            matches = matches,
-            coverage = coverage,
-            fieldShares = shares,
-            preferredAgreement = if (preferred == 0) null else preferredHit.toFloat() / preferred,
-        )
     }
 }

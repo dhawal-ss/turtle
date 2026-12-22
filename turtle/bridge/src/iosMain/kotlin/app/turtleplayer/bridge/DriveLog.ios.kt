@@ -6,3 +6,5 @@ import kotlinx.coroutines.CoroutineScope
 internal actual fun driveLogSink(): DriveLogSink? = null
 
 internal actual fun startPlatformSignals(scope: CoroutineScope) = Unit
+
+internal actual val supportsPlaybackDiagnostics: Boolean = false

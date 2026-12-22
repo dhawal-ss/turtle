@@ -15,6 +15,9 @@ import kotlinx.coroutines.sync.withLock
  * engines and tests use [InMemoryPlayEventStore].
  */
 interface PlayEventStore {
+    /** Optional exact aggregate. Null requests the event-by-event reference implementation. */
+    suspend fun listenCounts(sinceMs: Long): Pair<Map<ArtistKey, Int>, Map<TrackKey, Int>>? = null
+
     /** Live stream of newly recorded events (not replayed history). */
     val newEvents: Flow<PlayEvent>
 

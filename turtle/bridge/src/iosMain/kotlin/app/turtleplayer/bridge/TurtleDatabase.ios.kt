@@ -23,6 +23,8 @@ internal actual fun Scope.turtleDatabaseSpec(): TurtleDatabaseSpec {
 // Upstream's iOS UI warms the stream resolver itself, as on Android.
 internal actual val warmStreamResolverOnStart: Boolean = false
 
+internal actual fun loadAudioDecoder() = Unit
+
 @OptIn(ExperimentalForeignApi::class)
 internal actual val platformDbFiles: TurtleDbFiles =
     object : TurtleDbFiles {

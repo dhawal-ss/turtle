@@ -54,7 +54,8 @@ class CoListeningSync(
 
     /**
      * Rebuilds the vectors now, in the sync loop (never beside it), if the graph changed since the
-     * last build; returns once that is done. Waits for [start]'s loop, so callers bound it with a timeout.
+     * last build; returns once that is done, or throws when the rebuild failed. Waits for [start]'s
+     * loop, so callers bound it with a timeout.
      */
     suspend fun rebuildNow() {
         val done = CompletableDeferred<Unit>()
@@ -64,7 +65,9 @@ class CoListeningSync(
 
     fun start(scope: CoroutineScope, taste: TasteEngine) {
         scope.launch {
-            guarded("load") { load() }
+            while (isActive && !guarded("load") { saveLock.withLock { load() } }) {
+                kotlinx.coroutines.delay(5_000L)
+            }
             var built = -1L
             var builtAt = TimeSource.Monotonic.markNow()
             var saved = graph.version()
@@ -74,18 +77,22 @@ class CoListeningSync(
                 // Rebuilding the vectors is the costly part, so it waits; the first data is used at once.
                 val due = requests.isNotEmpty() || built < 0 || store.artistCount == 0 || builtAt.elapsedNow().inWholeMilliseconds >= REBUILD_INTERVAL_MS
                 if (now != built && due) {
-                    guarded("rebuild") {
+                    val success = guarded("rebuild") {
                         store.rebuild()
                         taste.embeddingsChanged()
                         TurtleLog.info("co-listening: ${store.artistCount} artists, ${store.trackCount} songs")
                     }
-                    built = now
-                    builtAt = TimeSource.Monotonic.markNow()
+                    if (success) {
+                        built = now
+                        builtAt = TimeSource.Monotonic.markNow()
+                    } else {
+                        requests.forEach { it.completeExceptionally(IllegalStateException("Co-listening rebuild failed")) }
+                        requests.clear()
+                    }
                 }
                 // Saved often: phones kill the app at any time, and what was learned since the last save is lost.
                 if (now != saved) {
-                    saveLock.withLock { guarded("save") { save() } }
-                    saved = now
+                    if (saveLock.withLock { guarded("save") { save() } }) saved = now
                 }
                 requests.forEach { it.complete(Unit) }
                 requests.clear()
@@ -104,7 +111,10 @@ class CoListeningSync(
     /** Runs [block] with no save of the graph in between. */
     suspend fun <T> holdingSaves(block: suspend () -> T): T = saveLock.withLock { block() }
 
-    /** Replaces the graph in memory with the saved one, an empty one included (after a restore). */
+    /** A song's plays were deleted: the next play is not linked to it. */
+    suspend fun forgetLast(matches: (TrackMeta) -> Boolean) = graph.forgetLast(matches)
+
+    /** Replaces the graph in memory with the saved one, an empty one included (after a restore or a clear). */
     suspend fun reload() {
         load(keepWhenEmpty = false)
     }
@@ -135,13 +145,15 @@ class CoListeningSync(
         db.saveCoListening(data.edges.map { Triple(it.a.value, it.b.value, it.weight) }, songs)
     }
 
-    private inline fun guarded(what: String, block: () -> Unit) {
+    private inline fun guarded(what: String, block: () -> Unit): Boolean {
         try {
             block()
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             TurtleLog.error("co-listening: $what failed", e)
+            return false
         }
     }
 

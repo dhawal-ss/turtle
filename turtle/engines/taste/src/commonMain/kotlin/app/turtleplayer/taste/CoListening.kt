@@ -69,6 +69,12 @@ class CoListeningGraph(
         if (good) trim()
     }
 
+    /** The play last heard was deleted when it [matches]: the next one is not linked to it. */
+    suspend fun forgetLast(matches: (TrackMeta) -> Boolean) = mutex.withLock {
+        lastBySession.entries.removeAll { matches(it.value.track) }
+        Unit
+    }
+
     suspend fun export(): Data = mutex.withLock {
         val edges = ArrayList<Edge>()
         for ((a, ns) in links) for ((b, w) in ns) if (a.value < b.value) edges += Edge(a, b, w)
@@ -77,6 +83,7 @@ class CoListeningGraph(
 
     /** Replaces the graph with saved [data]. */
     suspend fun load(data: Data) = mutex.withLock {
+        lastBySession.clear()
         links.clear()
         tracks.clear()
         trackIndex.clear()

@@ -121,6 +121,12 @@ class HistoryAffinityProvider(
     private suspend fun snapshot(): Pair<Map<ArtistKey, Int>, Map<TrackKey, Int>> = mutex.withLock {
         val now = clock.nowMs()
         if (builtAt == Long.MIN_VALUE || now - builtAt > refreshMs) {
+            events.listenCounts(now - windowMs)?.let { counts ->
+                artists = counts.first
+                tracks = counts.second
+                builtAt = now
+                return@withLock counts
+            }
             val a = HashMap<ArtistKey, Int>()
             val t = HashMap<TrackKey, Int>()
             for (e in events.since(now - windowMs)) {

@@ -176,7 +176,6 @@ import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.turtle.SearchSlot
 import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.Screen
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -203,8 +202,6 @@ private val PODCAST_FILTERS: List<Pair<SearchFilter?, StringResource>> = listOf(
 /** Only the first results rise in (H-Motion); the rest of a long list appears without delay. */
 private const val RISE_COUNT = 8
 
-/** As-you-type library rows wait this long after a keystroke, so a fast typist runs one search, not one per key. */
-private const val TYPING_DEBOUNCE_MS = 80L
 private const val TYPING_LIBRARY_ROWS = 4
 private const val TYPING_HISTORY_ROWS = 3
 
@@ -287,7 +284,7 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
             shown.map { it.copy(items = it.items.distinctBy { item -> item.id }) }
         }
         // As you type: the listener's recent searches and own songs for the prefix, from the first
-        // character and without the network. Debounced; a newer keystroke cancels the older call, and the
+        // character and without the network. A newer keystroke cancels the older call, and the
         // rows stay until the next answer lands so they do not flicker.
         val typingQuery = if (s.isQuerySubmitted) "" else s.query.trim()
         val typingMatches by produceState<List<YTItem>>(emptyList(), typingQuery, network.connected) {
@@ -295,7 +292,6 @@ fun ShellSearch(slot: SearchSlot) = ShellTheme {
                 value = emptyList()
                 return@produceState
             }
-            delay(TYPING_DEBOUNCE_MS)
             value = ShellSearchLocal.search(typingQuery, false, true)?.summaries.orEmpty().flatMap { it.items }.distinctBy { it.id }.take(TYPING_LIBRARY_ROWS)
         }
         val historyMatches = remember(s.searchHistory, typingQuery) {

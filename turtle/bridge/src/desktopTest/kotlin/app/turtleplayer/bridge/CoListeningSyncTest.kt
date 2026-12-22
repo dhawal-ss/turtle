@@ -1,5 +1,6 @@
 package app.turtleplayer.bridge
 
+import androidx.sqlite.execSQL
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.events.InMemoryPlayEventStore
 import app.turtleplayer.taste.CoListeningGraph
@@ -24,6 +25,34 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CoListeningSyncTest {
+    @Test
+    fun failedSaveRetriesWithoutAnotherGraphChange() = runBlocking {
+        val file = File.createTempFile("turtle-retry", ".db").apply { deleteOnExit() }
+        val db = SqlitePlayEventStore(JdbcSQLiteDriver(), file.absolutePath)
+        val graph = CoListeningGraph()
+        val vectors = CoListeningStore(graph)
+        val events = InMemoryPlayEventStore()
+        val sync = CoListeningSync(graph, vectors, db, events, SongCache())
+        val taste = TasteEngine(events = events, store = vectors, catalog = InMemoryTrackCatalog(emptyList()))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            sync.start(scope, taste)
+            withTimeout(10_000) { sync.rebuildNow() }
+            JdbcSQLiteDriver().open(file.absolutePath).use { other ->
+                other.execSQL("CREATE TRIGGER reject_save BEFORE INSERT ON artist_link BEGIN SELECT RAISE(ABORT, 'retry'); END")
+                sync.observeRadio(song("s", "Artist A").toTrackMeta(), listOf(song("r", "Artist B")))
+                withTimeout(10_000) { sync.rebuildNow() }
+                assertTrue(db.loadCoListening().first.isEmpty())
+                other.execSQL("DROP TRIGGER reject_save")
+                withTimeout(10_000) { sync.rebuildNow() }
+                assertTrue(db.loadCoListening().first.isNotEmpty())
+            }
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+
     private fun song(
         id: String,
         artist: String,

@@ -850,6 +850,48 @@ class TurtleRuntimeTest {
             assertEquals(0L, again.get<SqlitePlayEventStore>().count())
         }
 
+    /** "Recommendations start over from your next play": nothing learned from the deleted plays may survive, in memory or after two restarts. */
+    @Test
+    fun clearListeningHistoryForgetsWhatWasLearnedFromIt() =
+        runBlocking {
+            val koin = bootTurtle()
+            val runtime = koin.get<TurtleRuntime>()
+            runtime.start()
+            runtime.awaitStartupImport()
+            val store = koin.get<SqlitePlayEventStore>()
+            val taste = koin.get<TasteEngine>()
+            val graph = koin.get<CoListeningGraph>()
+            val sync = koin.get<CoListeningSync>()
+            val mine = TrackMeta(TrackKey.youtube("mine1"), "Mine", listOf("Some Artist"), durationMs = 200_000, youtubeId = "mine1")
+            store.appendAll(List(4) { finishedPlay(mine, it + 1) })
+            graph.observeRadio(mine, List(5) { TrackMeta(TrackKey.youtube("r$it"), "Radio $it", listOf("Radio Artist $it"), durationMs = 200_000, youtubeId = "r$it") })
+            withTimeout(30_000) { sync.rebuildNow() }
+            // Hidden, so the clear is also seen to keep what the listener chose.
+            val hidden = song("no1", "Never", "Hidden Artist")
+            runtime.lessLikeThis(hidden)
+            runtime.setDiscoveryDial(0.8)
+            runtime.resetTaste()
+            taste.setExploration(app.turtleplayer.taste.ExplorationState(40.0, 10.0))
+            assertTrue(store.loadCoListening().first.isNotEmpty())
+
+            assertEquals(4, runtime.clearListeningHistory())
+
+            suspend fun assertForgotten(koin: Koin) {
+                assertEquals(0L, koin.get<SqlitePlayEventStore>().count())
+                val data = koin.get<CoListeningGraph>().export()
+                assertTrue(data.edges.isEmpty() && data.tracks.isEmpty(), "the co-listening graph")
+                assertEquals(app.turtleplayer.taste.ExplorationState(), koin.get<TasteEngine>().explorationState)
+                assertTrue(koin.get<TasteEngine>().recentlyRecommended().isEmpty(), "recent recommendations")
+                assertTrue(koin.get<SqlitePlayEventStore>().loadCoListening().first.isEmpty(), "the saved graph")
+                assertTrue(hidden.toTrackMeta().key in koin.get<TasteEngine>().controls.lessLikeThisTracks, "a hidden song stays hidden")
+            }
+            assertForgotten(koin)
+            assertFalse(tasteRepairState.value.reset, "no plays are left for a reset to hide")
+            withTimeout(30_000) { sync.rebuildNow() }
+            assertForgotten(koin)
+            repeat(2) { assertForgotten(restartAfterImport()) }
+        }
+
     @Test
     fun removingTheSongOfTurtlesFirstPlayIsNotUndoneAtTheNextStart() =
         runBlocking {
