@@ -113,7 +113,6 @@ import app.turtleplayer.ui.generated.resources.shell_filter_all
 import app.turtleplayer.ui.generated.resources.shell_filter_music
 import app.turtleplayer.ui.generated.resources.shell_sp_filter_audiobooks
 import app.turtleplayer.ui.generated.resources.shell_sp_filter_podcasts
-import app.turtleplayer.ui.generated.resources.shell_home_infinity_empty
 import app.turtleplayer.ui.generated.resources.shell_home_loading
 import app.turtleplayer.ui.generated.resources.shell_home_offline_body
 import app.turtleplayer.ui.generated.resources.shell_home_offline_title
@@ -136,6 +135,8 @@ import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.BuiltinPlaylist
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.isLive
+import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.displayThumbnailUrl
 import com.metrolist.shared.settings.Settings
@@ -160,7 +161,6 @@ private const val MIX_GRID_COLUMNS = 5
 
 /** The longest Home holds its layout for Turtle's shelves at startup. */
 private const val SHELVES_WAIT_MS = 4_000L
-private const val NOTICE_MS = 2800L
 
 private enum class HomeFilter { ALL, MUSIC, PODCASTS, AUDIOBOOKS }
 
@@ -255,23 +255,10 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
     val infinityBusy by remember(infinityTitle) {
         derivedStateOf { ShellQueue.activeTitle(calm.value) == infinityTitle && (calm.value.isLoading || calm.value.isReconnecting) }
     }
-    val emptyMessage = stringResource(Res.string.shell_home_infinity_empty)
-    var notice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(notice) {
-        if (notice != null) {
-            delay(NOTICE_MS)
-            notice = null
-        }
-    }
 
     fun playInfinity() {
         if (ShellQueue.activeTitle(playback.state.value) == infinityTitle) return playback.togglePlayPause()
-        // First time: pick genres and moods; the sheet's Start plays.
-        if (!TurtleBridge.infinity.value.configured) {
-            ShellInfinity.sheetOpen = true
-            return
-        }
-        ShellInfinity.play(playback, infinityTitle, onEmpty = { slot.uiState.quickPicks.shuffled() }, onNothing = { notice = emptyMessage })
+        ShellActions.playInfinity(playback, infinityTitle)
     }
 
     fun openInfinity() {
@@ -306,7 +293,7 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
     val glowSeed = artworkTint(glowArt, 0.38f, base = ground)
     val glow by animateColorAsState(
         if (glowInfinity || glowArt == null) lerp(ground, c.accent, 0.10f) else glowSeed,
-        tween(ShellMotion.TINT_MS, easing = ShellMotion.Emphasized),
+        ShellMotion.timed(ShellMotion.TINT_MS),
     )
     val rise = rememberRiseIn(slot.listState)
     // A hidden Podcasts chip (upstream's "hide podcasts" setting) falls back to All.
@@ -353,6 +340,9 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
         val pick = TurtleBridge.homeRowsPick
         val lists = remember(shelves, ui, recents, pick, mode, hidden) { HomeLists.of(shelves, ui, recents, pick, mode, hidden) }
         val layout = lists.layout
+        // Kept after Home leaves the screen: the mix can be started from anywhere.
+        val starters = remember(shelves, ui.quickPicks, hidden) { infinityStarters(shelves, ui.quickPicks, hidden) }
+        LaunchedEffect(starters) { if (starters.isNotEmpty()) ShellInfinity.starters = starters }
         // The bridge scores YouTube's rows off the UI thread whenever upstream's rows change.
         // Without what the listener hid, so rows are picked and ordered on the songs they will show.
         val candidates =
@@ -576,8 +566,6 @@ fun ShellHome(slot: HomeSlot) = ShellTheme {
                 }
             }
         }
-
-        HomeNotice(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = slot.contentPadding.calculateBottomPadding()))
     }
 }
 
@@ -832,31 +820,6 @@ private fun PlaceholderMixes(wide: Boolean, grid: Boolean) {
     }
 }
 
-/** A short note that rises from the bottom, e.g. when the Infinity Mix has nothing to play yet. */
-@Composable
-private fun HomeNotice(message: String?, modifier: Modifier) {
-    val c = Shell.colors
-    // Keep the last text while the note animates away, so it doesn't blank out mid-exit.
-    val last = remember { arrayOf("") }
-    if (message != null) last[0] = message
-    AnimatedVisibility(
-        visible = message != null,
-        modifier = modifier,
-        enter = slideInVertically(ShellMotion.spring()) { it } + fadeIn(ShellMotion.emphasized()),
-        exit = slideOutVertically(ShellMotion.exit()) { it } + fadeOut(ShellMotion.exit()),
-    ) {
-        Row(
-            Modifier.widthIn(max = 520.dp).padding(12.dp).clip(RoundedCornerShape(10.dp)).background(c.surface3)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(Glyphs.Infinity, c.accent, 18.dp)
-            Spacer(Modifier.width(12.dp))
-            Text(last[0], style = Shell.type.label, color = c.ink)
-        }
-    }
-}
-
 /**
  * Placeholder pulse: alpha 0.5 ↔ 1 over 900 ms, held at 0.75 under reduced motion. Read it in a
  * graphicsLayer so only drawing updates.
@@ -920,3 +883,16 @@ internal fun subtitleOf(item: YTItem): String? = when (item) {
     is PlaylistItem -> item.author
     else -> null
 }
+
+/** Songs Home shows that an Infinity Mix with nothing to go on can start from: quick picks, then any other row's. */
+internal fun infinityStarters(
+    shelves: List<HomeShelf>,
+    quickPicks: List<SongItem>,
+    hidden: HiddenSet,
+): List<SongItem> =
+    (quickPicks + HomeLayout.visible(shelves, hidden).flatMap { it.items }.filterIsInstance<SongItem>())
+        .filterNot { it.isPodcast || it.isLive || hidden.hides(it) }
+        .distinctBy { it.id }
+        .take(MAX_STARTERS)
+
+private const val MAX_STARTERS = 30

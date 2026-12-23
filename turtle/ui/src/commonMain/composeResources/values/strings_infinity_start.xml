@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Infinity sheet, when a mix cannot start or is still starting (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_inf_none_picked_new">Nothing picked: it starts with songs from Home, then follows what you play.</string>
+    <string name="shell_inf_problem_pick">Pick a mood or genre to start. Turtle hasn't heard you play anything yet.</string>
+    <string name="shell_inf_problem_songs">Couldn't get songs for your picks. Check your connection, or pick something else.</string>
+    <string name="shell_inf_problem_refused">The player didn't take the mix. Try again.</string>
+    <string name="shell_inf_try_again">Try again</string>
+    <string name="shell_inf_cancel">Cancel</string>
+    <!-- After the dial or the picks change while the mix plays. -->
+    <string name="shell_inf_steer_kept">No new songs found right now, so Up next stays as it is.</string>
+    <string name="shell_inf_steer_added">New songs are at the end of Up next. The older ones couldn't be taken out.</string>
+</resources>

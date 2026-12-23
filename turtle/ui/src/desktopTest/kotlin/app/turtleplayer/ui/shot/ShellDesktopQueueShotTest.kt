@@ -381,6 +381,47 @@ class ShellDesktopQueueShotTest {
     }
 }
 
+/** More > "Don't save what I play" pauses history, the queue says so, and both the queue and Undo turn it back on. */
+class ShellLearnPauseShotTest {
+    @BeforeTest
+    fun reset() = resetShellState()
+
+    @AfterTest
+    fun cleanUp() {
+        ShellSnackbar.dismiss()
+        resetShellState()
+    }
+
+    @Test
+    fun pausedFromThePlayerAndTurnedBackOnFromTheQueue() = shellShots(1080.dp, 720.dp) {
+        Settings.replaceSharedForTest(Settings(PropertiesSettings(java.util.Properties())))
+        try {
+            val shell = ShellDesktopFixture(controller = FakePlaybackController(playing = true))
+            render { shell.Content() }
+            val note = "Turtle isn't saving or learning from what you play."
+            clickLabel("Queue")
+            assertTrue(ui.onAllNodes(hasText(note)).fetchSemanticsNodes().isEmpty(), "says it is paused when it is not")
+
+            onUi { ShellDesktop.panel = DesktopPanel.MORE }
+            label("Don't save what I play for now").performScrollTo()
+            clickLabel("Don't save what I play for now")
+            assertTrue(Settings.shared.pauseListenHistory)
+            assertTrue(ShellSnackbar.current?.message.orEmpty().startsWith("Turtle won't save or learn"))
+
+            onUi { ShellDesktop.panel = DesktopPanel.QUEUE }
+            text(note).assertIsDisplayed()
+            shot("queue-not-saving")
+            clickLabel("Save what I play again")
+            assertFalse(Settings.shared.pauseListenHistory)
+            assertTrue(ui.onAllNodes(hasText(note)).fetchSemanticsNodes().isEmpty(), "still says paused")
+            onUi { ShellSnackbar.current?.onAction?.invoke() }
+            assertTrue(Settings.shared.pauseListenHistory, "Undo did not pause again")
+        } finally {
+            Settings.replaceSharedForTest(null)
+        }
+    }
+}
+
 /** Runs [block] on empty settings, so likes, dislikes and blocks never touch the real ones. */
 private fun withLikesIsolated(block: () -> Unit) {
     Settings.replaceSharedForTest(Settings(PropertiesSettings(java.util.Properties())))

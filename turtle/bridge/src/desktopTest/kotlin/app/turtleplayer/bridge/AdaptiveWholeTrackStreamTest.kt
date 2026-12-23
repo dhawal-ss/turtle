@@ -19,7 +19,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Guards the adaptive (Android audio) path of our whole-track patch to upstream's HttpRangeInputStream
+ * Guards the adaptive (Android and desktop audio) path of our whole-track patch to upstream's HttpRangeInputStream
  * (turtle/HOOKS.md #15): on a throttled link the background fetch stays off the player's loading
  * bursts, fetches no byte twice, and slow requests reach the playback event log for the drive log.
  */
@@ -32,9 +32,12 @@ class AdaptiveWholeTrackStreamTest {
     @Volatile
     private var headerDelayMs = 0L
 
-    // Requests starting here get HTTP 503 after failDelayMs.
+    // Requests starting here get failStatus after failDelayMs.
     @Volatile
     private var failStart = -1L
+
+    @Volatile
+    private var failStatus = 503
 
     @Volatile
     private var failDelayMs = 0L
@@ -58,7 +61,7 @@ class AdaptiveWholeTrackStreamTest {
                 if (start == failStart) {
                     Thread.sleep(failDelayMs)
                     release()
-                    ex.sendResponseHeaders(503, -1)
+                    ex.sendResponseHeaders(failStatus, -1)
                     return@createContext
                 }
                 if (headerDelayMs > 0) Thread.sleep(headerDelayMs)
@@ -214,6 +217,24 @@ class AdaptiveWholeTrackStreamTest {
             event != null
         }
         return checkNotNull(event)
+    }
+
+    /** A refused address stays refused: the player may ask it again, the background doesn't. */
+    @Test
+    fun aRefusedBackgroundRangeIsTheLastOne() {
+        failStart = 196_608L
+        failStatus = 403
+        PlaybackEventLog.clear()
+        stream().use { s ->
+            assertContentEquals(media.copyOfRange(0, 196_608), s.readFully(0, 196_608))
+            // Told no, not just asked: a seek before the answer drops the range unheard.
+            awaitStreamEvent("HttpRange background range failed", failStart)
+            // The player goes on somewhere else, chunk after chunk, with pauses the background would fill.
+            val asked = recorded().size
+            assertContentEquals(media.copyOfRange(700_000, 765_536), s.readFully(700_000, 65_536))
+            Thread.sleep(1_500)
+            assertEquals(asked + 1, recorded().size, "the background asked a refused address again: ${recorded()}")
+        }
     }
 
     @Test

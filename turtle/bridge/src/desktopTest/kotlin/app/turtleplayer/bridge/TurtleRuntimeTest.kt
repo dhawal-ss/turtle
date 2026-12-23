@@ -29,6 +29,7 @@ import app.turtleplayer.taste.TasteConfig
 import app.turtleplayer.taste.TasteEngine
 import app.turtleplayer.taste.steer
 import com.metrolist.shared.api.searchSummaryOverride
+import androidx.sqlite.execSQL
 import com.metrolist.shared.db.JdbcSQLiteDriver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.Event
@@ -385,7 +386,8 @@ class TurtleRuntimeTest {
             val meta = s.toTrackMeta()
             fun isHidden() = TurtleBridge.hidden.value.any { it.kind == HiddenKind.SONG && it.key == meta.key.value }
 
-            TurtleBridge.lessLikeThis(s)
+            val receipt = TurtleBridge.lessLikeThis(s)
+            assertEquals(FeedbackResult.APPLIED, receipt.result)
             val taste = koin.get<TasteEngine>()
             assertTrue(meta.key in taste.controls.lessLikeThisTracks)
             assertTrue(meta.artistKey in taste.controls.lessLikeThisArtists)
@@ -393,7 +395,7 @@ class TurtleRuntimeTest {
             withTimeout(30_000) { while (!isHidden()) delay(20) }
 
             // "Never play" → Undo: the mark and the artist's mark go, and the song leaves the Hidden list.
-            TurtleBridge.undoLessLikeThis(s)
+            assertEquals(FeedbackResult.APPLIED, TurtleBridge.undoLessLikeThis(receipt))
             assertFalse(meta.key in taste.controls.lessLikeThisTracks)
             assertFalse(meta.artistKey in taste.controls.lessLikeThisArtists)
             withTimeout(30_000) { while (isHidden()) delay(20) }
@@ -441,12 +443,73 @@ class TurtleRuntimeTest {
             withTimeout(30_000) { while (!TurtleBridge.isMarked(s)) delay(20) }
 
             // Later "Never play" on the same song, then Undo, as Shell's More menu does it.
-            val wasMarked = TurtleBridge.isMarked(s)
-            TurtleBridge.lessLikeThis(s)
-            TurtleBridge.undoLessLikeThis(s, takeBackMark = !wasMarked)
+            val receipt = TurtleBridge.lessLikeThis(s)
+            assertEquals(FeedbackResult.ALREADY_APPLIED, receipt.result)
+            assertEquals(FeedbackResult.ALREADY_APPLIED, TurtleBridge.undoLessLikeThis(receipt), "there was nothing of its own to take back")
             assertTrue(meta.key in taste.controls.lessLikeThisTracks, "the Home mark was wiped")
             assertTrue(meta.artistKey in taste.controls.lessLikeThisArtists, "the artist's mark was wiped")
             assertTrue(TurtleBridge.isMarked(s), "the song left the Hidden list")
+        }
+
+    /** Two taps on one song make one mark; only the tap that made it can take it back. */
+    @Test
+    fun aSecondTapChangesNothingAndItsUndoLeavesTheFirstMark() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val taste = koin.get<TasteEngine>()
+            val s = song("d1", "Twice", "Artist D")
+            val meta = s.toTrackMeta()
+            val taps = List(2) { scope.async { TurtleBridge.lessLikeThis(s) } }.map { it.await() }
+            assertEquals(setOf(FeedbackResult.APPLIED, FeedbackResult.ALREADY_APPLIED), taps.map { it.result }.toSet())
+            assertEquals(1, taste.controls.lessLikeThisArtists[meta.artistKey])
+
+            TurtleBridge.undoLessLikeThis(taps.first { it.result == FeedbackResult.ALREADY_APPLIED })
+            assertTrue(meta.key in taste.controls.lessLikeThisTracks, "the second tap's Undo took the first tap's mark")
+            TurtleBridge.undoLessLikeThis(taps.first { it.result == FeedbackResult.APPLIED })
+            assertFalse(meta.key in taste.controls.lessLikeThisTracks)
+        }
+
+    /** A late Undo of an old tap must not roll back what the listener said about the song since. */
+    @Test
+    fun anUndoDoesNotTakeBackANewerMark() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val taste = koin.get<TasteEngine>()
+            val s = song("d2", "Changed Mind", "Artist E")
+            val key = s.toTrackMeta().key
+            val first = TurtleBridge.lessLikeThis(s)
+            withTimeout(30_000) { while (!TurtleBridge.isMarked(s)) delay(20) }
+            TurtleBridge.undoHidden(TurtleBridge.hidden.value.single { it.key == key.value }) // Show again
+            TurtleBridge.notInterested(NotInterested.Song(s)) // then Not interested, on Home
+            assertEquals(FeedbackResult.ALREADY_APPLIED, TurtleBridge.undoLessLikeThis(first))
+            assertTrue(key in taste.controls.lessLikeThisTracks, "an old Undo took back a newer mark")
+        }
+
+    /** A mark that could not be written is reported as failed and not half kept until the next launch. */
+    @Test
+    fun aMarkThatCannotBeSavedSaysSoAndLeavesNothingBehind() =
+        runBlocking {
+            hiddenEntriesState.value = emptyList()
+            val koin = bootTurtle()
+            val taste = koin.get<TasteEngine>()
+            val s = song("d3", "Full Disk", "Artist F")
+            val meta = s.toTrackMeta()
+            TurtleBridge.lessLikeThis(song("d4", "Before", "Artist G")) // the database is up and working
+            JdbcSQLiteDriver().open(File(dir, "turtle.db").absolutePath).use {
+                it.execSQL("CREATE TRIGGER full_disk BEFORE INSERT ON pref WHEN NEW.key = '$PREF_TASTE_STATE' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            }
+            assertEquals(FeedbackResult.FAILED, TurtleBridge.lessLikeThis(s).result)
+            assertFalse(meta.key in taste.controls.lessLikeThisTracks, "a mark that was not saved is still acted on")
+            assertFalse(meta.artistKey in taste.controls.lessLikeThisArtists)
+            assertFalse(TurtleBridge.isMarked(s))
+        }
+
+    @Test
+    fun withoutTheRuntimeAMarkIsUnavailable() =
+        runBlocking {
+            assertEquals(FeedbackResult.UNAVAILABLE, TurtleBridge.lessLikeThis(song("d5", "Nobody Home", "Artist H")).result)
         }
 
     // The same recording as h1 under another id (the video next to the audio upload).
@@ -1185,11 +1248,16 @@ class TurtleRuntimeTest {
             withTimeout(30_000) { source.entered.await() }
 
             // "Less like this" lands at once: Shell skips after it returns, so it must not wait for the refill.
-            withTimeout(5_000) { TurtleBridge.lessLikeThis(s) }
+            val receipt = withTimeout(5_000) { TurtleBridge.lessLikeThis(s) }
             assertTrue(meta.key in taste.controls.lessLikeThisTracks)
 
+            // Another song's mark and Undo do not wait for this one's pass either.
+            val other = song("q2", "Other One", "Artist R")
+            withTimeout(5_000) { TurtleBridge.lessLikeThis(other) }
+            assertTrue(other.toTrackMeta().key in taste.controls.lessLikeThisTracks)
+
             // Undo waits for the mix's pass, so it can never take back a pass that has not landed yet.
-            val undo = scope.async { TurtleBridge.undoLessLikeThis(s) }
+            val undo = scope.async { TurtleBridge.undoLessLikeThis(receipt) }
             delay(300)
             assertFalse(undo.isCompleted, "Undo overtook the pass still waiting for the mix")
             source.open.complete(Unit)

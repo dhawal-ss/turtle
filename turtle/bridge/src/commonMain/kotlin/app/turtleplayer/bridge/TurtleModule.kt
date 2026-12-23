@@ -338,7 +338,7 @@ object TurtleBridge {
 
     /**
      * The Infinity Mix's opening songs: up to two, local favourites first, to play at once (empty when
-     * our runtime is not available). Ask [infinityNext] for [infinityRestAfter] more once they play.
+     * our runtime is not available). Ask [infinityDraft] for [infinityRestAfter] more once they play.
      * Off the calling thread. With a [seed], the mix starts from it ("From [InfinitySeed.title]").
      */
     suspend fun infinityMix(seed: InfinitySeed? = null): List<SongItem> = withContext(Dispatchers.Default) { runtime?.infinityMix(seed) }.orEmpty()
@@ -375,17 +375,32 @@ object TurtleBridge {
     fun infinityRestAfter(opening: Int): Int = (INFINITY_FIRST_BATCH - opening).coerceAtLeast(0)
 
     /**
-     * The Infinity Mix's next songs after the ones already [queued] (empty when unavailable). Off the
+     * The Infinity Mix's next songs after the ones already [queued], not yet the mix's own: hand the
+     * draft to [infinityCommit] right before queueing it. Null when unavailable or it failed. Off the
      * calling thread: Shell asks for this from a MainScope, which is the UI thread on both platforms.
      */
-    suspend fun infinityNext(count: Int, queued: Set<String>): List<SongItem> =
+    suspend fun infinityDraft(count: Int, queued: Set<String>): InfinityDraft? =
+        infinityStep("extend the mix", null) { it.draft(count, queued) }
+
+    /** The mix opens with [songs] from Home, since [infinityMix] had nothing to go on. Call right before playing them. */
+    suspend fun infinityOpenWith(songs: List<SongItem>) = infinityStep("open with songs from Home", Unit) { it.openWith(songs) }
+
+    /** The songs of [draft] to queue now, counted and tagged as the mix's; empty when that mix is over. */
+    suspend fun infinityCommit(draft: InfinityDraft): List<SongItem> =
+        infinityStep("commit a batch", emptyList()) { it.commit(draft) }
+
+    /** The player did not take the songs [ids] of a committed [draft]: they are the mix's no longer. */
+    suspend fun infinityRetract(draft: InfinityDraft, ids: Set<String>) =
+        infinityStep("take a batch back", Unit) { it.retract(draft, ids) }
+
+    private suspend fun <T> infinityStep(what: String, failed: T, step: suspend (InfinityMix) -> T): T =
         try {
-            withContext(Dispatchers.Default) { runtime?.infinity?.next(count, queued) }.orEmpty()
-        } catch (e: kotlinx.coroutines.CancellationException) {
+            withContext(Dispatchers.Default) { runtime?.infinity?.let { step(it) } } ?: failed
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            TurtleLog.error("infinity: could not extend the mix", e)
-            emptyList()
+            TurtleLog.error("infinity: could not $what", e)
+            failed
         }
 
     /**
@@ -757,32 +772,33 @@ object TurtleBridge {
     }
 
     /**
-     * "Less like this" on a song (no-op when our runtime is unavailable). Off the calling thread, as
-     * [notInterested]: Shell calls it from a MainScope. Fails open, so a failure never crashes the UI.
+     * "Less like this" on a song, and what became of it. Off the calling thread, as [notInterested]:
+     * Shell calls it from a MainScope. Never throws for a failure: the receipt says so.
      */
-    suspend fun lessLikeThis(song: SongItem) {
+    suspend fun lessLikeThis(song: SongItem): FeedbackReceipt =
         try {
-            withContext(Dispatchers.Default) { runtime?.lessLikeThis(song) }
+            withContext(Dispatchers.Default) { runtime?.lessLikeThis(song) } ?: FeedbackReceipt(song, FeedbackResult.UNAVAILABLE)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             TurtleLog.error("could not apply less like this", e)
+            FeedbackReceipt(song, FeedbackResult.FAILED)
         }
-    }
 
     /**
-     * Undo for [lessLikeThis] (no-op when our runtime is unavailable): the Infinity Mix's pass and, with
-     * [takeBackMark], the song's mark. Off the calling thread, as [undoHidden].
+     * Undo for the [lessLikeThis] that gave [receipt]: only what that tap changed, never an earlier or
+     * a later mark on the song. ALREADY_APPLIED when there was nothing left to take back. Off the
+     * calling thread, as [undoHidden].
      */
-    suspend fun undoLessLikeThis(song: SongItem, takeBackMark: Boolean = true) {
+    suspend fun undoLessLikeThis(receipt: FeedbackReceipt): FeedbackResult =
         try {
-            withContext(Dispatchers.Default) { runtime?.undoLessLikeThis(song, takeBackMark) }
+            withContext(Dispatchers.Default) { runtime?.undoLessLikeThis(receipt) } ?: FeedbackResult.UNAVAILABLE
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             TurtleLog.error("could not undo less like this", e)
+            FeedbackResult.FAILED
         }
-    }
 
     /**
      * "Not interested" on a Home song, artist or Turtle mix (no-op when our runtime is unavailable). Off the

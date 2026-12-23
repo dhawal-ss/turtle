@@ -371,7 +371,7 @@ private fun NotLearnedRow(
 
 /** The Hidden page's "Show again" pill, inside a 48 dp touch target. */
 @Composable
-private fun LearnAgainPill(
+internal fun LearnAgainPill(
     text: String,
     label: String,
     onClick: () -> Unit,

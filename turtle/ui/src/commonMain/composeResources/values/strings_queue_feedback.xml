@@ -9,4 +9,12 @@
     <string name="shell_np_never_song_done">You won't hear this song again</string>
     <!-- %1$s is the artist's name. -->
     <string name="shell_np_never_artist_done">You won't hear %1$s again</string>
+    <!-- "Never play this song" or "Never play <artist>" could not be saved. -->
+    <string name="shell_np_never_failed">Couldn't block that. Try again.</string>
+    <!-- "Less like this" was tapped but the mark could not be saved, so nothing will change. -->
+    <string name="shell_less_failed">Couldn't save that, so your mixes won't change. Try again.</string>
+    <!-- Undo on a snackbar was tapped but could not be saved. -->
+    <string name="shell_less_undo_failed">Couldn't undo that</string>
+    <!-- A seek landed nowhere: the server refused that part of the song, so it plays on from the old spot. -->
+    <string name="shell_seek_refused">YouTube wouldn't play that part, so the song went on from where it was. Try again in a moment.</string>
 </resources>

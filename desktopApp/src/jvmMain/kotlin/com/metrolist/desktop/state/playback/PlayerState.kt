@@ -192,7 +192,8 @@ internal fun localPlaybackResource(
     val uri = validatedLocalMediaUrl(hints.endpointParams ?: videoId.takeIf { it.startsWith("file:") }) ?: return null
     return PlaybackResource(
         videoId = videoId,
-        url = uri,
+        // Turtle: FFmpeg doesn't decode %20 and can't open file:///C:/, so it gets the path as it is (HOOKS.md #94).
+        url = "file:" + Path.of(URI(uri)).toString().replace(java.io.File.separatorChar, '/'),
         headers = emptyMap(),
         loudnessDb = null,
         expiresAt = null,
@@ -1810,11 +1811,35 @@ object PlayerState {
                     }
                 }
 
-                if (
+                fun stillCurrent() =
                     isCurrentPlaybackTransition(generation) &&
-                    player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
-                    currentTrack?.id == videoId
-                ) {
+                        player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
+                        currentTrack?.id == videoId
+
+                // Turtle: losing the seek beats stopping the song (turtle/HOOKS.md #98).
+                val lastResource = resource
+                if (!networkFailure && lastResource != null && stillCurrent() && player.abandonRefusedSeek(failedPlaybackInstanceId)) {
+                    val resumed =
+                        withContext(Dispatchers.IO) {
+                            player.playRecovered(
+                                song = track,
+                                resource = lastResource,
+                                positionMs = player.currentPlaybackPositionMs(),
+                                resumePlayback = player.wantsPlayback,
+                                handoffPosition = { it },
+                                shouldCommit = ::stillCurrent,
+                                recoveryPlaybackInstanceId = failedPlaybackInstanceId,
+                            )
+                        }
+                    if (resumed) {
+                        streamRecoveryBudgets.remove(videoId)
+                        showPlayerError = false
+                        com.metrolist.shared.turtle.TurtleUiSlots.seekRefused?.invoke()
+                        return@collect
+                    }
+                }
+
+                if (stillCurrent()) {
                     PlaybackErrorReporter.report(
                         failure = failure.copy(cause = recoveryError),
                         context =
@@ -3150,7 +3175,11 @@ object PlayerState {
                 ) {
                     return@launch
                 }
-                val preparePaused = startPaused || resumePosition != null
+
+                // Turtle: read when the song is ready, so Pause pressed while it loads isn't lost (HOOKS.md #96).
+                fun wantsToPlay() = playbackTransitions.playbackIntent(!startPaused)
+
+                fun preparePaused() = !wantsToPlay() || resumePosition != null
                 val forcedClientId = forcedPlaybackClientId()
                 val localResource =
                     withContext(Dispatchers.IO) {
@@ -3183,7 +3212,7 @@ object PlayerState {
                     if (!isCurrentPlaybackTransition(generation) || !isAllowedByReplacement()) return@launch
                     val played =
                         withContext(Dispatchers.IO) {
-                            player.playPending(playableTrack, localResource, pendingTransitionId, preparePaused) {
+                            player.playPending(playableTrack, localResource, pendingTransitionId, preparePaused()) {
                                 isCurrentPlaybackTransition(generation) && isAllowedByReplacement()
                             }
                         }
@@ -3197,7 +3226,7 @@ object PlayerState {
                     if (!isCurrentPlaybackTransition(generation) || !isAllowedByReplacement()) return@launch
                     val played =
                         withContext(Dispatchers.IO) {
-                            player.playPending(playableTrack, cachedResource, pendingTransitionId, preparePaused) {
+                            player.playPending(playableTrack, cachedResource, pendingTransitionId, preparePaused()) {
                                 isCurrentPlaybackTransition(generation) && isAllowedByReplacement()
                             }
                         }
@@ -3227,7 +3256,7 @@ object PlayerState {
                         if (!isCurrentPlaybackTransition(generation) || !isAllowedByReplacement()) return@launch
                         val played =
                             withContext(Dispatchers.IO) {
-                                player.playPending(liveTrack, resource, pendingTransitionId, preparePaused) {
+                                player.playPending(liveTrack, resource, pendingTransitionId, preparePaused()) {
                                     isCurrentPlaybackTransition(generation) && isAllowedByReplacement()
                                 }
                             }
@@ -3240,6 +3269,7 @@ object PlayerState {
                         video.setResolving(false)
                     }
                 }
+                if (isCurrentPlaybackTransition(generation) && !wantsToPlay() && player.wantsPlayback) player.setPlaying(false)
                 if (resumePosition != null && playableTrack.duration == null && restorePosition == null &&
                     pendingResumePosition?.second == resumePosition
                 ) {
@@ -4489,7 +4519,8 @@ object PlayerState {
             if (castManager.state.value.isConnected) {
                 castManager.state.value.isPlaying
             } else {
-                player.wantsPlayback
+                // Turtle: while a song loads, the player still answers for the one before it (HOOKS.md #96).
+                if (isPlaybackResolving) desiredPlayback.value else player.wantsPlayback
             }
         setPlaybackPlaying(!playing)
     }

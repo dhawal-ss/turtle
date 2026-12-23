@@ -126,7 +126,7 @@ fun Modifier.shellPressable(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(ShellMotion.TAP_MS, easing = ShellMotion.Emphasized))
+    val scale by animateFloatAsState(if (pressed && !Shell.reducedMotion) 0.96f else 1f, ShellMotion.timed(ShellMotion.TAP_MS))
     // Across a room the mark has to carry further than it does at a desk, and show on lime too.
     val mark =
         when {
@@ -193,7 +193,7 @@ fun ShellChip(label: String, selected: Boolean?, onClick: () -> Unit, modifier: 
             .shellPressable(onClick, if (selected == null) Role.Button else Role.Tab, selected = selected, focusShape = CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.height(32.dp).clip(CircleShape).background(bg).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 32.dp).clip(CircleShape).background(bg).padding(horizontal = 14.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
             Text(label, style = Shell.type.label, color = fg)
         }
     }
@@ -452,7 +452,7 @@ fun PlayPauseButton(
         contentAlignment = Alignment.Center,
     ) {
         // Null while busy: no glyph under the spinner.
-        Crossfade(playing.takeUnless { busy }, animationSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized)) { shown ->
+        Crossfade(playing.takeUnless { busy }, animationSpec = ShellMotion.emphasized()) { shown ->
             when (shown) {
                 true -> PauseGlyph(contentColor, size * 0.42f)
                 false -> PlayGlyph(contentColor, size * 0.42f)
@@ -461,13 +461,13 @@ fun PlayPauseButton(
         }
         // Only a busy button runs the transition, so idle ones never animate.
         if (busy) {
-            val t = rememberInfiniteTransition()
-            val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
+            // Reduced motion keeps the ring as a still sign that something is loading; the label says what.
+            val angle = if (Shell.reducedMotion) null else rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
             Canvas(Modifier.matchParentSize()) {
                 val stroke = 2.dp.toPx()
                 inset(2.dp.toPx() + stroke / 2) {
                     drawArc(
-                        color = contentColor.copy(alpha = 0.9f), startAngle = angle, sweepAngle = 90f, useCenter = false,
+                        color = contentColor.copy(alpha = 0.9f), startAngle = angle?.value ?: -90f, sweepAngle = if (angle == null) 270f else 90f, useCenter = false,
                         style = Stroke(width = stroke, cap = StrokeCap.Round),
                     )
                 }

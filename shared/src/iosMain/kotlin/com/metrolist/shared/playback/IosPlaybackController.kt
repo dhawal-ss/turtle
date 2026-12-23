@@ -422,6 +422,10 @@ internal class IosPlaybackController(
                 repeatMode.value != RepeatMode.ONE &&
                 !(repeatMode.value == RepeatMode.ALL && Settings.shared.disableLoadMoreWhenRepeatAll)
     private var preResolveKey: String? = null
+    private val missedPreload = com.metrolist.shared.turtle.TurtleMissedPreload()
+
+    // Turtle: the next song whose stream was fetched but did not open, so its second try gets a fresh one.
+    private var unopenedNextKey: String? = null
     private var promotedSuggestion: PromotedSuggestion? = null
     private var requestGeneration = 0L
 
@@ -825,7 +829,7 @@ internal class IosPlaybackController(
                                 val expectedIndex = player.currentMediaItemIndex.value
                                 var preparedQueueIndex = if (nextIndex <= state.value.queue.lastIndex) nextIndex else 0
                                 try {
-                                    var resource = resolveAudioResource(nextSong)
+                                    var resource = resolveAudioResource(nextSong, refresh = unopenedNextKey == nextSongKey)
                                     currentCoroutineContext().ensureActive()
                                     if (nextSong.isPodcast && PodcastLibrary.resumePosition(
                                             database,
@@ -885,6 +889,7 @@ internal class IosPlaybackController(
                                 } catch (error: CancellationException) {
                                     throw error
                                 } catch (_: Exception) {
+                                    retryMissedPreload()
                                 }
                             }
                     }
@@ -1037,6 +1042,13 @@ internal class IosPlaybackController(
                         continueRadioIfNeeded(seedId)
                     }
                 }
+            }
+        }
+        scope.launch {
+            player.nextPreparationFailures.collect { songId ->
+                unopenedNextKey = preResolveKey?.takeIf { it.endsWith(":$songId") } ?: return@collect
+                preResolveJob?.cancel()
+                preResolveJob = scope.launch { retryMissedPreload() }
             }
         }
         scope.launch {
@@ -2217,6 +2229,14 @@ internal class IosPlaybackController(
             hints = (song?.toContentHints(wantVideo = false) ?: ContentHints()).withIosAudioCapabilities(),
             category = failure.category,
         )
+    }
+
+    /** Turtle: a next song that could not be fetched or opened gets one more try, once this one is playing online (HOOKS.md #95). */
+    private suspend fun retryMissedPreload() {
+        val key = preResolveKey ?: return
+        if (!missedPreload.claim(key)) return
+        missedPreload.awaitRetry(player.isPlaying)
+        if (preResolveKey == key) preResolveKey = null
     }
 
     private suspend fun resolveAudioResource(

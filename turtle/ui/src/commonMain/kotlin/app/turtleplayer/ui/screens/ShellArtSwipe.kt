@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -220,7 +219,7 @@ internal fun SwipeableArt(
                                     return@launch
                                 }
                                 landing = target.id
-                                offset.animateTo(if (forward) -distance else distance, tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized))
+                                offset.animateTo(if (forward) -distance else distance, ShellMotion.emphasized())
                                 if (currentId.value != from) {
                                     // The song moved on during the slide: skipping now would skip two.
                                     landing = null

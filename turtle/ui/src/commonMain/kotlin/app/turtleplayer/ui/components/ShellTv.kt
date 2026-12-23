@@ -32,6 +32,8 @@ import androidx.compose.ui.modifier.modifierLocalOf
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.draw.drawWithContent
@@ -304,7 +306,7 @@ private class TvControlNode(override var id: Long) :
 /**
  * A page's root on a TV. Focus enters it from the rail (Right) and comes back to the control it was
  * last on; Left at the page's edge goes to the rail; Up, Down and Right stop at the edge instead of
- * wandering to whatever else is on screen. With [topBar] (Home), Up at the top goes to the top bar's
+ * wandering to whatever else is on screen. Right to left the rail is on the right, and Left and Right swap. With [topBar] (Home), Up at the top goes to the top bar's
  * themes button instead. The page remembers its controls itself ([TvPage], [tvRemembered]). [kept]
  * is a page held outside the composition (Explore's), for a host that drops its saved state when hidden.
  */
@@ -318,6 +320,7 @@ internal fun Modifier.tvPage(topBar: Boolean = false, kept: TvPage? = null): Mod
         ShellTv.attach(page)
         onDispose { ShellTv.detach(page) }
     }
+    val toRail = towardsRail(LocalLayoutDirection.current)
     return tvOkWatch().focusRequester(page.focus)
         .onFocusChanged { page.held = it.hasFocus }
         .focusProperties {
@@ -327,12 +330,12 @@ internal fun Modifier.tvPage(topBar: Boolean = false, kept: TvPage? = null): Mod
             onEnter = { page.enterLast() }
             onExit = {
                 when (requestedFocusDirection) {
-                    FocusDirection.Left -> if (ShellTv.railShown) runCatching { ShellTv.rail.requestFocus() }
+                    toRail -> if (ShellTv.railShown) runCatching { ShellTv.rail.requestFocus() }
                     // Only to the themes button, which Shell holds a handle to. Left to find its own
                     // way, Up lands on whatever is nearest above, which can be a control out of view.
                     FocusDirection.Up ->
                         if (!topBar || !runCatching { ShellTv.topBar.requestFocus() }.getOrDefault(false)) cancelFocusChange()
-                    FocusDirection.Down, FocusDirection.Right -> cancelFocusChange()
+                    FocusDirection.Down, FocusDirection.Left, FocusDirection.Right -> cancelFocusChange()
                     else -> Unit
                 }
             }
@@ -343,15 +346,15 @@ internal fun Modifier.tvPage(topBar: Boolean = false, kept: TvPage? = null): Mod
 
 /**
  * The rail's column on a TV: it remembers the item focus left from and starts on [start], and only
- * Right leaves it. Two groups, as in [tvPage]: the outer holds the edges, the inner remembers.
+ * Right (Left when mirrored) leaves it. Two groups, as in [tvPage]: the outer holds the edges, the inner remembers.
  */
 @OptIn(ExperimentalComposeUiApi::class)
-internal fun Modifier.tvRail(start: FocusRequester): Modifier =
+internal fun Modifier.tvRail(start: FocusRequester, direction: LayoutDirection = LayoutDirection.Ltr): Modifier =
     focusRequester(ShellTv.rail)
         .focusProperties {
             onExit = {
                 when (requestedFocusDirection) {
-                    FocusDirection.Up, FocusDirection.Down, FocusDirection.Left -> cancelFocusChange()
+                    FocusDirection.Up, FocusDirection.Down, towardsRail(direction) -> cancelFocusChange()
                     else -> Unit
                 }
             }
@@ -359,6 +362,9 @@ internal fun Modifier.tvRail(start: FocusRequester): Modifier =
         .focusGroup()
         .focusRestorer(start)
         .focusGroup()
+
+/** The arrow that points from the page to the rail. */
+private fun towardsRail(direction: LayoutDirection): FocusDirection = if (direction == LayoutDirection.Rtl) FocusDirection.Right else FocusDirection.Left
 
 /** Tells [ShellTv] about each OK press under it; never consumes the key. */
 private fun Modifier.tvOkWatch(): Modifier = onPreviewKeyEvent {
@@ -386,8 +392,8 @@ internal class TvBringIntoView(private val margin: Float) : BringIntoViewSpec {
     }
 }
 
-/** A rail item on a TV: Right goes into the page on screen, to where focus last was in it. */
-internal fun Modifier.tvRailItem(): Modifier = focusProperties { right = ShellTv.page?.focus ?: FocusRequester.Default }
+/** A rail item on a TV: Right (Left when mirrored) goes into the page on screen, to where focus last was in it. */
+internal fun Modifier.tvRailItem(): Modifier = focusProperties { end = ShellTv.page?.focus ?: FocusRequester.Default }
 
 /**
  * A layer over the page (the player, a sheet, the queue): on a TV the arrow keys stay inside it while

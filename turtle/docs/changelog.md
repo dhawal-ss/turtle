@@ -25,6 +25,19 @@ Mostly fixes, and a quicker desktop app.
   downloaded song because too many others matched first.
 - **It's called Turtle on Windows too.** The taskbar icon was a blank white square. Now it's the
   turtle, and the file's properties and Task Manager say Turtle.
+- **Fewer gaps and lost taps on desktop.** About a third of song changes had a fifth of a second of
+  silence in them. Pressing Pause while a song was still loading did nothing. A jump far ahead could
+  drop you back where you were, and a crossfade could fade to silence if the next song was slow. Those
+  are fixed.
+- **Better on slow connections.** On desktop the next song used to download over the one you're
+  hearing. Now it waits its turn. If the next song fails to load, Turtle tries it once more.
+- **Songs from an imported playlist file play on Windows.** They didn't start at all before.
+- **Don't save what I play for now** is in the player's menu, for when a friend picks the music or
+  you play rain sounds all night. The queue shows it's on, and it stays on until you turn it off.
+- **Search says why it's empty**: offline, no answer, or hidden by your own blocks. Downloads show
+  what's waiting, paused or failed, and you can retry only the failed ones.
+- **Large text and right-to-left languages work better.** Words aren't cut in the middle, the
+  player's menu scrolls on small phones, and swipes and arrows go the right way.
 - **Less work on phones and TVs.** While a song plays, Home redraws about a quarter as often as it
   did.
 - Turning off "TV layout" doesn't hide the mini player any more.
@@ -34,6 +47,7 @@ Things to know:
 
 - The Discord status still says Metrolist. Turtle needs its own Discord app for that.
 - Last.fm sign-in still fails, for the reason below.
+- On iPhone and iPad the second try for the next song is written but hasn't run on a device yet.
 - Nobody has tried the Mac and Linux changes on a real computer yet. If something is off, tell us.
 
 ## 0.1.2

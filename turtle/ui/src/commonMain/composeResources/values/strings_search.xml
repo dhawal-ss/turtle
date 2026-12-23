@@ -2,7 +2,21 @@
 <resources>
     <!-- Shell Search (Turtle Player). Base English only; translations go in values-XX/. -->
     <string name="shell_search_loading">Searching</string>
-    <string name="shell_search_failed">Couldn’t load results. Check your connection.</string>
+    <string name="shell_search_failed">YouTube Music didn’t answer</string>
+    <string name="shell_search_failed_hint">It may be busy, or your connection may be weak.</string>
+    <string name="shell_search_slow">This is taking a while</string>
+    <string name="shell_search_more_coming">Still searching YouTube Music</string>
+    <string name="shell_search_offline">You’re offline</string>
+    <string name="shell_search_offline_hint">Nothing saved on this device matches “%1$s”.</string>
+    <string name="shell_search_offline_typing">You’re offline. You can search the songs saved here.</string>
+    <string name="shell_search_offline_results">You’re offline. This is what’s on your device.</string>
+    <string name="shell_search_offline_stale">You’re offline. Some of these may not play.</string>
+    <string name="shell_search_asked_offline">You were offline for this search</string>
+    <string name="shell_search_asked_offline_hint">Try again to search YouTube Music.</string>
+    <string name="shell_search_hidden">Everything found for “%1$s” is hidden by your settings</string>
+    <string name="shell_search_hidden_hint">Songs and artists you’ve blocked, or explicit songs, are left out.</string>
+    <string name="shell_search_no_results_filter">Nothing here for “%1$s”</string>
+    <string name="shell_search_show_all">Show all results</string>
     <string name="shell_search_retry">Try again</string>
     <string name="shell_search_no_results">No results for “%1$s”</string>
     <string name="shell_search_no_results_hint">Check the spelling, try fewer words, or start from a vibe.</string>

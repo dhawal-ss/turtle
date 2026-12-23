@@ -287,8 +287,8 @@ class PlayerObserverTest {
     fun aCrossfadeAfterShellIsGoneIsNotASkip() =
         runBlocking {
             val store = InMemoryPlayEventStore()
-            // 17 s songs: just outside the crossfade window when they start, inside it after a second of play.
-            val queue = listOf(song("a"), song("b", duration = 17), song("c", duration = 17), song("d"))
+            // b is most of the way through after a second and a half; c starts just outside the crossfade window.
+            val queue = listOf(song("a"), song("b", duration = 2), song("c", duration = 17), song("d"))
             val shell = ShellController(queue)
             val hints = MutableStateFlow<PlaybackController?>(shell)
             val observer =

@@ -115,6 +115,9 @@ object TurtleUiSlots {
      */
     var snackbar: ((String) -> Boolean)? = null
 
+    /** Tells the listener that YouTube refused the part they seeked to, so the song went on from where it was (desktop). */
+    var seekRefused: (suspend () -> Unit)? = null
+
     /**
      * Re-ranks a radio page with Turtle's taste engine, on iOS. Android and desktop call the bridge
      * from their own app modules; the iOS player lives in this module, which cannot see the bridge,

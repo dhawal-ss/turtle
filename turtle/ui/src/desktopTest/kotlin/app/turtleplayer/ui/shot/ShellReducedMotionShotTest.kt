@@ -4,8 +4,10 @@ package app.turtleplayer.ui.shot
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +18,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.ui.components.Equalizer
+import app.turtleplayer.ui.components.PlayPauseButton
 import app.turtleplayer.ui.components.ShellToast
 import app.turtleplayer.ui.screens.rememberShellPulse
 import app.turtleplayer.ui.theme.ShellMotion
@@ -44,11 +47,30 @@ class ShellReducedMotionShotTest {
 
     @Test
     fun theEqualizerStandsStillUnderReducedMotion() {
-        val still = equalizerFrames(reduced = true)
+        val still = frames("eq", reduced = true) { EqualizerInTheMiddle() }
         assertContentEquals(still.first, still.second, "the Equalizer moved under reduced motion")
-        val moving = equalizerFrames(reduced = false)
+        val moving = frames("eq", reduced = false) { EqualizerInTheMiddle() }
         assertFalse(moving.first.contentEquals(moving.second), "the Equalizer did not bounce with motion on: the test cannot see motion")
     }
+
+    /** A busy Play button keeps a still ring: something is loading, but nothing spins. */
+    @Test
+    fun theBusyRingStandsStillUnderReducedMotion() {
+        val still = frames("busy", reduced = true) { BusyButton() }
+        assertContentEquals(still.first, still.second, "the busy ring turned under reduced motion")
+        val turning = frames("busy", reduced = false) { BusyButton() }
+        assertFalse(turning.first.contentEquals(turning.second), "the busy ring did not turn with motion on")
+    }
+
+    @Composable
+    private fun BoxScope.EqualizerInTheMiddle() = Equalizer(height = 40.dp, modifier = Modifier.align(Alignment.Center))
+
+    @Composable
+    private fun BoxScope.BusyButton() =
+        PlayPauseButton(
+            playing = false, onClick = {}, size = 56.dp, background = Color.Black, contentColor = Color.White,
+            modifier = Modifier.align(Alignment.Center), playLabel = "Play", pauseLabel = "Pause", busy = true,
+        )
 
     @Test
     fun thePulseHoldsUnderReducedMotion() {
@@ -75,23 +97,29 @@ class ShellReducedMotionShotTest {
         assertTrue(ShellMotion.reduced, "ShellNavigation did not read the OS reduce-motion setting")
     }
 
-    /** Two shots of a 40 dp Equalizer 300 ms apart, as pixels. */
-    private fun equalizerFrames(reduced: Boolean): Pair<IntArray, IntArray> {
+    @Test
+    fun theOsIsAskedBeforeAnyWindowIsUp() = kotlinx.coroutines.runBlocking {
+        ShellSystemMotion.read = { true }
+        app.turtleplayer.ui.theme.readSystemMotionEarly().join()
+        assertTrue(ShellMotion.reduced, "the first frames would still move")
+    }
+
+    /** Two shots of [content] 300 ms apart, as pixels. */
+    private fun frames(name: String, reduced: Boolean, content: @Composable BoxScope.() -> Unit): Pair<IntArray, IntArray> {
         var frames: Pair<IntArray, IntArray>? = null
         shellShots(120.dp, 80.dp) {
             ShellMotion.reduced = reduced
             ui.mainClock.autoAdvance = false
             render {
                 ShellTheme {
-                    Box(Modifier.size(120.dp, 80.dp).background(Color.Black)) {
-                        Equalizer(height = 40.dp, modifier = Modifier.align(Alignment.Center))
-                    }
+                    Box(Modifier.size(120.dp, 80.dp).background(Color.Black), content = content)
                 }
             }
-            advance(16)
-            val a = shot("reduced-motion-eq-$reduced-a").pixels()
+            // Past the glyph's own crossfade, so only the loop is judged.
+            advance(400)
+            val a = shot("reduced-motion-$name-$reduced-a").pixels()
             advance(300)
-            val b = shot("reduced-motion-eq-$reduced-b").pixels()
+            val b = shot("reduced-motion-$name-$reduced-b").pixels()
             frames = a to b
         }
         ShellMotion.reduced = false

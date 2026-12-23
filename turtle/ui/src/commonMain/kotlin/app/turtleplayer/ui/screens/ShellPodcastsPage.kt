@@ -3,7 +3,6 @@ package app.turtleplayer.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -59,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.CheckGlyph
 import app.turtleplayer.ui.components.Equalizer
@@ -274,7 +274,7 @@ private fun ShowHeader(page: PodcastPage, slot: PodcastPageSlot, onFind: () -> U
                 Spacer(Modifier.width(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel(stringResource(Res.string.shell_sp_kind_podcast), color = c.ink)
-                    Text(show.title, style = showTitleStyle(show.title, desktop = true), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    FittedText(show.title, style = showTitleStyle(show.title, desktop = true), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         author()
                         if (count != null) Text("  •  $count", style = Shell.type.bodySmall, color = c.ink2, maxLines = 1)
@@ -292,7 +292,7 @@ private fun ShowHeader(page: PodcastPage, slot: PodcastPageSlot, onFind: () -> U
             }
             Spacer(Modifier.height(20.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(show.title, style = showTitleStyle(show.title, desktop = false), color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                FittedText(show.title, style = showTitleStyle(show.title, desktop = false), color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 author()
                 if (count != null) Text(count, style = Shell.type.bodySmall, color = c.ink2)
                 page.description?.takeIf { it.isNotBlank() }?.let { ShowDescription(it, Modifier.padding(top = 4.dp)) }
@@ -368,8 +368,8 @@ private fun FollowPill(saved: Boolean, saving: Boolean, onClick: () -> Unit) {
     val c = Shell.colors
     val edge by animateColorAsState(if (saved) c.accent else c.ink2, ShellMotion.emphasized())
     Box(
-        Modifier.height(32.dp).graphicsLayer { alpha = if (saving) 0.5f else 1f }.clip(CircleShape).border(1.dp, edge, CircleShape)
-            .shellPressable({ if (!saving) onClick() }, focusShape = CircleShape).padding(horizontal = 14.dp),
+        Modifier.heightIn(min = 32.dp).graphicsLayer { alpha = if (saving) 0.5f else 1f }.clip(CircleShape).border(1.dp, edge, CircleShape)
+            .shellPressable({ if (!saving) onClick() }, focusShape = CircleShape).padding(horizontal = 14.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -431,7 +431,7 @@ private fun EpisodeRow(episode: EpisodeItem, slot: PodcastPageSlot) {
             val length = episode.durationText?.takeIf { it.isNotBlank() } ?: episode.duration?.takeIf { it > 0 }?.let { spokenLength(it) }
             val date = episode.publishDateText?.takeIf { it.isNotBlank() }
             val meta = if (date != null && length != null) stringResource(Res.string.shell_sp_meta_pair, date, length) else date ?: length
-            if (meta != null) Text(meta, style = Shell.type.bodySmall, color = c.ink2, maxLines = 1)
+            if (meta != null) Text(meta, style = Shell.type.bodySmall, color = c.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             episode.description?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = Shell.type.bodySmall, color = c.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -449,7 +449,7 @@ private fun EpisodeRow(episode: EpisodeItem, slot: PodcastPageSlot) {
         Spacer(Modifier.width(4.dp))
         val saveLabel = stringResource(if (episode.saved) Res.string.shell_sp_saved_episode else Res.string.shell_sp_save_episode)
         Box(Modifier.size(40.dp).shellPressable({ slot.onToggleEpisodeSaved(episode) }, label = saveLabel, focusShape = CircleShape), contentAlignment = Alignment.Center) {
-            Crossfade(episode.saved, animationSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized)) { saved ->
+            Crossfade(episode.saved, animationSpec = ShellMotion.emphasized()) { saved ->
                 if (saved) {
                     Box(Modifier.size(22.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) { CheckGlyph(c.onAccent, 13.dp) }
                 } else {

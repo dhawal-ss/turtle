@@ -41,6 +41,10 @@ import app.turtleplayer.ui.generated.resources.Res
 import app.turtleplayer.ui.generated.resources.inter
 import app.turtleplayer.ui.generated.resources.jetbrains_mono
 import app.turtleplayer.ui.generated.resources.space_grotesk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.Font
 import org.jetbrains.compose.resources.FontResource
 
@@ -100,11 +104,24 @@ object ShellMotion {
     fun <T> emphasized(delay: Int = 0): FiniteAnimationSpec<T> = if (reduced) snap() else tween(EMPHASIZED_MS, delay, Emphasized)
     fun <T> spring(delay: Int = 0): FiniteAnimationSpec<T> = if (reduced) snap() else tween(SPRING_MS, delay, Spring)
     fun <T> exit(): FiniteAnimationSpec<T> = if (reduced) snap() else tween(EXIT_MS, 0, Exit)
+
+    /** Any other length on the Emphasized curve; use this rather than a bare tween, which ignores [reduced]. */
+    fun <T> timed(millis: Int, delay: Int = 0): FiniteAnimationSpec<T> = if (reduced) snap() else tween(millis, delay, Emphasized)
 }
 
 /** Where the OS reduce-motion setting comes from: the bridge in the app, a fake in headless UI tests. */
 internal object ShellSystemMotion {
     var read: suspend () -> Boolean = { TurtleSystemMotion.reduced() }
+}
+
+/**
+ * Asks the OS at launch, so the first screens already hold still for a listener who wants that:
+ * [FollowSystemMotion] only asks once the window is up and focused. Off the main thread, since
+ * GNOME's answer comes from another program.
+ */
+internal fun readSystemMotionEarly(): Job {
+    ShellMotion.reduced // Made here, not on the other thread, where a composition under way could not read it.
+    return CoroutineScope(Dispatchers.Default).launch { ShellMotion.reduced = ShellSystemMotion.read() }
 }
 
 /**

@@ -1023,6 +1023,7 @@ private fun InfinityChips(mood: Boolean) {
             picks = next
             // YouTube categories picked in the Infinity sheet are kept, after Turtle's own chips.
             val ordered = orderedInfinityPicks(InfinityGenres.all.map { it.id }, next, state.genres)
+            ShellInfinity.settingChanging()
             settingsScope.launch {
                 TurtleBridge.setInfinityGenres(ordered)
                 ShellInfinity.resteer(controller)
@@ -1046,8 +1047,8 @@ private fun SettingsGenreChip(label: String, on: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(if (on) c.accent else c.surface2, ShellMotion.emphasized())
     val fg by animateColorAsState(if (on) c.onAccent else c.ink, ShellMotion.emphasized())
     Row(
-        Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
-            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp),
+        Modifier.heightIn(min = 36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
+            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (on) {

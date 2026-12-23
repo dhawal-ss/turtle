@@ -13,7 +13,7 @@
     <string name="shell_inf_leaning">Leaning toward %1$s</string>
     <string name="shell_inf_tune">Tune the mix</string>
     <string name="shell_inf_why_familiar">FROM YOUR FAVOURITES</string>
-    <string name="shell_inf_why_genre">NEW · %1$s</string>
+    <string name="shell_inf_why_genre">NEW · FROM %1$s</string>
     <!-- Written in capitals here; %1$s is the song's title and keeps its own casing. -->
     <string name="shell_inf_why_more_like">BECAUSE YOU LIKED %1$s</string>
     <string name="shell_inf_why_for_you">NEW FOR YOU</string>

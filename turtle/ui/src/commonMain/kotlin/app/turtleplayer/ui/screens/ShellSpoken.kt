@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -265,13 +267,13 @@ fun SpokenWordControls(song: SongItem?, controller: PlaybackController, modifier
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SkipButton(Glyphs.SkipBack, "15", stringResource(Res.string.shell_sp_back_15), tint) {
-                controller.seekTo((controller.currentPositionMs() - 15_000L).coerceAtLeast(0L))
+                controller.seekShown((controller.currentPositionMs() - 15_000L).coerceAtLeast(0L))
             }
             SpeedPill(speed, panel == SpokenPanel.SPEED) { panel = if (panel == SpokenPanel.SPEED) SpokenPanel.NONE else SpokenPanel.SPEED }
             SkipButton(Glyphs.SkipForward, "30", stringResource(Res.string.shell_sp_forward_30), tint) {
                 val duration = controller.state.value.durationMs
                 val target = controller.currentPositionMs() + 30_000L
-                controller.seekTo(if (duration > 0) minOf(target, duration - 1_000L) else target)
+                controller.seekShown(if (duration > 0) minOf(target, duration - 1_000L) else target)
             }
             val sleepLabel = stringResource(Res.string.shell_sp_sleep)
             Box(
@@ -332,9 +334,11 @@ fun SpokenWordControls(song: SongItem?, controller: PlaybackController, modifier
 
 @Composable
 private fun SkipButton(glyph: androidx.compose.ui.graphics.vector.ImageVector, seconds: String, label: String, tint: Color, onClick: () -> Unit) {
+    // Part of the icon, so like the icon it keeps its size when text is larger.
+    val (size, line) = with(LocalDensity.current) { 9.dp.toSp() to 10.dp.toSp() }
     Box(Modifier.size(48.dp).shellPressable(onClick, label = label, focusShape = CircleShape), contentAlignment = Alignment.Center) {
         Glyph(glyph, tint, 30.dp)
-        Text(seconds, style = Shell.type.index.copy(fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold), color = tint, modifier = Modifier.padding(top = 2.dp))
+        Text(seconds, style = Shell.type.index.copy(fontSize = size, lineHeight = line, fontWeight = FontWeight.Bold), color = tint, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
@@ -344,8 +348,8 @@ private fun SpeedPill(speed: Float, open: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(if (open) c.surface3 else Color.Transparent, ShellMotion.emphasized())
     val label = stringResource(Res.string.shell_sp_speed)
     Box(
-        Modifier.height(32.dp).clip(CircleShape).background(bg).border(1.dp, if (speed != 1f) c.accent else c.hairline, CircleShape)
-            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 12.dp),
+        Modifier.heightIn(min = 32.dp).clip(CircleShape).background(bg).border(1.dp, if (speed != 1f) c.accent else c.hairline, CircleShape)
+            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

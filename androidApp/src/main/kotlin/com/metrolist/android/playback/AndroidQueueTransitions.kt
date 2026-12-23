@@ -70,6 +70,8 @@ internal class AndroidQueueTransitions(
     private var nextTrackPreloadExpectedInstanceId = 0L
     private var nextTrackPreloadAttempt: NextTrackPreloadAttempt? = null
     private val nextTrackPreloadInvalidation = MutableStateFlow(0L)
+    private val missedPreload = com.metrolist.shared.turtle.TurtleMissedPreload()
+    private var missedPreloadJob: Job? = null
     private var crossfadeJob: Job? = null
     var isCrossfading = false
         private set
@@ -304,7 +306,8 @@ internal class AndroidQueueTransitions(
                     playbackPositionMs = 0L
                     resource = cachedAudio ?: fetchPlaybackResource(playbackSong, wantNextVideo)
                 }
-                if (resource == null || !isCurrentPreloadTarget(sessionId, trigger, currentVideoId, nextSong, wantNextVideo)) {
+                if (resource == null) return@launch retryMissedPreload(attempt)
+                if (!isCurrentPreloadTarget(sessionId, trigger, currentVideoId, nextSong, wantNextVideo)) {
                     return@launch
                 }
                 if (playbackSong.isPodcast && episodeResumePosition(playbackSong, resource.durationSeconds?.times(1000L) ?: 0L) > 0L) {
@@ -321,13 +324,14 @@ internal class AndroidQueueTransitions(
                             positionMs = playbackPositionMs,
                             playbackSong = playbackSong,
                             sourceSong = sourceSong,
-                            onFailure = preloadFailureHandler(resource, playbackSong, wantNextVideo),
+                            onFailure = preloadFailureHandler(resource, playbackSong, wantNextVideo, attempt),
                         )
                     }
                 if (token == null && playbackSong.id != nextSong.id) {
                     playbackSong = sourceSong
                     playbackPositionMs = 0L
-                    resource = cachedAudio ?: fetchPlaybackResource(playbackSong, wantNextVideo) ?: return@launch
+                    resource =
+                        cachedAudio ?: fetchPlaybackResource(playbackSong, wantNextVideo) ?: return@launch retryMissedPreload(attempt)
                     token =
                         withContext(Dispatchers.IO) {
                             player.prepareNextTrack(
@@ -339,11 +343,11 @@ internal class AndroidQueueTransitions(
                                 positionMs = playbackPositionMs,
                                 playbackSong = playbackSong,
                                 sourceSong = sourceSong,
-                                onFailure = preloadFailureHandler(resource, playbackSong, wantNextVideo),
+                                onFailure = preloadFailureHandler(resource, playbackSong, wantNextVideo, attempt),
                             )
                         }
                 }
-                val preparedToken = token ?: return@launch
+                val preparedToken = token ?: return@launch retryMissedPreload(attempt)
                 if (!isCurrentPreloadTarget(sessionId, trigger, currentVideoId, nextSong, wantNextVideo)) {
                     if (player.isPreloadedPlaybackActive(preparedToken)) player.cancelNext()
                     return@launch
@@ -367,10 +371,27 @@ internal class AndroidQueueTransitions(
         resource: PlaybackResource,
         song: SongItem,
         wantVideo: Boolean,
+        attempt: NextTrackPreloadAttempt,
     ): (Throwable) -> Unit =
         { error ->
             scope.launch(Dispatchers.IO) { onPreloadFailure(resource, song, wantVideo, error) }
+            retryMissedPreload(attempt)
         }
+
+    /** Turtle: a next track that could not be fetched or opened gets one more try, once the current song is playing online (HOOKS.md #17). */
+    private fun retryMissedPreload(attempt: NextTrackPreloadAttempt) {
+        if (nextTrackPreloadAttempt != attempt || !missedPreload.claim(attempt)) return
+        missedPreloadJob?.cancel()
+        missedPreloadJob =
+            scope.launch {
+                missedPreload.awaitRetry(player.isPlaying)
+                if (nextTrackPreloadAttempt != attempt || player.currentPlaybackInstanceId != attempt.currentPlaybackInstanceId) return@launch
+                if (isCrossfading || nextTrackPreloadJob?.isActive == true) return@launch
+                if (nextTrackPreloadToken?.let(player::isPreloadedPlaybackActive) == true) return@launch
+                nextTrackPreloadAttempt = null
+                nextTrackPreloadInvalidation.value++
+            }
+    }
 
     fun cancelNextTrackPreload(resetAttempt: Boolean = true) {
         preCacheJob?.cancel()
@@ -383,6 +404,7 @@ internal class AndroidQueueTransitions(
         nextTrackPreloadSourceSong = null
         nextTrackPreloadExpectedInstanceId = 0L
         if (resetAttempt) {
+            missedPreloadJob?.cancel()
             nextTrackPreloadAttempt = null
             nextTrackPreloadInvalidation.value++
         }
@@ -433,6 +455,7 @@ internal class AndroidQueueTransitions(
                     return@launch
                 }
                 val startPositionMs = player.getRealtimePositionMs()
+                val incomingStartMs = player.nextPlaybackPositionMs
                 var progress = if (crossfadeCompletionGuard.hasConsumedCompletion) 1f else 0f
                 crossfadeController.start(
                     nextSong = nextSong,
@@ -461,16 +484,17 @@ internal class AndroidQueueTransitions(
                         if (advanceAfterAbort) onAdvance()
                         return@launch
                     }
-                    progress =
-                        maxOf(
-                            progress,
-                            playbackCrossfadeProgress(
-                                startPositionMs,
-                                endPositionMs,
-                                player.getRealtimePositionMs(),
-                                outgoingHasEnded = crossfadeCompletionGuard.hasConsumedCompletion,
-                            ),
+                    val outgoingEnded = crossfadeCompletionGuard.hasConsumedCompletion
+                    val outgoing = playbackCrossfadeProgress(startPositionMs, endPositionMs, player.getRealtimePositionMs(), outgoingEnded)
+                    // Turtle: no further than the next song has really played, so one that stalls doesn't fade to silence (HOOKS.md #97).
+                    val incoming =
+                        playbackCrossfadeProgress(
+                            incomingStartMs,
+                            incomingStartMs + endPositionMs - startPositionMs,
+                            player.nextPlaybackPositionMs,
+                            outgoingEnded,
                         )
+                    progress = maxOf(progress, minOf(outgoing, incoming))
                     val (outgoingGain, incomingGain) = playbackCrossfadeGains(progress)
                     player.setCrossfadeVolumes(outgoingGain * 100f, incomingGain * 100f)
                     crossfadeController.update(

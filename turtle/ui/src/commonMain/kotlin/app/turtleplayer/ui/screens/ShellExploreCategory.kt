@@ -20,9 +20,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.SectionHeader
 import app.turtleplayer.ui.components.TvReturn
@@ -100,7 +99,7 @@ internal fun ExploreCategoryPage(category: ExploreCategory, home: HomeSlot, entr
             Column(Modifier.padding(horizontal = 16.dp)) {
                 IndexLabel(labels.exploreIndex)
                 Spacer(Modifier.height(6.dp))
-                Text(page.title?.takeIf { it.isNotBlank() } ?: category.item.title, style = Shell.type.display, color = c.ink, modifier = Modifier.semantics { heading() })
+                FittedText(page.title?.takeIf { it.isNotBlank() } ?: category.item.title, style = Shell.type.display, color = c.ink, heading = true)
             }
         }
         when {

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -76,6 +77,10 @@ private val ColumnChrome = 380.dp
 // The Steer dial with its captions and notes, or the spoken-word controls.
 private val TallControlsAllowance = 150.dp
 
+// What twice the text size adds: to the header, title and times, and to the dial.
+private val ColumnText = 72.dp
+private val TallControlsText = 60.dp
+
 // Below this, weighted art is a sliver: the column scrolls instead.
 private val ArtMin = 160.dp
 
@@ -91,15 +96,16 @@ private val ColumnArtMax = 480.dp
 /**
  * Chooses Now Playing's arrangement for a [width] x [height] window, measured after system bars
  * and cutouts and before the side padding. [tallControls] when the Steer dial or spoken-word
- * controls show under the transport.
+ * controls show under the transport. [fontScale] above 1 makes the controls taller.
  */
-internal fun nowPlayingFrame(width: Dp, height: Dp, tallControls: Boolean): NowPlayingFrame {
+internal fun nowPlayingFrame(width: Dp, height: Dp, tallControls: Boolean, fontScale: Float = 1f): NowPlayingFrame {
     if (width > height && width >= NowPlayingWide) {
         val art = minOf(height - ArtPad * 2, width - SidePad * 2 - RowGap - RowControlsMin, RowArtMax).coerceAtLeast(0.dp)
         return NowPlayingFrame(NowPlayingArrangement.ROW, art, NowPlayingControlsMax)
     }
     val cap = if (width >= NowPlayingWide) NowPlayingControlsMax else Dp.Infinity
-    val needed = ColumnChrome + (if (tallControls) TallControlsAllowance else 0.dp)
+    val larger = (fontScale - 1f).coerceAtLeast(0f)
+    val needed = ColumnChrome + ColumnText * larger + (if (tallControls) TallControlsAllowance + TallControlsText * larger else 0.dp)
     if (height - needed >= ArtMin) return NowPlayingFrame(NowPlayingArrangement.COLUMN, Dp.Unspecified, cap)
     val art = minOf(minOf(width, cap) - SidePad * 2, ScrollArtMax, height * 0.5f).coerceAtLeast(ArtFloor)
     return NowPlayingFrame(NowPlayingArrangement.SCROLLING_COLUMN, art, cap)
@@ -130,7 +136,8 @@ internal fun NowPlayingFrameLayout(
             .windowInsetsPadding(WindowInsets.displayCutout),
         contentAlignment = Alignment.TopCenter,
     ) {
-        val frame = remember(maxWidth, maxHeight, tallControls) { nowPlayingFrame(maxWidth, maxHeight, tallControls) }
+        val fontScale = LocalDensity.current.fontScale
+        val frame = remember(maxWidth, maxHeight, tallControls, fontScale) { nowPlayingFrame(maxWidth, maxHeight, tallControls, fontScale) }
         val capped = if (frame.contentMaxWidth == Dp.Infinity) Modifier else Modifier.widthIn(max = frame.contentMaxWidth + SidePad * 2)
         when (frame.arrangement) {
             NowPlayingArrangement.COLUMN ->

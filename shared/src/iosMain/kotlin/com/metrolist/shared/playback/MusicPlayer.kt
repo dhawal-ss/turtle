@@ -205,6 +205,9 @@ class MusicPlayer internal constructor(
     internal var onRemotePlay: (() -> Boolean)? = null
     internal var onRemotePause: (() -> Boolean)? = null
     internal val sabrPreparationFailures = MutableSharedFlow<IosAudioCaptureFailure>(extraBufferCapacity = 8)
+
+    /** Turtle: the id of a next song that could not be opened (HOOKS.md #95). */
+    internal val nextPreparationFailures = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val playbackCommandEvents = MutableStateFlow(0L)
     internal val playbackCommands = playbackCommandEvents.asStateFlow()
     internal var audioCaptureFailure: IosAudioCaptureFailure? = null
@@ -1324,6 +1327,7 @@ class MusicPlayer internal constructor(
         }
         cancelPreparedPlayback()
         preparedPlayback = createPreparedPlayback(song, resource, queueIndex)
+        if (preparedPlayback == null) nextPreparationFailures.tryEmit(song.id)
     }
 
     private fun createPreparedPlayback(
@@ -1557,6 +1561,7 @@ class MusicPlayer internal constructor(
             sabrPreparationFailures.tryEmit(IosAudioCaptureFailure(prepared.resource, wantsPlayback, prepared.capture?.failure))
             prepared.capture?.markFailed()
         }
+        if (prepared.item.status == AVPlayerItemStatusFailed) nextPreparationFailures.tryEmit(prepared.song.id)
         if (prepared.item.status == AVPlayerItemStatusFailed || queue.songs.value
                 .getOrNull(prepared.queueIndex)
                 ?.id != prepared.song.id ||

@@ -402,7 +402,7 @@ class HttpRangeInputStream(
     /**
      * Turtle: download the rest of the track, then the gaps before it.
      *
-     * Without an adaptive target (desktop) this runs a few requests at a time, and two things keep it
+     * Without an adaptive target (desktop video) this runs a few requests at a time, and two things keep it
      * off the player's path. The background ranges are split at the demand path's own adaptive limit
      * rather than at [chunkSize], and the forward ranges start one such window *after* the position the
      * player reads next, leaving that window to the player itself. That window is still fetched, last,
@@ -416,7 +416,7 @@ class HttpRangeInputStream(
      * cellular in a moving car) that stalled playback for seconds a few seconds into every track, and
      * again after every skip, while a home Wi-Fi link absorbed it unnoticed.
      *
-     * With an adaptive target (Android audio) even that shared the link four ways while the player
+     * With an adaptive target (audio) even that shared the link four ways while the player
      * loaded, so [fetchWholeTrackWhilePlayerIdle] fetches one range at a time and only while the player
      * is idle. Its ranges start exactly at the player's next read position, so a later sequential read
      * lands on a range start or inside a cached range and no byte is downloaded twice.
@@ -429,6 +429,8 @@ class HttpRangeInputStream(
             idleWatcher = prefetchScope.launch { fetchWholeTrackWhilePlayerIdle(targetMs) }
             return
         }
+        // Turtle: once this URL has refused a range, only the player asks it for more.
+        if (streamExpired) return
         val split = synchronized(this) { demandChunkLimit }
         val lead = minOf(split.toLong(), (mediaSize - resumeAt).coerceAtLeast(0L))
         val forwardFrom = resumeAt + lead
@@ -530,7 +532,8 @@ class HttpRangeInputStream(
                     background = null
                     backgroundJob = null
                 }
-                if (!stopped && backgroundJob == null && (now - lastActivityNs) / 1_000_000 >= TURTLE_PLAYER_IDLE_MS) {
+                // Turtle: once this URL has refused a range, only the player asks it for more.
+                if (!stopped && !streamExpired && backgroundJob == null && (now - lastActivityNs) / 1_000_000 >= TURTLE_PLAYER_IDLE_MS) {
                     val next = playerNextReadPosition()
                     val split = synchronized(this@HttpRangeInputStream) { demandChunkLimit }
                     val range =

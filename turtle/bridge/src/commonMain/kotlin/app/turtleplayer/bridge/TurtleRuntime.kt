@@ -645,41 +645,117 @@ class TurtleRuntime(
         }
     }
 
-    /** "Less like this" on a song: recorded on its play event and applied to the taste engine at once. */
-    suspend fun lessLikeThis(song: SongItem) {
+    // One change at a time to what the listener ruled out, per song (a few songs may share a lock). Never
+    // held while waiting for the Infinity Mix, so a slow refill holds up no other tap.
+    private val markLocks = List(16) { Mutex() }
+
+    private suspend fun <T> changingMark(
+        key: TrackKey,
+        block: suspend () -> T,
+    ): T = markLocks[key.value.hashCode().and(Int.MAX_VALUE) % markLocks.size].withLock { block() }
+
+    // The tap that made each song's mark, while nothing newer was said about the song; and the last tap
+    // whose pass on the Infinity Mix stands, by song id. An Undo takes back only what is still its own.
+    private val ownersLock = Mutex()
+    private val markOwners = HashMap<TrackKey, FeedbackReceipt>()
+    private val passOwners = HashMap<String, FeedbackReceipt>()
+
+    private suspend fun forgetMarkOwner(key: TrackKey) = ownersLock.withLock { markOwners.remove(key) }
+
+    /** Marks [song]; false when that could not be saved, and then the mark is not kept in memory either. */
+    private suspend fun saveMark(track: TrackMeta): Boolean {
+        var saved = false
+        try {
+            taste.lessLikeThis(LessLikeThis.Track(track.key, track.artistKey))
+            saved = saveTasteState()
+        } finally {
+            if (!saved) withContext(NonCancellable) { taste.updateControls { it.undo(Hidden.Track(track.key, track.artistKey)) } }
+        }
+        return saved
+    }
+
+    /**
+     * "Less like this" on a song: applied to the taste engine at once, saved, and recorded on its play
+     * event. A mark that can't be saved is not kept, and the receipt says so.
+     */
+    suspend fun lessLikeThis(song: SongItem): FeedbackReceipt {
         // Restoring the saved controls replaces them, so a change made before that would be lost.
         tasteRestored.await()
-        // Read first: nothing below may let the song end before its play is marked. The playing song's
-        // own origin; another song is judged by the live mix's picks alone.
+        // Read first, while the song is still on. The playing song's own origin; another song is judged by
+        // the live mix's picks alone.
         val origin = if (observer.currentSong()?.id == song.id) observer.currentOrigin() else null
-        observer.feedbackIfPlaying(song.id, FeedbackKind.LESS_LIKE_THIS)
         val meta = song.toTrackMeta()
-        taste.lessLikeThis(LessLikeThis.Track(meta.key, meta.artistKey))
-        saveTasteState()
-        rememberHidden(songEntry(song))
+        val receipt =
+            changingMark(meta.key) {
+                if (meta.key in taste.listenerControls.lessLikeThisTracks) return@changingMark FeedbackReceipt(song, FeedbackResult.ALREADY_APPLIED)
+                if (!saveMark(meta)) return@changingMark FeedbackReceipt(song, FeedbackResult.FAILED)
+                rememberHidden(songEntry(song))
+                FeedbackReceipt(song, FeedbackResult.APPLIED).also { ownersLock.withLock { markOwners[meta.key] = it } }
+            }
+        if (receipt.result == FeedbackResult.FAILED) return receipt
+        // Only now: a marked play makes the mark again when it is stored, saved or not.
+        observer.feedbackIfPlaying(song.id, FeedbackKind.LESS_LIKE_THIS)
         publishHidden()
         // The Infinity Mix's pass waits for the mix's lock, which a refill holds across network calls
         // for up to its budget, so it runs in the background and Shell's skip never waits on it.
         // [undoLessLikeThis] waits for it, so an Undo never overtakes the pass it takes back.
+        receipt.pass =
+            queuePass(song.id) {
+                infinity.feedback(song, liked = false, origin = origin)
+                ownersLock.withLock { passOwners[song.id] = receipt }
+            }
+        refreshHome()
+        return receipt
+    }
+
+    /** Runs [work] on the Infinity Mix in the background, after what is already waiting for [songId]. */
+    private suspend fun queuePass(
+        songId: String,
+        work: suspend () -> Unit,
+    ): Job =
         passLock.withLock {
-            val before = pendingPasses[song.id]
+            val before = pendingPasses[songId]
             lateinit var pass: Job
             pass =
                 turtleScope.scope.launch {
                     try {
                         before?.join()
-                        infinity.feedback(song, liked = false, origin = origin)
+                        work()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         TurtleLog.error("infinity: could not apply a pass", e)
                     } finally {
-                        withContext(NonCancellable) { passLock.withLock { if (pendingPasses[song.id] === pass) pendingPasses.remove(song.id) } }
+                        withContext(NonCancellable) { passLock.withLock { if (pendingPasses[songId] === pass) pendingPasses.remove(songId) } }
                     }
                 }
-            pendingPasses[song.id] = pass
+            pendingPasses[songId] = pass
+            pass
         }
-        refreshHome()
+
+    /**
+     * Takes back what the [lessLikeThis] that gave [receipt] changed and nothing newer: its pass on the
+     * Infinity Mix, unless a later tap passed the song again, and its mark, unless the listener has said
+     * something about the song since: then ALREADY_APPLIED.
+     */
+    suspend fun undoLessLikeThis(receipt: FeedbackReceipt): FeedbackResult {
+        val song = receipt.song
+        // Waits for its own pass, which would otherwise land after this.
+        receipt.pass?.join()
+        if (receipt.pass != null) {
+            queuePass(song.id) {
+                val own = ownersLock.withLock { (passOwners[song.id] === receipt).also { if (it) passOwners.remove(song.id) } }
+                if (own) infinity.undoPass(song)
+            }.join()
+        }
+        val key = song.toTrackMeta().key
+        return changingMark(key) {
+            when {
+                ownersLock.withLock { markOwners[key] } !== receipt -> FeedbackResult.ALREADY_APPLIED
+                takeBackHidden(songEntry(song)) -> FeedbackResult.APPLIED.also { forgetMarkOwner(key) }
+                else -> FeedbackResult.FAILED
+            }
+        }
     }
 
     /** Waits for the Infinity Mix's pass on [songId] that [lessLikeThis] left running, if any. */
@@ -698,8 +774,12 @@ class TurtleRuntime(
             when (target) {
                 is NotInterested.Song -> {
                     val feedback = TrackFeedback(track = target.song.toTrackMeta(), kind = TrackFeedbackKind.NOT_INTERESTED, atMs = nowMs())
-                    val id = store.appendFeedback(feedback)
-                    taste.onFeedback(feedback.copy(id = id))
+                    changingMark(feedback.track.key) {
+                        val id = store.appendFeedback(feedback)
+                        taste.onFeedback(feedback.copy(id = id))
+                        // Said again on purpose: an older tap's Undo leaves it.
+                        forgetMarkOwner(feedback.track.key)
+                    }
                     songEntry(target.song)
                 }
 
@@ -724,6 +804,19 @@ class TurtleRuntime(
 
     /** "Show again" on the Hidden page: takes the entry back, play-level marks included. */
     suspend fun undoHidden(entry: HiddenEntry) {
+        if (entry.kind != HiddenKind.SONG) {
+            takeBackHidden(entry)
+            return
+        }
+        val key = TrackKey(entry.key)
+        changingMark(key) {
+            takeBackHidden(entry)
+            forgetMarkOwner(key)
+        }
+    }
+
+    /** [undoHidden], under the song's [changingMark] for a song. False when it could not be saved. */
+    private suspend fun takeBackHidden(entry: HiddenEntry): Boolean {
         tasteRestored.await()
         when (entry.kind) {
             HiddenKind.SONG -> {
@@ -752,7 +845,7 @@ class TurtleRuntime(
             }
         }
         hiddenLock.withLock { hiddenRecords = hiddenRecords.filterNot { it.kind == entry.kind && it.key == entry.key } }
-        saveTasteState()
+        val saved = saveTasteState()
         saveHiddenRecords()
         publishHidden()
         refreshHome()
@@ -763,6 +856,7 @@ class TurtleRuntime(
                 loadTasteClusters()
             }
         }
+        return saved
     }
 
     // The clusters the Your taste page last showed, by key, so a steer acts on what the listener saw.
@@ -1196,12 +1290,16 @@ class TurtleRuntime(
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("home rows: could not re-score after likes changed", it) }
     }
 
-    /** "Less like this", mutes and the exploration state; without this they were lost at every restart. */
-    private suspend fun saveTasteState() {
+    /**
+     * "Less like this", mutes and the exploration state; without this they were lost at every restart.
+     * False when it was not saved: the write failed, or saves are held this run (see [readTasteState]).
+     */
+    private suspend fun saveTasteState(): Boolean {
         // A play recorded at startup must not save defaults over the state (and the day's shelves) not yet read.
         tasteRestored.await()
-        runCatching { writeTasteState(store, taste) }
+        return runCatching { writeTasteState(store, taste) }
             .onFailure { if (it is CancellationException) throw it else TurtleLog.error("could not save taste state", it) }
+            .getOrDefault(false)
     }
 
     /** [resetWhenUnset]: a restored backup without a saved dial goes back to balanced. */
@@ -1287,6 +1385,33 @@ class TurtleRuntime(
 /** The saved [TasteEngine.exportState] in our pref table; Home saves it after every shelf build too. */
 internal const val PREF_TASTE_STATE = "taste_state"
 
+/** What became of one tap on a feedback control. */
+enum class FeedbackResult {
+    /** Done and saved. */
+    APPLIED,
+
+    /** It already was so; this tap changed nothing. */
+    ALREADY_APPLIED,
+
+    /** Turtle's side of the app is not running, so nothing was recorded. */
+    UNAVAILABLE,
+
+    /** It could not be saved, and was not kept in memory either. */
+    FAILED,
+}
+
+/**
+ * One "less like this" on [song] and what became of it. Each tap has its own (compared by identity), and
+ * its Undo takes back only what that tap changed.
+ */
+class FeedbackReceipt(
+    val song: SongItem,
+    val result: FeedbackResult,
+) {
+    /** The Infinity Mix's pass this tap left running, which its Undo waits for. */
+    internal var pass: Job? = null
+}
+
 /** A copy of saved taste state that [readTasteState] could not decode, kept before anything saves over it. */
 internal const val PREF_TASTE_STATE_UNREADABLE = "taste_state_unreadable"
 
@@ -1359,12 +1484,12 @@ internal suspend fun <T> swapTasteState(
 internal suspend fun writeTasteState(
     store: SqlitePlayEventStore,
     taste: TasteEngine,
-) {
+): Boolean =
     tasteStateWrites.withLock {
-        if (store in heldTasteStates) return@withLock
+        if (store in heldTasteStates) return@withLock false
         store.setPref(PREF_TASTE_STATE, taste.exportState())
+        true
     }
-}
 
 /** The discovery dial as the UI shows it; balanced until our saved value is restored. */
 internal val discoveryDialState = kotlinx.coroutines.flow.MutableStateFlow(0.5)

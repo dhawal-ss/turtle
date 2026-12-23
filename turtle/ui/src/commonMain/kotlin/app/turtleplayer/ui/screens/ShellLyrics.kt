@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,8 +64,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.ui.components.IndexLabel
@@ -419,6 +422,7 @@ private fun SyncedLine(
         },
         ShellMotion.emphasized(),
     )
+    val origin = TransformOrigin(if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else 0f, 0.5f)
     val zoom by animateFloatAsState(if (state == LineState.ACTIVE) 1f else INACTIVE_SCALE, ShellMotion.emphasized())
     Column(
         Modifier
@@ -427,7 +431,7 @@ private fun SyncedLine(
                 alpha = fade
                 scaleX = zoom
                 scaleY = zoom
-                transformOrigin = TransformOrigin(0f, 0.5f)
+                transformOrigin = origin
             }.then(if (onClick != null) Modifier.shellPressable(onClick, label = line.text.ifBlank { line.background }) else Modifier)
             .padding(vertical = metrics.gap),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -497,25 +501,34 @@ private fun DrawScope.drawSweep(layout: TextLayoutResult, sweep: Sweep, at: Long
 
 /** Repaints characters [from, to) (fractional at the edges) of [layout] in [color], line by line. */
 private fun DrawScope.fillChars(layout: TextLayoutResult, from: Float, to: Float, color: Color) {
-    val length = layout.layoutInput.text.length
-    if (length == 0) return
     for (line in 0 until layout.lineCount) {
-        val lineStart = layout.getLineStart(line)
-        val lineEnd = layout.getLineEnd(line)
-        if (to <= lineStart || from >= lineEnd) continue
-        val x0 = if (from <= lineStart) 0f else xAt(layout, from, length)
-        val x1 = if (to >= lineEnd) size.width else xAt(layout, to, length)
-        if (x1 <= x0) continue
+        val (x0, x1) = sweepSpan(layout, line, from, to, size.width) ?: continue
         clipRect(x0, layout.getLineTop(line), x1, layout.getLineBottom(line)) {
             drawText(textLayoutResult = layout, color = color)
         }
     }
 }
 
+/** Where characters [from, to) sit on [line], left and right edge, or null when none do. */
+internal fun sweepSpan(layout: TextLayoutResult, line: Int, from: Float, to: Float, width: Float): Pair<Float, Float>? {
+    val length = layout.layoutInput.text.length
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line)
+    if (length == 0 || to <= lineStart || from >= lineEnd) return null
+    // Arabic and Hebrew lines are sung from the right, whatever language the app is in.
+    val rtl = layout.getBidiRunDirection(lineStart) == ResolvedTextDirection.Rtl
+    val start = if (from > lineStart) xAt(layout, from, length) else if (rtl) width else 0f
+    val end = if (to < lineEnd) xAt(layout, to, length) else if (rtl) 0f else width
+    val x0 = minOf(start, end)
+    val x1 = maxOf(start, end)
+    return if (x1 <= x0) null else x0 to x1
+}
+
 private fun xAt(layout: TextLayoutResult, char: Float, length: Int): Float {
     val i = char.toInt().coerceIn(0, length - 1)
     val box = layout.getBoundingBox(i)
-    return box.left + (char - i).coerceIn(0f, 1f) * box.width
+    val part = (char - i).coerceIn(0f, 1f) * box.width
+    return if (layout.getBidiRunDirection(i) == ResolvedTextDirection.Rtl) box.right - part else box.left + part
 }
 
 // ---------------------------------------------------------------------------------------------

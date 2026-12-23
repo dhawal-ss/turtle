@@ -6,17 +6,21 @@ import com.metrolist.shared.playback.MusicPlayer
 import com.metrolist.shared.playback.MusicQueue
 import com.metrolist.shared.playback.playbackCrossfadeGains
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val PRELOAD_RETRY_DELAY_MS = 5_000L
 
 internal class DesktopQueueTransitions(
     private val scope: CoroutineScope,
@@ -39,11 +43,13 @@ internal class DesktopQueueTransitions(
             pendingEofState.value = value
         }
     private var attemptedPreload: Pair<Long, Long>? = null
+    private var missedPreload: Pair<Long, Long>? = null
     private var targetKey: Long? = null
     private var targetSongId: String? = null
     private var originalSong: SongItem? = null
     private var originalResource: PlaybackResource? = null
     private var originalInstanceId = 0L
+    private var preloadFadeMs = 0L
     private var preloadJob: Job? = null
     private var preloadToken: MusicPlayer.PlaybackPreloadToken? = null
     private var preloadSong: SongItem? = null
@@ -176,22 +182,24 @@ internal class DesktopQueueTransitions(
         val target = state.entries.getOrNull(state.currentIndex + 1)?.takeIf { it.song == next } ?: return
         val instanceId = player.currentPlaybackInstanceId
         val attempt = instanceId to target.key
-        if (attemptedPreload == attempt) return
+        val fadeMs = if (gapless || !Settings.shared.crossfadeEnabled) 0L else fadeDurationMs
+        if (attemptedPreload == attempt) return updateFade(fadeMs)
         attemptedPreload = attempt
+        preloadFadeMs = fadeMs
         targetKey = target.key
         targetSongId = target.song.id
         val videoId = player.currentPlaybackResource.value?.videoId ?: player.currentSong.value?.id
         preloadInstanceId = instanceId
         preloadJob =
             scope.launch {
-                val resource = withContext(Dispatchers.IO) { fetch(next) } ?: return@launch
+                val resource = withContext(Dispatchers.IO) { fetch(next) } ?: return@launch retryMissedPreload(attempt)
                 if (!allowed() || !hasCurrentTarget() || player.currentPlaybackInstanceId != instanceId) return@launch
                 if (next.isPodcast && episodeResumePosition(next, resource.durationSeconds?.times(1000L) ?: 0L) > 0L) return@launch
                 val context = currentCoroutineContext()
                 val token =
                     withContext(Dispatchers.IO) {
                         player.prepareNextTrack(resource, instanceId, videoId, startPaused = true, shouldCommit = { context.isActive })
-                    } ?: return@launch
+                    } ?: return@launch retryMissedPreload(attempt)
                 if (!allowed() || !hasCurrentTarget() || player.currentPlaybackInstanceId != instanceId) {
                     player.cancelNext()
                     return@launch
@@ -199,10 +207,34 @@ internal class DesktopQueueTransitions(
                 preloadSong = next
                 preloadResource = resource
                 preloadToken = token
-                if (!gapless && Settings.shared.crossfadeEnabled && fadeDurationMs > 0L) {
-                    crossfadeJob = launch { crossfade(next, resource, token, fadeDurationMs) }
+                if (preloadFadeMs > 0L) {
+                    crossfadeJob = launch { crossfade(next, resource, token, preloadFadeMs) }
                 }
             }
+    }
+
+    /** Turtle: the next track is prepared early (HOOKS.md #16), so a crossfade setting changed after that still applies. */
+    private fun updateFade(fadeMs: Long) {
+        if (isCrossfading || fadeMs == preloadFadeMs) return
+        preloadFadeMs = fadeMs
+        val song = preloadSong ?: return
+        val resource = preloadResource ?: return
+        val token = preloadToken ?: return
+        crossfadeJob?.cancel()
+        player.setCrossfadeSampling(null)
+        crossfadeJob = if (fadeMs > 0L) scope.launch { crossfade(song, resource, token, fadeMs) } else null
+    }
+
+    /**
+     * Turtle: a next track that could not be fetched or opened gets one more try once the current song is playing
+     * online (HOOKS.md #16). [nearEnd] makes that try on a later position; [cancel] ends the wait.
+     */
+    private suspend fun retryMissedPreload(attempt: Pair<Long, Long>) {
+        if (missedPreload == attempt) return
+        missedPreload = attempt
+        delay(PRELOAD_RETRY_DELAY_MS)
+        combine(PlaybackNetworkStateStore.state, player.isPlaying) { network, playing -> network.connected && playing }.first { it }
+        if (attemptedPreload == attempt) attemptedPreload = null
     }
 
     private suspend fun crossfade(
@@ -232,6 +264,9 @@ internal class DesktopQueueTransitions(
         }
         val startPosition = player.currentPosition.value
         val clock = DesktopCrossfadeClock(startPosition, fadeDurationMs)
+
+        // Turtle: the fade goes no further than the next song has really played, so one that stalls doesn't fade to silence (HOOKS.md #97).
+        val incomingClock = DesktopCrossfadeClock(player.nextPlaybackPositionMs, fadeDurationMs)
         var progress = 0f
         while (progress < 1f) {
             if (!allowed() || !hasCurrentTarget() || !player.isPreloadedNextActive(token) || player.nextPlayerFailed) {
@@ -240,7 +275,10 @@ internal class DesktopQueueTransitions(
             }
             val sampledPosition = player.currentPosition.value
             val sampledPlaying = player.isPlaying.value
-            progress = maxOf(progress, clock.sample(sampledPosition, player.playbackSpeed.value, sampledPlaying, pendingEof))
+            val speed = player.playbackSpeed.value
+            val outgoing = clock.sample(sampledPosition, speed, sampledPlaying, pendingEof)
+            val incoming = incomingClock.sample(player.nextPlaybackPositionMs, speed, playing = true, ended = pendingEof)
+            progress = maxOf(progress, minOf(outgoing, incoming))
             if (sampledPlaying || pendingEof) {
                 val (outgoingGain, incomingGain) = playbackCrossfadeGains(progress)
                 player.setTransitionVolume(outgoingGain * 100f)

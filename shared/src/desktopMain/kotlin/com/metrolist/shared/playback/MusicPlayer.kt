@@ -186,6 +186,10 @@ class MusicPlayer(
     val nextPlayerFailed: Boolean
         get() = synchronized(playerLock) { reportedNextPlayerFailure || nextPlayer == null || nextPlayer?.hasFailed == true }
 
+    /** Turtle: how far the next song has really played, for the crossfade (HOOKS.md #97). */
+    val nextPlaybackPositionMs: Long
+        get() = synchronized(playerLock) { nextPlayer?.getCurrentPosition() ?: 0L }
+
     @Volatile private var controllerClock: DeviceConnectControllerClock? = null
 
     private val _currentSong = MutableStateFlow<SongItem?>(null)
@@ -946,6 +950,10 @@ class MusicPlayer(
         )
         playbackPlayer.seekTo(position)
     }
+
+    /** Turtle: gives up on a seek that every fresh stream refused too, so the song can go on from where it was (#98). */
+    fun abandonRefusedSeek(playbackInstanceId: Long): Boolean =
+        synchronized(playerLock) { currentPlaybackInstanceId == playbackInstanceId && audioPlayer.abandonRefusedSeek() }
 
     fun finishInterruptedPlayback(
         playbackInstanceId: Long,
@@ -1869,6 +1877,8 @@ class MusicPlayer(
                         ?: DEFAULT_HTTP_RANGE_CHUNK_BYTES
                 ).coerceIn(1L, HTTP_AUDIO_READ_AHEAD_CHUNK_BYTES).toInt(),
             prefetchAhead = true,
+            // Turtle: as on Android, one background range at a time and only while the player waits for nothing (#15).
+            targetRequestDurationMs = 2_000L,
             cacheCapture = playbackCacheCapture(this),
         )
     }

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.ShellTv
@@ -139,9 +142,14 @@ internal fun Swatch(p: ShellPalette, selected: Boolean, onClick: () -> Unit) {
                 if (selected) Glyph(Glyphs.Check, if (p.dynamic) Color.White else k.onAccent, 12.dp)
             }
         }
-        Text(
-            name, style = Shell.type.bodySmall.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (selected) c.ink else c.ink2, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        // Large text gets two lines, and every card the room for them, so a row's cards stay the same height.
+        val density = LocalDensity.current
+        val lines = if (density.fontScale > 1f) 2 else 1
+        val style = Shell.type.bodySmall
+        FittedText(
+            name, style = style.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (selected) c.ink else c.ink2, maxLines = lines,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).then(if (lines > 1) Modifier.heightIn(min = with(density) { style.lineHeight.toDp() } * lines) else Modifier),
         )
     }
 }

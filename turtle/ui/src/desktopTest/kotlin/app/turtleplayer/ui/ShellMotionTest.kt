@@ -21,6 +21,7 @@ class ShellMotionTest {
         assertIs<SnapSpec<*>>(ShellMotion.emphasized<Float>())
         assertIs<SnapSpec<*>>(ShellMotion.spring<Float>(40))
         assertIs<SnapSpec<*>>(ShellMotion.exit<Float>())
+        assertIs<SnapSpec<*>>(ShellMotion.timed<Float>(600))
     }
 
     @Test

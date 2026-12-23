@@ -171,6 +171,9 @@ class TurtleSearchTest {
         val onlineAllBlocked = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { emptyList() })
         val nothing = assertNotNull(onlineAllBlocked.rerank("bohemian rhapsody", page), "search fell back to the unfiltered page")
         assertTrue(nothing.summaries.flatMap { it.items }.isEmpty(), "unfiltered results came back: $nothing")
+        assertEquals("bohemian rhapsody", SearchBlocks.emptied.value, "Search is not told that blocks emptied this page")
+        search().rerank("bohemian rhapsody", page)
+        assertEquals(null, SearchBlocks.emptied.value)
 
         // Block lists failing leaves the results as they are, as everywhere else Turtle applies them.
         val broken = TurtleSearch(library, InMemoryPlayEventStore(), cache, blocked = { error("settings not ready") })

@@ -17,9 +17,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.theme.Shell
@@ -85,7 +84,7 @@ internal fun ExploreSeeAllPage(
                 Spacer(Modifier.height(8.dp))
                 IndexLabel(labels.exploreIndex)
                 Spacer(Modifier.height(6.dp))
-                Text(title, style = Shell.type.display, color = c.ink, modifier = Modifier.semantics { heading() })
+                FittedText(title, style = Shell.type.display, color = c.ink, heading = true)
                 Spacer(Modifier.height(6.dp))
                 Text(count, style = Shell.type.body, color = c.ink2)
                 if (popular) {

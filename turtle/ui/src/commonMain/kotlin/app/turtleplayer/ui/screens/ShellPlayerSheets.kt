@@ -2,15 +2,15 @@ package app.turtleplayer.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
@@ -30,6 +31,10 @@ import app.turtleplayer.ui.generated.resources.shell_col_move_up
 import app.turtleplayer.ui.generated.resources.shell_np_queue_clear
 import app.turtleplayer.ui.generated.resources.shell_np_queue_cleared
 import app.turtleplayer.ui.generated.resources.shell_np_queue_removed
+import app.turtleplayer.ui.generated.resources.shell_session_pause
+import app.turtleplayer.ui.generated.resources.shell_session_pause_done
+import app.turtleplayer.ui.generated.resources.shell_session_pause_on
+import app.turtleplayer.ui.generated.resources.shell_session_resume_done
 import app.turtleplayer.ui.generated.resources.shell_undo
 import app.turtleplayer.ui.theme.ShellPlatform
 import kotlinx.coroutines.delay
@@ -128,6 +133,7 @@ import app.turtleplayer.ui.generated.resources.shell_np_sleep_timer
 import app.turtleplayer.ui.generated.resources.shell_np_never_song
 import app.turtleplayer.ui.generated.resources.shell_np_never_song_done
 import app.turtleplayer.ui.generated.resources.shell_np_never_artist_done
+import app.turtleplayer.ui.generated.resources.shell_np_never_failed
 import app.turtleplayer.ui.generated.resources.shell_np_play_again_next
 import app.turtleplayer.ui.generated.resources.shell_np_queue_plays_next
 import app.turtleplayer.ui.generated.resources.shell_np_queue_edit_failed
@@ -159,6 +165,8 @@ import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.metrolist.shared.generated.resources.Res as SharedRes
+import com.metrolist.shared.generated.resources.close
 
 /**
  * What Shell's own player surfaces (lyrics, queue, more, sleep timer) need from the platform, so the
@@ -284,7 +292,13 @@ internal fun ShellQueueList(
     LazyColumn(modifier, state = listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val now = queue.getOrNull(current)
         if (now != null) {
-            item(key = "now-label") { IndexLabel(stringResource(Res.string.shell_np_now_playing), Modifier.padding(vertical = 8.dp)) }
+            item(key = "now-label") {
+                // In this item and not one of its own: the list holds on to its first item, so a new one above it would open out of view.
+                Column {
+                    LearnPausedNote()
+                    IndexLabel(stringResource(Res.string.shell_np_now_playing), Modifier.padding(vertical = 8.dp))
+                }
+            }
             item(key = "now-$current") { QueueRow(now, playing = true, isPlaying = state.isPlaying, onClick = controller::togglePlayPause, onRemove = null) }
         }
         item(key = "next-label") {
@@ -439,7 +453,7 @@ internal fun QueueMenuItem(glyph: ImageVector, label: String, onClick: () -> Uni
  * past a third of its width, the row slides away. Short of that it springs back.
  */
 @Composable
-private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     if (!enabled) {
         Box(modifier) { content() }
         return
@@ -462,10 +476,10 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: M
             },
     ) {
         if (offset.value != 0f) {
-            Glyph(Glyphs.Close, c.ink, 16.dp, Modifier.align(if (offset.value > 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 20.dp))
+            Glyph(Glyphs.Close, c.ink, 16.dp, Modifier.align(if (offset.value > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight).padding(horizontal = 20.dp))
         }
         Box(
-            Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }.pointerInput(Unit) {
+            Modifier.absoluteOffset { IntOffset(offset.value.roundToInt(), 0) }.pointerInput(Unit) {
                 // A tick when the row first passes the point where letting go removes it.
                 var armed = false
                 detectHorizontalDragGestures(
@@ -473,7 +487,7 @@ private fun SwipeToRemove(enabled: Boolean, onRemove: () -> Boolean, modifier: M
                         scope.launch {
                             val dx = offset.value
                             if (abs(dx) > width * SWIPE_THRESHOLD) {
-                                offset.animateTo(if (dx > 0) width.toFloat() else -width.toFloat(), tween(ShellMotion.EXIT_MS, easing = ShellMotion.Exit))
+                                offset.animateTo(if (dx > 0) width.toFloat() else -width.toFloat(), ShellMotion.exit())
                                 if (!onRemove()) offset.animateTo(0f, ShellMotion.spring())
                             } else {
                                 offset.animateTo(0f, ShellMotion.spring())
@@ -516,6 +530,7 @@ internal fun ShellMoreActions(
     val queuedText = stringResource(Res.string.shell_np_queued)
     val queuedNextText = stringResource(Res.string.shell_np_queued_next)
     val neverSongText = stringResource(Res.string.shell_np_never_song_done)
+    val neverFailedText = stringResource(Res.string.shell_np_never_failed)
     fun confirmQueued(message: String, next: Boolean, before: List<SongItem>) {
         val editor = services.queueEditor
         if (editor == null) {
@@ -590,6 +605,13 @@ internal fun ShellMoreActions(
             ShellLearn.stop(LearnTarget.Song(song), learnTexts)
         }
     }
+    // The same, for whatever plays next: "Pause listening history" from Settings, one tap away. The queue says while it is on.
+    val savingPaused = ShellLearnPause.on
+    val pauseDone = stringResource(if (savingPaused) Res.string.shell_session_resume_done else Res.string.shell_session_pause_done)
+    ActionRow(Glyphs.History, stringResource(if (savingPaused) Res.string.shell_session_pause_on else Res.string.shell_session_pause), accent = savingPaused) {
+        onDone()
+        ShellLearnPause.set(!savingPaused, pauseDone, undoText)
+    }
     // Spicetify's Trash Bin, built in: a hard block that holds everywhere (radio, mixes, search), unlike "less like this".
     // Undo puts back only what this tap changed (a like it removed, a block it added, a Turtle mark it
     // made), then the song.
@@ -597,17 +619,16 @@ internal fun ShellMoreActions(
         onDone()
         val likes = com.metrolist.shared.state.SongLikeState
         val wasLiked = likes.isLiked(song.id)
-        val wasCurrent = controller.state.value.currentSong?.id == song.id
-        val wasMarked = app.turtleplayer.bridge.TurtleBridge.isMarked(song)
         val disliked = likes.dislike(song)
-        ShellActions.lessLikeThis(controller, song)
+        val blocked = likes.isDisliked(song.id)
+        val action = ShellActions.lessLikeThis(controller, song, blocked)
+        // The block is what keeps the song away for good. If upstream refused it, don't say it did.
+        if (!blocked) return@ActionRow ShellSnackbar.show(neverFailedText)
         ShellSnackbar.show(neverSongText, undoText, onAction = {
-            // Unblocked before the replay: the platforms filter blocked songs out of play().
-            if (disliked) {
-                likes.removeDislike(song.id)
-                if (wasLiked) likes.addLike(song)
-            }
-            ShellActions.undoLessLikeThis(controller, song, returnTo = wasCurrent, takeBackMark = !wasMarked)
+            // Unblocked before the replay: the platforms filter blocked songs out of play(). The like only
+            // comes back with the dislike that took it, not when the listener has changed either since.
+            if (disliked && likes.removeDislike(song.id) && wasLiked) likes.addLike(song)
+            ShellActions.undoLessLikeThis(action)
         })
     }
     song.artists.firstOrNull()?.takeIf { !it.id.isNullOrBlank() }?.let { artist ->
@@ -617,13 +638,13 @@ internal fun ShellMoreActions(
             val blocked = com.metrolist.shared.settings.BlockedContent
             val artistId = artist.id.orEmpty()
             val wasBlocked = blocked.isArtistBlocked(artistId)
-            val wasCurrent = controller.state.value.currentSong?.id == song.id
-            val wasMarked = app.turtleplayer.bridge.TurtleBridge.isMarked(song)
             blocked.blockArtist(artist)
-            ShellActions.lessLikeThis(controller, song)
+            val nowBlocked = blocked.isArtistBlocked(artistId)
+            val action = ShellActions.lessLikeThis(controller, song, nowBlocked)
+            if (!nowBlocked) return@ActionRow ShellSnackbar.show(neverFailedText)
             ShellSnackbar.show(neverArtistText, undoText, onAction = {
                 if (!wasBlocked) blocked.unblockArtist(artistId)
-                ShellActions.undoLessLikeThis(controller, song, returnTo = wasCurrent, takeBackMark = !wasMarked)
+                ShellActions.undoLessLikeThis(action)
             })
         }
     }
@@ -724,18 +745,18 @@ private fun ActionRow(glyph: ImageVector?, label: String, accent: Boolean = fals
         else -> c.ink
     }
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(8.dp)).background(bg).hoverable(source)
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(8.dp)).background(bg).hoverable(source)
             .then(if (enabled) Modifier.shellPressable(onClick, label = label, selected = selected) else Modifier)
             // The label replaces the row's text for screen readers, so the trailing status is said as its state.
             .then(if (enabled && trailing != null) Modifier.semantics { stateDescription = trailing } else Modifier)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyph != null) {
             Glyph(glyph, tint, 22.dp)
             Spacer(Modifier.width(16.dp))
         }
-        Text(label, style = Shell.type.body, color = tint, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = Shell.type.body, color = tint, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (trailing != null) IndexLabel(trailing, color = c.accent)
     }
 }
@@ -748,10 +769,12 @@ private fun ActionRow(glyph: ImageVector?, label: String, accent: Boolean = fals
 internal fun BoxScope.ShellBottomSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val c = Shell.colors
     if (visible) com.metrolist.shared.ui.navigation.NavigationBackHandler(enabled = true) { onDismiss() }
+    val close = stringResource(SharedRes.string.close)
     AnimatedVisibility(visible, enter = fadeIn(ShellMotion.emphasized()), exit = fadeOut(ShellMotion.exit()), modifier = Modifier.matchParentSize()) {
         Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .semantics { contentDescription = close },
         )
     }
     AnimatedVisibility(

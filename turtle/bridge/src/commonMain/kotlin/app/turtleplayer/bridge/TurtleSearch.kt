@@ -29,8 +29,24 @@ import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.settings.BlockedContent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The last online search whose every result the listener's own blocks took out, so Search can say that
+ * instead of "no results": the page upstream gets back is empty either way.
+ */
+object SearchBlocks {
+    private val query = MutableStateFlow<String?>(null)
+    val emptied: StateFlow<String?> = query.asStateFlow()
+
+    internal fun landed(query: String, emptied: Boolean) {
+        this.query.value = query.takeIf { emptied }
+    }
+}
 
 /**
  * Re-ranks upstream's search summary with our engine: YouTube's results plus the user's library,
@@ -63,6 +79,7 @@ class TurtleSearch(
         // top result, and again on the way out, which is what catches the songs the local stage takes
         // from the library index and the song cache rather than from this page.
         val visible = withoutBlocked(page)
+        if (page.summaries.any { it.items.isNotEmpty() }) SearchBlocks.landed(query, emptied = visible.summaries.isEmpty())
         val items = visible.summaries.flatMap { it.items }
         val songs = items.filterIsInstance<SongItem>().distinctBy { it.id }
         val artists = items.filterIsInstance<ArtistItem>().distinctBy { it.id }

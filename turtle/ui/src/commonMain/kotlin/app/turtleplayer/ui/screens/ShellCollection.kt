@@ -5,7 +5,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -99,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.turtleplayer.bridge.TurtleBridge
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.CheckGlyph
 import app.turtleplayer.ui.components.Equalizer
@@ -230,8 +230,8 @@ private val AlbumSortOptions =
 
 /** Line glyphs this page needs beyond the shared set, drawn in the same style as [Glyphs]. */
 private object CollectionGlyphs {
-    private fun line(name: String, path: String, stroke: Float = 1.8f): ImageVector =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+    private fun line(name: String, path: String, stroke: Float = 1.8f, autoMirror: Boolean = false): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = autoMirror).apply {
             addPath(
                 pathData = addPathNodes(path),
                 fill = null,
@@ -242,7 +242,7 @@ private object CollectionGlyphs {
             )
         }.build()
 
-    val ChevronLeft = line("chevron_left", "M15 5l-7 7 7 7", stroke = 2.2f)
+    val ChevronLeft = line("chevron_left", "M15 5l-7 7 7 7", stroke = 2.2f, autoMirror = true)
     val Edit = line("edit", "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4")
     val AddSong = line("add_song", "M3 6h12M3 11h12M3 16h7M17.5 13v8M13.5 17h8", stroke = 2f)
     val Clock = line("clock", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2")
@@ -1148,7 +1148,7 @@ internal fun CollectionHeader(
                 Spacer(Modifier.width(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel(kind, color = c.ink)
-                    Text(title, style = titleStyle(title, desktop = true, tv = tv), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    FittedText(title, style = titleStyle(title, desktop = true, tv = tv), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     description?.invoke()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         byline?.invoke()
@@ -1168,7 +1168,7 @@ internal fun CollectionHeader(
             }
             Spacer(Modifier.height(20.dp))
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, style = titleStyle(title, desktop = false), color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                FittedText(title, style = titleStyle(title, desktop = false), color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 description?.invoke()
                 byline?.invoke()
                 if (meta.isNotBlank()) Text(meta, style = Shell.type.bodySmall, color = c.ink2)
@@ -1260,7 +1260,7 @@ private fun FavoriteButton(saved: Boolean, onClick: () -> Unit, labelOverride: S
     val c = Shell.colors
     val label = labelOverride ?: stringResource(if (saved) Res.string.shell_col_saved else Res.string.shell_col_save)
     Box(Modifier.size(48.dp).shellPressable(onClick, label = label, focusShape = CircleShape), contentAlignment = Alignment.Center) {
-        Crossfade(saved, animationSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized)) { isSaved ->
+        Crossfade(saved, animationSpec = ShellMotion.emphasized()) { isSaved ->
             if (isSaved) {
                 Box(Modifier.size(26.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) { CheckGlyph(c.onAccent, 15.dp) }
             } else {

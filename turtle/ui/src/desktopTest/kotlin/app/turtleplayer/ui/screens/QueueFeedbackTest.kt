@@ -82,23 +82,4 @@ class QueueFeedbackTest {
         val after = queued(0, song("a"), song("c"), song("a"))
         assertEquals(2, addedQueueIndex(after, "a", next = false, before))
     }
-
-    @Test
-    fun undoReturnsToTheNearestEarlierCopy() {
-        // a, b, a, x (playing): the skip moved past the second a.
-        val s = queued(3, song("a"), song("b"), song("a"), song("x"))
-        assertEquals(2, returnIndex(s, "a"))
-        assertEquals(1, returnIndex(s, "b"))
-    }
-
-    @Test
-    fun undoStaysWhenTheSongIsStillPlaying() {
-        assertNull(returnIndex(queued(1, song("a"), song("b"), song("c")), "b"))
-    }
-
-    @Test
-    fun undoDoesNotJumpForwardToALaterCopy() {
-        assertNull(returnIndex(queued(0, song("x"), song("a")), "a"))
-        assertNull(returnIndex(PlaybackUiState(), "a"))
-    }
 }

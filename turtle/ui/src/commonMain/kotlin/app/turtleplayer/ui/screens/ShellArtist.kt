@@ -58,14 +58,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.bridge.InfinitySeed
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
@@ -428,7 +431,7 @@ private fun ArtistHero(slot: ArtistPageSlot, artist: ArtistItem, placeholder: Bo
             val base = if (desktop) 88.sp else 48.sp
             val long = name.length > (if (desktop) 22 else 13)
             val size = if (long) base * 0.7f else base
-            Text(
+            FittedText(
                 name,
                 style = Shell.type.display.copy(fontSize = size, lineHeight = size * 1.02f),
                 color = c.ink,
@@ -466,7 +469,8 @@ private fun ArtistTopBar(slot: ArtistPageSlot, artist: ArtistItem, state: LazyLi
     ) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val back = slot.onBackClick
-            if (back != null) ArtistBarButton(Glyphs.ChevronDown, 90f, stringResource(Res.string.shell_artist_back), back) { progress }
+            val toStart = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
+            if (back != null) ArtistBarButton(Glyphs.ChevronDown, toStart, stringResource(Res.string.shell_artist_back), back) { progress }
             Text(
                 artist.displayTitle,
                 style = Shell.type.title.copy(fontSize = 17.sp, lineHeight = 22.sp),
@@ -639,9 +643,9 @@ private fun ArtistFollowPill(subscribed: Boolean, successCount: Int, onClick: ()
     val label = stringResource(if (subscribed) Res.string.shell_artist_following else Res.string.shell_artist_follow)
     Box(
         Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }
-            .height(32.dp).clip(CircleShape).background(bg).border(1.dp, edge, CircleShape)
+            .heightIn(min = 32.dp).clip(CircleShape).background(bg).border(1.dp, edge, CircleShape)
             .shellPressable(onClick, label = label, focusShape = CircleShape)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
@@ -655,8 +659,8 @@ private fun ArtistRadioButton(onClick: () -> Unit, labeled: Boolean) {
     val label = stringResource(Res.string.shell_artist_radio)
     if (labeled) {
         Row(
-            Modifier.height(32.dp).clip(CircleShape).background(c.surface2).shellPressable(onClick, label = label, focusShape = CircleShape)
-                .padding(start = 10.dp, end = 14.dp),
+            Modifier.heightIn(min = 32.dp).clip(CircleShape).background(c.surface2).shellPressable(onClick, label = label, focusShape = CircleShape)
+                .padding(start = 10.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Glyph(Glyphs.Radio, c.ink, 18.dp)

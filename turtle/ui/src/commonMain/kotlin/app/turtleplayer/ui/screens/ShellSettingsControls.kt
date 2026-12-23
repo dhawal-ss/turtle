@@ -61,6 +61,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -74,9 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.rememberHover
@@ -151,6 +154,12 @@ internal fun sliderKeyTarget(key: Key, value: Float, range: ClosedFloatingPointR
     return target.coerceIn(range.start, range.endInclusive)
 }
 
+private fun mirroredKey(key: Key): Key = when (key) {
+    Key.DirectionRight -> Key.DirectionLeft
+    Key.DirectionLeft -> Key.DirectionRight
+    else -> key
+}
+
 /**
  * Shell's slider: a thin track that fills lime, a knob that grows while dragging or hovered. [onChange]
  * follows the finger; [onCommit] runs once on release or tap, so heavy settings apply once. It takes
@@ -174,6 +183,12 @@ internal fun ShellSlider(
         if (steps <= 0) return clamped
         val step = span / (steps + 1)
         return (range.start + ((clamped - range.start) / step).roundToInt() * step).coerceIn(range.start, range.endInclusive)
+    }
+    // Right-to-left layouts fill the track from the right, so taps, drags and the arrow keys mirror with it.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    fun valueAt(x: Float, width: Int): Float {
+        val part = x / width.coerceAtLeast(1)
+        return snap(range.start + (if (rtl) 1f - part else part) * span)
     }
     val latest by rememberUpdatedState(value)
     val emit by rememberUpdatedState(onChange)
@@ -203,7 +218,7 @@ internal fun ShellSlider(
                     Modifier
                         .onKeyEvent { e ->
                             if (e.type != KeyEventType.KeyDown) false
-                            else sliderKeyTarget(e.key, latest, range, steps)?.let { target ->
+                            else sliderKeyTarget(if (rtl) mirroredKey(e.key) else e.key, latest, range, steps)?.let { target ->
                                 val v = snap(target)
                                 emit(v)
                                 commit(v)
@@ -211,19 +226,19 @@ internal fun ShellSlider(
                             } ?: false
                         }
                         .focusable(interactionSource = source)
-                        .pointerInput(range, steps) {
+                        .pointerInput(range, steps, rtl) {
                             detectTapGestures { o ->
-                                val v = snap(range.start + o.x / size.width.coerceAtLeast(1) * span)
+                                val v = valueAt(o.x, size.width)
                                 haptics.perform(HapticEvent.PRESS)
                                 emit(v)
                                 commit(v)
                             }
                         }
-                        .pointerInput(range, steps) {
+                        .pointerInput(range, steps, rtl) {
                             detectHorizontalDragGestures(
                                 onDragStart = { o ->
                                     dragging = true
-                                    emit(snap(range.start + o.x / size.width.coerceAtLeast(1) * span))
+                                    emit(valueAt(o.x, size.width))
                                 },
                                 onDragEnd = {
                                     dragging = false
@@ -235,7 +250,7 @@ internal fun ShellSlider(
                                 },
                             ) { change, _ ->
                                 change.consume()
-                                val v = snap(range.start + change.position.x / size.width.coerceAtLeast(1) * span)
+                                val v = valueAt(change.position.x, size.width)
                                 if (v != latest && steps in 1..40) haptics.perform(HapticEvent.SEGMENT_TICK)
                                 emit(v)
                             }
@@ -342,7 +357,7 @@ internal fun ShellSettingsTopBar(
 internal fun ShellSettingsLargeTitle(title: String, subtitle: String? = null) {
     val c = Shell.colors
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp)) {
-        Text(title, style = Shell.type.display, color = c.ink)
+        FittedText(title, style = Shell.type.display, color = c.ink)
         if (!subtitle.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(subtitle, style = Shell.type.bodySmall, color = c.ink2)

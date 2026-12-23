@@ -40,6 +40,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +62,15 @@ import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.components.tvStartFocus
 import app.turtleplayer.ui.generated.resources.Res
+import app.turtleplayer.ui.generated.resources.shell_inf_cancel
+import app.turtleplayer.ui.generated.resources.shell_inf_none_picked_new
+import app.turtleplayer.ui.generated.resources.shell_inf_opening
+import app.turtleplayer.ui.generated.resources.shell_inf_problem_pick
+import app.turtleplayer.ui.generated.resources.shell_inf_problem_refused
+import app.turtleplayer.ui.generated.resources.shell_inf_problem_songs
+import app.turtleplayer.ui.generated.resources.shell_inf_steer_added
+import app.turtleplayer.ui.generated.resources.shell_inf_steer_kept
+import app.turtleplayer.ui.generated.resources.shell_inf_try_again
 import app.turtleplayer.ui.generated.resources.shell_inf_seed_drop
 import app.turtleplayer.ui.generated.resources.shell_inf_seed_failed
 import app.turtleplayer.ui.generated.resources.shell_inf_seed_from
@@ -80,6 +92,7 @@ import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
@@ -87,10 +100,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import app.turtleplayer.ui.generated.resources.shell_inf_sheet_title
@@ -171,45 +183,111 @@ internal object ShellInfinity {
     /** Composed hosts; only the first one shows the sheet, so it never opens twice. */
     internal val hosts = mutableStateListOf<Any>()
 
-    /** True from a Play tap until the mix's opening songs are in the player's queue; repeat taps are ignored meanwhile. */
+    /** True from a Play tap until the mix's opening songs are playing; the same tap again is ignored meanwhile. */
     var opening by mutableStateOf(false)
         private set
 
+    /** Why the last start without a seed played nothing, for the sheet to say; null once the listener acts on it. */
+    var problem by mutableStateOf<InfinityProblem?>(null)
+
     /**
-     * Starts a fresh mix and keeps it going. [onEmpty] runs when our engine has nothing to play. The
-     * mix's opening songs play at once; the rest of its first batch is built behind them. With a
-     * [seed], the mix starts from it, and [onEmpty] is ignored: quick picks would hide the seed.
+     * Songs Home shows that can be played, newest first known: what a mix with nothing picked and no
+     * listening to go on starts from. Never used in place of a seed or of picks the listener made.
+     */
+    var starters: List<SongItem> by mutableStateOf(emptyList())
+
+    // The start under way and what it starts from, so another choice replaces it.
+    private var openJob: Job? = null
+    private var openSeed: InfinitySeed? = null
+
+    /**
+     * Starts a fresh mix and keeps it going. The mix's opening songs play at once; the rest of its first
+     * batch is built behind them. What is playing now goes on until the player has the new queue.
+     *
+     * Every start ends in music or in something the listener can see, whichever screen asked and
+     * whether or not it is still there: without a [seed] the sheet opens (or stays) and says what to
+     * do; with one, [onNothing] runs.
      */
     fun play(
         controller: PlaybackController,
         mixTitle: String,
-        onEmpty: (suspend () -> List<SongItem>)? = null,
-        onNothing: () -> Unit = {},
         seed: InfinitySeed? = null,
+        onNothing: () -> Unit = {},
+    ) = open(controller, mixTitle, seed, onNothing) {}
+
+    /** Stops a start that has not played anything yet. */
+    fun cancelOpening() {
+        openJob?.cancel()
+        openJob = null
+        opening = false
+    }
+
+    private fun open(
+        controller: PlaybackController,
+        mixTitle: String,
+        seed: InfinitySeed?,
+        onNothing: () -> Unit,
+        prepare: suspend () -> Unit,
     ) {
-        if (opening) return
+        if (opening) {
+            if (seed?.kind == openSeed?.kind && seed?.title == openSeed?.title) return
+            openJob?.cancel()
+        }
         opening = true
-        scope.launch {
+        openSeed = seed
+        problem = null
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                prepare()
+                val before = controller.state.value
                 var fromEngine = true
                 val head = TurtleBridge.infinityMix(seed).ifEmpty {
                     fromEngine = false
-                    if (seed != null) emptyList() else onEmpty?.invoke().orEmpty()
+                    if (seed != null || TurtleBridge.infinity.value.genres.isNotEmpty()) emptyList() else starters.shuffled()
                 }
-                if (head.isEmpty()) return@launch onNothing()
+                if (startedElsewhere(before, controller.state.value)) {
+                    // The listener chose something else while the mix was being built: theirs wins.
+                    if (fromEngine) TurtleBridge.infinityAbandonResume()
+                    return@launch
+                }
+                if (head.isEmpty()) {
+                    val problem = if (TurtleBridge.infinity.value.genres.isEmpty()) InfinityProblem.NOTHING_TO_GO_ON else InfinityProblem.NO_SONGS
+                    return@launch if (seed != null) onNothing() else explain(problem)
+                }
+                if (!fromEngine) TurtleBridge.infinityOpenWith(head)
+                val mark = ShellQueue.mark()
                 ShellQueue.play(controller, head, mixTitle)
-                // Appending before the queue lands would add to the old one (Android starts it asynchronously).
-                ShellQueue.landed(controller, head.first().id)
+                // Only a queue seen playing is the mix; the player may refuse it (Android starts it asynchronously).
+                if (!ShellQueue.started(controller, head, START_MS)) {
+                    if (ShellQueue.activeTitle(controller.state.value) != mixTitle) {
+                        ShellQueue.rollBack(mark)
+                        TurtleBridge.infinityAbandonResume()
+                    }
+                    return@launch if (startedElsewhere(before, controller.state.value)) Unit else if (seed != null) onNothing() else explain(InfinityProblem.REFUSED)
+                }
+                fills.reset(if (fromEngine) head.map { it.id } else emptyList())
                 watch(controller, mixTitle)
+                // Playing now: storing the anchor must not hold the controls on "Starting".
+                if (openJob === job) opening = false
+                if (seed == null) sheetOpen = false
                 // The player restores its queue after a relaunch; this lets [resumeOnce] know it is the mix.
                 runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, head.first().id) }
-                opening = false
-                // Quick picks are a whole queue already; only the engine's opening needs its rest.
-                if (fromEngine) fills.fill(controller, TurtleBridge.infinityRestAfter(head.size), head.mapTo(HashSet()) { it.id })
+                // Another start took over meanwhile; the rest of this batch is not its.
+                if (openJob !== job) return@launch
+                fills.fill(controller, TurtleBridge.infinityRestAfter(head.size), head.mapTo(HashSet()) { it.id })
             } finally {
-                opening = false
+                // A start that replaced this one, or a cancel, has already spoken for the flag.
+                if (openJob === job) opening = false
             }
         }
+        openJob = job
+        job.start()
+    }
+
+    private fun explain(what: InfinityProblem) {
+        problem = what
+        sheetOpen = true
     }
 
     /**
@@ -232,6 +310,7 @@ internal object ShellInfinity {
                     TurtleBridge.infinityAbandonResume()
                     return@launch
                 }
+                fills.reset(restored.ids)
                 watch(controller, mixTitle)
                 resumed = true
             } finally {
@@ -251,41 +330,58 @@ internal object ShellInfinity {
             // Let the opening queue land before judging how much is left.
             delay(SETTLE_MS)
             controller.state
-                .map { s -> Triple(ShellQueue.activeTitle(s) == mixTitle, s.queue.size, s.currentQueueIndex) }
+                .map { s -> Triple(ShellQueue.activeTitle(s) == mixTitle, s.queue, s.currentQueueIndex) }
                 .distinctUntilChanged()
-                .collect { (active, size, index) ->
+                .collect { (active, queue, index) ->
                     if (!active) {
                         title = null
+                        fills.reset()
                         // A mix the listener left is not picked up again after a relaunch.
                         scope.launch { runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, "") } }
                         watcher?.cancel()
                         return@collect
                     }
-                    if (size - index - 1 < REFILL_AT) fills.fillIfIdle(controller, BATCH)
+                    fills.seen(queue.map { it.id })
+                    // Beside the collector, so a slow top-up never hides a queue change from it.
+                    if (queue.size - index - 1 < REFILL_AT) launch { fills.fillIfIdle(controller, BATCH) }
                 }
         }
     }
 
     /**
-     * After the dial or the picks change: drops the mix songs after the next two and refills them
-     * with the new blend, so steering is heard within a song. Songs the listener added stay (the
-     * bridge decides which go). Returns false when no mix is playing.
+     * After the dial or the picks change: swaps the mix songs after the next two for ones picked with
+     * the new blend, so steering is heard within a song. The old ones go only once the new ones are
+     * queued, and songs the listener added stay. [onDone] gets how it went; one that changed nothing
+     * is also said in a snackbar, unless [quiet]. Returns false when no mix is playing.
      */
-    fun resteer(controller: PlaybackController): Boolean {
+    fun resteer(controller: PlaybackController, quiet: Boolean = false, onDone: (InfinitySteer) -> Unit = {}): Boolean {
         if (!isActive(controller)) return false
-        scope.launch { fills.resteer(controller, BATCH) }
+        scope.launch {
+            val how = fills.resteer(controller, BATCH)
+            when (how) {
+                InfinitySteer.KEPT -> if (!quiet) ShellSnackbar.show(getString(Res.string.shell_inf_steer_kept))
+                InfinitySteer.ADDED -> if (!quiet) ShellSnackbar.show(getString(Res.string.shell_inf_steer_added))
+                InfinitySteer.REMIXED, InfinitySteer.SUPERSEDED -> Unit
+            }
+            onDone(how)
+        }
         return true
     }
+
+    /** Call before saving a setting that a [resteer] follows: songs still being gathered for the old one are dropped, so the save need not wait for them. */
+    fun settingChanging() = fills.supersede()
 
     /**
      * A new mix started from [seed] (a song, artist, playlist, album, mood phrase or category). It never
      * opens the picker first; [onNothing] runs when nothing could be built from the seed.
      */
-    fun playFrom(controller: PlaybackController, seed: InfinitySeed, mixTitle: String, onNothing: () -> Unit = {}) =
-        play(controller, mixTitle, onNothing = onNothing, seed = seed)
+    fun playFrom(controller: PlaybackController, seed: InfinitySeed, mixTitle: String, onNothing: () -> Unit) =
+        play(controller, mixTitle, seed, onNothing)
 
     /** Back to the whole mix: the playing mix stops following its seed, and Up Next re-mixes at once. */
     fun dropSeed(controller: PlaybackController) {
+        // Whatever is being gathered still follows the seed, and the bridge waits for it.
+        fills.supersede()
         scope.launch {
             TurtleBridge.infinityDropSeed()
             resteer(controller)
@@ -300,9 +396,12 @@ internal object ShellInfinity {
         playing: Boolean,
         categories: List<InfinityCategory> = emptyList(),
     ) {
+        if (!playing) return open(controller, mixTitle, null, {}) { TurtleBridge.setInfinityGenres(genres, categories) }
+        // Whatever is being gathered is for the old picks, and the bridge waits for it.
+        fills.supersede()
         scope.launch {
             TurtleBridge.setInfinityGenres(genres, categories)
-            if (!playing || !resteer(controller)) play(controller, mixTitle)
+            if (!resteer(controller)) play(controller, mixTitle)
         }
     }
 
@@ -318,60 +417,31 @@ internal object ShellInfinity {
     // turtle.db's ui_infinity_anchor: the first song of the mix Shell last started.
     private const val ANCHOR_PREF = "infinity_anchor"
     private const val RESUME_WAIT_MS = 20_000L
+
+    // Android's player service may have to start first.
+    private const val START_MS = 10_000L
+}
+
+/** Why a mix without a seed played nothing. */
+internal enum class InfinityProblem {
+    /** Nothing picked, nothing heard yet, and Home has no songs to start from. */
+    NOTHING_TO_GO_ON,
+
+    /** The picks brought no songs: offline, or YouTube did not answer. */
+    NO_SONGS,
+
+    /** There were songs, but the player did not take them. */
+    REFUSED,
 }
 
 /**
- * The Infinity Mix's queue top-ups and re-steers, one at a time: a re-steer waits for a fill in
- * flight, so it re-mixes the songs that fill brings. [next] and [removals] ask the bridge (tests pass
- * their own); [active] says the mix is still the queue playing.
+ * True when the listener started another queue between [before] and [now]. A queue the player merely
+ * restored is not playing, and songs added behind the old one leave its first song in place.
  */
-internal class InfinityFills(
-    private val active: (PlaybackController) -> Boolean,
-    private val next: suspend (count: Int, queued: Set<String>) -> List<SongItem> = { count, queued -> TurtleBridge.infinityNext(count, queued) },
-    private val removals: suspend (queueIds: List<String>, currentIndex: Int) -> Set<Int> = { ids, index -> TurtleBridge.infinityResteerRemovals(ids, index) },
-    private val settleMs: Long = 300L,
-) {
-    // Held while a batch is built and appended, and through a re-steer.
-    private val lock = Mutex()
-
-    /** [fill], unless a fill or re-steer is already running: that one tops the queue up. */
-    suspend fun fillIfIdle(controller: PlaybackController, count: Int) {
-        if (!lock.tryLock()) return
-        try {
-            fillLocked(controller, count)
-        } finally {
-            lock.unlock()
-        }
-    }
-
-    /** Appends [count] more mix songs once any fill or re-steer in flight is done; behind [head] when given. */
-    suspend fun fill(controller: PlaybackController, count: Int, head: Set<String> = emptySet()) {
-        if (count <= 0) return
-        lock.withLock { fillLocked(controller, count, head) }
-    }
-
-    /** Drops the mix songs the bridge names and refills [count], after any fill in flight has landed, so its songs are re-mixed too. */
-    suspend fun resteer(controller: PlaybackController, count: Int) =
-        lock.withLock {
-            val s = controller.state.value
-            ShellQueue.remove(controller, removals(s.queue.map { it.id }, s.currentQueueIndex))
-            delay(settleMs)
-            fillLocked(controller, count)
-        }
-
-    /**
-     * Appends [count] more mix songs; call with [lock] held. Behind the opening songs ([head]),
-     * upstream's autoplay queued meanwhile goes first. Returns once the songs show in the queue, so
-     * whatever takes the lock next sees them.
-     */
-    private suspend fun fillLocked(controller: PlaybackController, count: Int, head: Set<String> = emptySet()) {
-        val queued = controller.state.value.queue.mapTo(HashSet()) { it.id }
-        val more = next(count, queued)
-        if (more.isEmpty() || !active(controller)) return
-        if (head.isEmpty()) controller.addToQueue(more) else ShellQueue.appendBehindHead(controller, head, more)
-        // Android appends asynchronously.
-        ShellQueue.landed(controller, more.last().id)
-    }
+internal fun startedElsewhere(before: PlaybackUiState, now: PlaybackUiState): Boolean {
+    if (!now.isPlaying && !now.isLoading) return false
+    val first = now.queue.firstOrNull()?.id ?: return false
+    return first != before.queue.firstOrNull()?.id
 }
 
 /** The restored queue as [ShellInfinity.resumeOnce] hands it to the bridge. */
@@ -532,7 +602,11 @@ internal fun ShellInfinitySheet() = ShellTheme {
     // The listener's picks while the sheet is open; saved on Start or Update.
     var picks by remember(state.configured) { mutableStateOf(state.genres.toSet()) }
     val playing = ShellQueue.activeTitle(controller.state.value) == mixTitle
-    val close = { ShellInfinity.sheetOpen = false }
+    val close = {
+        ShellInfinity.sheetOpen = false
+        ShellInfinity.problem = null
+    }
+    val opening = ShellInfinity.opening && !playing
     // YouTube's own Moods & genres, as Explore loads them; Turtle's fixed chips when the page is not there.
     val moods = rememberMoodsState(true)
     val groups = moods.data?.groups.orEmpty().filter { it.items.isNotEmpty() }
@@ -540,7 +614,12 @@ internal fun ShellInfinitySheet() = ShellTheme {
     val shown = if (shownCategories.isNotEmpty()) shownCategories.keys.toList() else InfinityGenres.all.map { it.id }
     // Picks the chips on show do not hold: Turtle's own while YouTube's page shows, or a category it no longer offers.
     val yours = (state.genres + picks).distinct().filter { it !in shown }
-    val toggle = { id: String -> picks = if (id in picks) picks - id else picks + id }
+    val toggle = { id: String ->
+        ShellInfinity.problem = null
+        picks = if (id in picks) picks - id else picks + id
+    }
+    // A young profile has no listening for the mix to follow yet, so say what it starts from instead.
+    val young = TurtleBridge.artistPicks?.offer == true
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize()) {
             ShellBottomSheet(visible = true, onDismiss = close) {
@@ -601,33 +680,64 @@ internal fun ShellInfinitySheet() = ShellTheme {
                         SteerCard(c.surface2, modifier = Modifier.padding(top = 12.dp))
                         if (state.configured || state.likes + state.passes > 0) StartFresh { picks = emptySet() }
                     }
-                    if (picks.isEmpty()) {
-                        Text(stringResource(Res.string.shell_inf_none_picked), style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
+                    val problem = ShellInfinity.problem
+                    val note =
+                        when {
+                            problem == InfinityProblem.NOTHING_TO_GO_ON -> Res.string.shell_inf_problem_pick
+                            problem == InfinityProblem.NO_SONGS -> Res.string.shell_inf_problem_songs
+                            problem == InfinityProblem.REFUSED -> Res.string.shell_inf_problem_refused
+                            picks.isNotEmpty() -> null
+                            !young -> Res.string.shell_inf_none_picked
+                            ShellInfinity.starters.isNotEmpty() -> Res.string.shell_inf_none_picked_new
+                            else -> Res.string.shell_inf_problem_pick
+                        }
+                    if (note != null) {
+                        Text(
+                            stringResource(note),
+                            style = Shell.type.bodySmall,
+                            color = if (problem != null) c.ink else c.ink2,
+                            // Said aloud when it changes: a start that failed must not only be seen.
+                            modifier = Modifier.padding(top = 10.dp, start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (picks.isNotEmpty()) {
-                            Box(
-                                Modifier.height(52.dp).clip(CircleShape).shellPressable({ picks = emptySet() }, focusShape = CircleShape).padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) { Text(stringResource(Res.string.shell_inf_clear), style = Shell.type.body, color = c.ink2) }
-                        }
-                        val label = stringResource(if (playing) Res.string.shell_inf_update else Res.string.shell_inf_start)
+                        val label = stringResource(
+                            when {
+                                opening -> Res.string.shell_inf_opening
+                                playing -> Res.string.shell_inf_update
+                                problem == InfinityProblem.NO_SONGS || problem == InfinityProblem.REFUSED -> Res.string.shell_inf_try_again
+                                else -> Res.string.shell_inf_start
+                            },
+                        )
                         Box(
                             // On a TV the remote starts on Start, so OK twice from Home plays the mix.
                             Modifier.weight(1f).height(52.dp).tvStartFocus()
                                 .shellPressable({
-                                    val chosen = orderedInfinityPicks(yours + shown, picks, state.genres)
-                                    close()
-                                    ShellInfinity.applyPicks(controller, chosen, mixTitle, playing, chosen.mapNotNull { shownCategories[it] })
+                                    // Starting keeps the sheet up until the mix plays, so a start that fails can say so here.
+                                    if (!opening) {
+                                        val chosen = orderedInfinityPicks(yours + shown, picks, state.genres)
+                                        if (playing) close()
+                                        ShellInfinity.applyPicks(controller, chosen, mixTitle, playing, chosen.mapNotNull { shownCategories[it] })
+                                    }
                                 }, label = label, focusShape = CircleShape)
-                                .drawBehind { drawRoundRect(c.accent, cornerRadius = CornerRadius(size.height / 2)) },
+                                .drawBehind { drawRoundRect(c.accent.copy(alpha = if (opening) 0.6f else 1f), cornerRadius = CornerRadius(size.height / 2)) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Glyph(Glyphs.Infinity, c.onAccent, 20.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Text(label, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.onAccent)
+                                Text(label, style = Shell.type.body.copy(fontWeight = FontWeight.Bold), color = c.onAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        // After Start, so Start stays put when the first pick brings this in.
+                        if (opening || picks.isNotEmpty()) {
+                            Box(
+                                Modifier.height(52.dp).clip(CircleShape).shellPressable({
+                                    ShellInfinity.problem = null
+                                    if (opening) ShellInfinity.cancelOpening() else picks = emptySet()
+                                }, focusShape = CircleShape).padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text(stringResource(if (opening) Res.string.shell_inf_cancel else Res.string.shell_inf_clear), style = Shell.type.body, color = c.ink2) }
                         }
                     }
                 }
@@ -673,8 +783,8 @@ private fun GenreChip(label: String, on: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(if (on) c.accent else c.surface2, ShellMotion.emphasized())
     val fg by animateColorAsState(if (on) c.onAccent else c.ink, ShellMotion.emphasized())
     Row(
-        Modifier.minimumInteractiveComponentSize().height(36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
-            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp),
+        Modifier.minimumInteractiveComponentSize().heightIn(min = 36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
+            .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AnimatedVisibility(on) {

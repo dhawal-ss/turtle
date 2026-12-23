@@ -3,6 +3,17 @@
     <!-- Shell playlist and album header download toggle (Turtle Player). Base English only; translations go in values-XX/. -->
     <string name="shell_col_download">Download</string>
     <string name="shell_col_download_done">Downloaded. Open options to remove</string>
+    <string name="shell_col_download_waiting">Waiting to download</string>
+    <string name="shell_col_download_paused">Download paused</string>
+    <string name="shell_col_download_resume">Download paused. Tap to carry on</string>
+    <plurals name="shell_col_download_failed">
+        <item quantity="one">%1$d song didn’t download</item>
+        <item quantity="other">%1$d songs didn’t download</item>
+    </plurals>
+    <plurals name="shell_col_download_retry">
+        <item quantity="one">%1$d song didn’t download. Try it again</item>
+        <item quantity="other">%1$d songs didn’t download. Try them again</item>
+    </plurals>
     <plurals name="shell_col_download_progress">
         <item quantity="one">%1$d of %2$d downloaded</item>
         <item quantity="other">%1$d of %2$d downloaded</item>

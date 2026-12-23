@@ -699,6 +699,7 @@ class AudioRenderer internal constructor(
                 val bytesPerSecond = sampleRate.toLong() * audioFormat.frameSize
                 (bufferedBytes * 1_000L + bytesPerSecond - 1L) / bytesPerSecond + 250L
             }
+        var songEnd = TurtleSongEnd() // Turtle: see TurtleSongEnd (#99)
         // SourceDataLine.drain() cannot be interrupted reliably on every mixer.
         // Some Linux mixers never report an empty buffer, so allow the queued duration plus scheduling margin.
         return awaitAudioDrain(
@@ -706,11 +707,14 @@ class AudioRenderer internal constructor(
             shouldContinue = { generation == outputGeneration && shouldContinue() },
             awaitResume = {
                 synchronized(safeLock) {
-                    while (generation == outputGeneration && line.isOpen && !isPlaying && shouldContinue()) safeLock.wait()
+                    while (generation == outputGeneration && line.isOpen && !isPlaying && shouldContinue()) {
+                        safeLock.wait()
+                        songEnd = TurtleSongEnd()
+                    }
                 }
             },
             hasPendingAudio = {
-                synchronized(safeLock) { line.isOpen && line.available() < line.bufferSize }
+                synchronized(safeLock) { line.isOpen && songEnd.stillPlaying(line.bufferSize - line.available(), line.bufferSize) }
             },
         )
     }

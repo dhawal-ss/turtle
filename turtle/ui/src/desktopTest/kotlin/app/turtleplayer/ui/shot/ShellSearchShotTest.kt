@@ -444,7 +444,7 @@ class ShellSearchShotTest {
 
         ui.waitUntil(timeoutMillis = 5_000) { asked.isNotEmpty() && ui.onAllNodes(hasText("Try again")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(asked.all { it }, "the local stage was not told YouTube could not be reached: $asked")
-        text("Couldn’t load results. Check your connection.").assertIsDisplayed()
+        text("YouTube Music didn’t answer").assertIsDisplayed()
         ui.onAllNodes(hasText("From your library")).assertCountEquals(0)
         ui.onAllNodes(hasText("Lofi Loft Sessions", substring = true)).assertCountEquals(0)
     }
@@ -488,6 +488,10 @@ class FakeSearch(initial: SearchUiState, private val filtered: Map<SearchFilter,
 
     /** Items whose menu was asked for (long press, right-click or More): upstream's onItemLongClick. */
     val menus = mutableListOf<YTItem>()
+
+    /** Every submitted search and picked filter, in order: what a Retry asked for. */
+    val searched = mutableListOf<String>()
+    val filters = mutableListOf<SearchFilter?>()
     val focus = FocusRequester()
 
     /** Desktop's slot: the title bar owns the field, so no search bar on the page. A phone's has one. */
@@ -495,13 +499,13 @@ class FakeSearch(initial: SearchUiState, private val filtered: Map<SearchFilter,
         SearchSlot(
             uiState = state,
             onQueryChange = { state = state.copy(query = it) },
-            onSearch = { state = state.copy(query = it, isQuerySubmitted = true) },
+            onSearch = { searched += it; state = state.copy(query = it, isQuerySubmitted = true) },
             onBack = {},
             onItemClick = { clicked += it },
             onItemLongClick = { menus += it },
             onHistoryItemClick = {},
             onRemoveHistoryItem = {},
-            onFilterSelected = { f -> state = state.copy(selectedFilter = f, filteredResults = f?.let { filtered[it] }) },
+            onFilterSelected = { f -> filters += f; state = state.copy(selectedFilter = f, filteredResults = f?.let { filtered[it] }) },
             onLoadMore = {},
             onArtistClick = null,
             onAlbumClick = null,

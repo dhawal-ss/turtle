@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.Equalizer
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
@@ -286,7 +287,7 @@ internal fun ShellExplorePage(home: HomeSlot?, entry: ExploreEntry, modifier: Mo
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         IndexLabel(stringResource(Res.string.shell_explore_label))
                         Spacer(Modifier.height(6.dp))
-                        Text(stringResource(Res.string.shell_explore_title), style = Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.6f, lineHeight = Shell.type.display.lineHeight * 1.6f), color = c.ink, modifier = Modifier.semantics { heading() })
+                        FittedText(stringResource(Res.string.shell_explore_title), style = Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.6f, lineHeight = Shell.type.display.lineHeight * 1.6f), color = c.ink, heading = true)
                         Spacer(Modifier.height(6.dp))
                         Text(stringResource(Res.string.shell_explore_subtitle), style = Shell.type.body, color = c.ink2)
                     }
@@ -414,7 +415,7 @@ internal fun ExploreFailed(message: String, retry: String, onRetry: () -> Unit) 
             Modifier.heightIn(min = 48.dp).clip(CircleShape).shellPressable(onRetry, focusShape = CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.height(32.dp).clip(CircleShape).background(c.surface2).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.heightIn(min = 32.dp).clip(CircleShape).background(c.surface2).padding(horizontal = 14.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                 Text(retry, style = Shell.type.label, color = c.ink)
             }
         }

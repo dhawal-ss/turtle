@@ -53,9 +53,10 @@ internal object PlaybackHints {
  *
  * End reasons: a natural end of track (EOF) is COMPLETED and the next track is AUTOPLAY. A track
  * change without EOF is classified from the controller's queue, or the last one seen without it: the
- * next queue item is the next button (or a crossfade, near the end), the previous one is the back
- * button, and any other song is the listener choosing something else, which is not a verdict on the
- * old song. A change outside that queue stays unclassified.
+ * next queue item is the next button, a crossfade or a skip past a broken song (see [classifyNext]), the
+ * previous one is the back button, and any other song is the listener choosing something else, which is
+ * not a verdict on the old song. A change outside that queue stays unclassified, and so does one whose
+ * cause can't be told: only what the listener did may count against a song.
  * Spoken word (TurtleSpoken.isSpokenWord) is not music taste and is not recorded; whether history is
  * paused is the tracker's concern.
  */
@@ -122,6 +123,16 @@ class PlayerObserver(
     private var lastPlaying = false
     private var durationSent = false
     private var replacedQueueSeen = false
+
+    // The song's length as the player reports it, for songs whose metadata has none; 0 until known.
+    private var playerDurationMs = 0L
+
+    // The player was reconnecting or showed an error when the song was last seen.
+    private var stalled = false
+    private var speed = 1f
+
+    // [PlaybackController.playbackReplacementGeneration] when the song started; null without a controller.
+    private var commandsAtStart: Long? = null
 
     // The playhead carried forward by playing time alone (pauses excluded), for changes no controller sampled.
     private var reckonedMs = 0L
@@ -362,7 +373,19 @@ class PlayerObserver(
                         controller()?.state?.value?.takeIf { it.currentSong?.id == music.id || it.currentSong?.id == previous.id }
                             ?.queue?.let { q -> q.isNotEmpty() && q.none { it.id == previous.id } } == true
                 )
+        if (previous != null) followQueue(previous.id, music.id)
         start(music, reason, playing, replaced)
+    }
+
+    /** The queue entry [songId] plays from: the last one seen playing, since a song can be queued twice. */
+    private fun entryOf(songId: String): Int =
+        queueIndex.takeIf { queue.getOrNull(it)?.id == songId } ?: queue.indexOfFirst { it.id == songId }
+
+    /** Keeps [queueIndex] on the entry playing until the next sample, for a song that ends before one. */
+    private fun followQueue(from: String, to: String) {
+        val at = entryOf(from)
+        if (at < 0) return
+        listOf(at + 1, at - 1).firstOrNull { queue.getOrNull(it)?.id == to }?.let { queueIndex = it }
     }
 
     /** How the listener got from [previous] to [next], judged from the queue they were in. */
@@ -372,7 +395,7 @@ class PlayerObserver(
             TurtleLog.info("player observer: start reason unknown (no queue seen yet)")
             return StartReason.UNKNOWN
         }
-        val at = queueIndex.takeIf { queue.getOrNull(it)?.id == previous.id } ?: queue.indexOfFirst { it.id == previous.id }
+        val at = entryOf(previous.id)
         if (at < 0) {
             // With Shell on screen the queue is current, so the one it played from was replaced: the listener
             // chose something else, a change of plan. Without Shell the queue may be stale: leave it unclassified.
@@ -381,19 +404,48 @@ class PlayerObserver(
             return if (live) StartReason.TAPPED else StartReason.UNKNOWN
         }
         return when (next.id) {
-            queue.getOrNull(at + 1)?.id -> {
-                // Crossfade switches songs before the end without an EOF: near the end it is autoplay.
-                val durationMs = previous.duration?.let { it * 1000 }
-                when {
-                    // Without Shell nothing reports the duration, so a crossfade cannot be ruled out.
-                    durationMs == null -> if (controller() == null) StartReason.UNKNOWN else StartReason.USER_NEXT
-                    durationMs - playhead() <= CROSSFADE_WINDOW_MS -> StartReason.AUTOPLAY
-                    else -> StartReason.USER_NEXT
-                }
-            }
+            queue.getOrNull(at + 1)?.id -> classifyNext(previous)
             queue.getOrNull(at - 1)?.id -> StartReason.USER_PREVIOUS
             else -> StartReason.TAPPED
         }
+    }
+
+    /**
+     * [previous] gave way to the next song in the queue without an end-of-track event. That is a crossfade
+     * near its end, the next button, or the player skipping a song it could not play; they are told apart
+     * as far as the player allows, and what can't be told is UNKNOWN, which teaches nothing.
+     */
+    private fun classifyNext(previous: SongItem): StartReason {
+        if (stalled) return StartReason.UNKNOWN
+        val lengthMs = previous.duration?.let { it * 1000 } ?: playerDurationMs.takeIf { it > 0 }
+        val at = playhead()
+        val inWindow = lengthMs != null && lengthMs - at <= CROSSFADE_WINDOW_MS
+        val commanded = queueCommanded()
+        return when {
+            // Next, but with the song all but over: not a verdict on it, however little of it was heard.
+            commanded == true -> if (lengthMs != null && at >= lengthMs * ALL_BUT_OVER) StartReason.UNKNOWN else StartReason.USER_NEXT
+
+            // The window covers all of a short track, so the song must also be half way through.
+            inWindow && at * 2 >= lengthMs -> StartReason.AUTOPLAY
+
+            // The player moved on by itself, mid-song: a song that failed, or a Listen Together host.
+            commanded == false -> StartReason.UNKNOWN
+
+            // No length, or a short track left early: a crossfade can't be ruled out.
+            lengthMs == null || inWindow -> StartReason.UNKNOWN
+
+            else -> StartReason.USER_NEXT
+        }
+    }
+
+    /**
+     * Whether the listener told the player to change songs since this one started. Only desktop's player
+     * counts those commands (phones count others, or none); null where it can't be told.
+     */
+    private fun queueCommanded(): Boolean? {
+        val before = commandsAtStart ?: return null
+        val now = controller()?.playbackReplacementGeneration?.takeIf { it > 0 } ?: return null
+        return now != before
     }
 
     private suspend fun start(
@@ -409,6 +461,9 @@ class PlayerObserver(
         lastPositionAt = null
         durationSent = false
         replacedQueueSeen = false
+        playerDurationMs = 0L
+        stalled = false
+        commandsAtStart = controller()?.playbackReplacementGeneration
         reckonFrom(0, playing)
         if (replaced && occurrence() == occurrenceAtStart) {
             // The queue was replaced and Turtle began nothing since the last song started: the listener
@@ -464,6 +519,9 @@ class PlayerObserver(
             queueIndex = state.currentQueueIndex
             pruneTags(state.queue)
         }
+        stalled = state.isReconnecting || state.error != null
+        speed = state.playbackSpeed
+        if (state.durationMs > 0) playerDurationMs = state.durationMs
         if (!durationSent && current?.duration == null && state.durationMs > 0) {
             durationSent = true
             tracker.onSignal(PlaybackSignal.DurationKnown(state.durationMs))
@@ -495,8 +553,8 @@ class PlayerObserver(
         }
     }
 
-    /** Where the current song's playhead should be: the last known point plus the time played since. */
-    private fun playhead(): Long = reckonedMs + (reckonedSince?.elapsedNow()?.inWholeMilliseconds ?: 0L)
+    /** Where the current song's playhead should be: the last known point plus the time played since, at the last known speed. */
+    private fun playhead(): Long = reckonedMs + ((reckonedSince?.elapsedNow()?.inWholeMilliseconds ?: 0L) * speed.toDouble()).toLong()
 
     private fun reckonFrom(positionMs: Long, playing: Boolean) {
         reckonedMs = positionMs
@@ -526,6 +584,9 @@ class PlayerObserver(
         const val CHECKPOINT_MS = 10_000L
         // Upstream caps crossfades at 15 s; a switch this close to the end is a transition, not a skip.
         const val CROSSFADE_WINDOW_MS = 16_000L
+
+        // This far in, Next is no verdict on the song.
+        const val ALL_BUT_OVER = 0.9
     }
 }
 

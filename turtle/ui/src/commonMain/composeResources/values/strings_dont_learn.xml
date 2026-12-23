@@ -25,4 +25,12 @@
     </plurals>
     <string name="shell_set_not_learned_playlist_none">Plays from it are left out from now on</string>
     <string name="shell_set_not_learned_undo_a11y">Learn from %1$s again</string>
+    <!-- The player's More menu and the top of the queue: nothing you play is saved or learned from until you turn it back on. -->
+    <string name="shell_session_pause">Don't save what I play for now</string>
+    <string name="shell_session_pause_on">Save what I play again</string>
+    <string name="shell_session_pause_done">Turtle won't save or learn from what you play until you turn this back on</string>
+    <string name="shell_session_resume_done">Turtle saves what you play again</string>
+    <string name="shell_session_paused_note">Turtle isn't saving or learning from what you play.</string>
+    <string name="shell_session_resume">Turn back on</string>
+    <string name="shell_session_resume_a11y">Save what I play again</string>
 </resources>

@@ -35,6 +35,7 @@ object TurtleUi {
         app.turtleplayer.ui.theme.ShellPalettes.restore()
         ShellHomeRows.restore()
         app.turtleplayer.ui.components.ShellTv.restore()
+        app.turtleplayer.ui.theme.readSystemMotionEarly()
         startPlatformUpdates()
         TurtleUiSlots.home = { ShellHome(it) }
         TurtleUiSlots.search = { ShellSearch(it) }
@@ -68,6 +69,7 @@ object TurtleUi {
         TurtleUiSlots.homeTopBarAction = app.turtleplayer.ui.screens.themeTopBarAction()
         TurtleUiSlots.floatingActionsHidden = { app.turtleplayer.ui.components.ShellTv.active }
         TurtleUiSlots.snackbar = { app.turtleplayer.ui.components.ShellSnackbar.showIfHosted(it) }
+        TurtleUiSlots.seekRefused = { app.turtleplayer.ui.components.showSeekRefused() }
     }
 
     /** Shell's scheme for the whole app; reading [ShellThemes.active] recomposes the app when the theme changes. */

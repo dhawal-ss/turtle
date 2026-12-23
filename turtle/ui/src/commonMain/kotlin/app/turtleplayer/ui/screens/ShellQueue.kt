@@ -1,6 +1,5 @@
 package app.turtleplayer.ui.screens
 
-import app.turtleplayer.ui.components.whileStarted
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,11 +8,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
-import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -36,6 +31,14 @@ object ShellQueue {
         controller.playQueue(songs, startIndex, queueTitle = title)
     }
 
+    /** The name Shell last gave a queue, to hand to [rollBack] when the player refuses the next one. */
+    internal fun mark(): Any? = anchor
+
+    /** Puts back what [mark] returned: the player never took the queue Shell just tried to start. */
+    internal fun rollBack(mark: Any?) {
+        anchor = mark as Anchor?
+    }
+
     /** True once Shell knows which queue it started (in this run, or put back by [restore]). */
     val hasAnchor: Boolean get() = anchor != null
 
@@ -56,6 +59,21 @@ object ShellQueue {
      */
     suspend fun landed(controller: PlaybackController, songId: String, timeoutMs: Long = 3_000): Boolean =
         withTimeoutOrNull(timeoutMs) { controller.state.first { s -> s.queue.any { it.id == songId } } } != null
+
+    /**
+     * Waits until the player's queue is the one Shell just started with [songs]: one of them is playing
+     * and nothing but them and upstream's autoplay is queued. A song of theirs sitting in the old queue
+     * is not enough. False after [timeoutMs].
+     */
+    internal suspend fun started(controller: PlaybackController, songs: List<SongItem>, timeoutMs: Long): Boolean {
+        val ids = songs.mapTo(HashSet()) { it.id }
+        return withTimeoutOrNull(timeoutMs) {
+            controller.state.first { s ->
+                s.currentSong?.id in ids && s.queue.isNotEmpty() &&
+                    s.queue.all { it.id in ids || it.queueSourceTitle.isRecommendationGeneratedQueueSource() }
+            }
+        } != null
+    }
 
     /**
      * Removes a queue index through upstream's phone player view model. Android's controller has no
@@ -200,112 +218,3 @@ internal class ShellQueueEditor(
     /** The whole queue in a new order (old index at each position); false when the platform refused. */
     val reorder: ((List<Int>) -> Boolean)?,
 )
-
-private fun PlaybackUiState.calm() = copy(
-    positionMs = 0L,
-    bufferedPositionMs = 0L,
-    sleepTimerState = sleepTimerState.copy(remainingMs = null),
-)
-
-/**
- * Playback state without the position and sleep-timer countdown ticks, which update continuously:
- * screens that collect this recompose on song, queue, play/pause and mode changes only. Read the
- * position in a leaf with [rememberLivePosition], and the countdown from `controller.state` in a leaf.
- */
-@androidx.compose.runtime.Composable
-internal fun PlaybackController.rememberCalmState(): androidx.compose.runtime.State<PlaybackUiState> {
-    val flow = androidx.compose.runtime.remember(this) {
-        state.map { it.calm() }.distinctUntilChanged()
-    }
-    return flow.collectAsState(androidx.compose.runtime.remember(this) { state.value.calm() })
-}
-
-/** The playback position, polled while playing; only composables that read [ms] recompose. */
-@androidx.compose.runtime.Stable
-internal class LivePosition(initial: Long) {
-    var ms by androidx.compose.runtime.mutableLongStateOf(initial)
-}
-
-@androidx.compose.runtime.Composable
-internal fun rememberLivePosition(controller: PlaybackController, playing: Boolean, songId: String?): LivePosition {
-    val live = androidx.compose.runtime.remember(controller) { LivePosition(controller.currentPositionMs()) }
-    // Only while a window is actually showing. On desktop this poll is not the cheap default: it takes
-    // the player lock and reads the native audio clock, four times a second, and it was undoing
-    // upstream's own backoff for a hidden window. Nothing is drawing the seek bar then anyway; the
-    // position is read once more as soon as a window comes back. On Android it stops while the
-    // activity is stopped (screen off, app in the background), when upstream backs its own player
-    // poll off to 1 s; it reads again first thing on start, so the seek bar is right after unlock.
-    val visible = app.turtleplayer.ui.components.shellVisible()
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.LaunchedEffect(controller, songId, playing, visible, lifecycle) {
-        live.ms = controller.currentPositionMs()
-        if (!playing || !visible) return@LaunchedEffect
-        lifecycle.whileStarted {
-            while (true) {
-                live.ms = controller.currentPositionMs()
-                kotlinx.coroutines.delay(250)
-            }
-        }
-    }
-    return live
-}
-
-/**
- * "Less like this" from any surface: one at a time, outliving the sheet or panel that asked, and
- * skipping only if that song is still the one playing.
- */
-internal object ShellActions {
-    private val scope = kotlinx.coroutines.MainScope()
-    private var lessJob: kotlinx.coroutines.Job? = null
-
-    /** Starts the Infinity Mix; returns false (via [onEmpty]) when our engine has nothing yet. */
-    fun playInfinity(controller: PlaybackController, title: String, onEmpty: () -> Unit = {}) {
-        // First time: let the listener pick genres and moods before anything plays.
-        if (!app.turtleplayer.bridge.TurtleBridge.infinity.value.configured) {
-            ShellInfinity.sheetOpen = true
-            return
-        }
-        ShellInfinity.play(controller, title, onNothing = onEmpty)
-    }
-
-    /**
-     * Starts a radio from [song] as a new queue occurrence, so the last queue's tags and short-term
-     * learning stop applying even when the song playing does not change. Waits only briefly for that.
-     */
-    fun startRadio(controller: PlaybackController, song: SongItem) {
-        scope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(OCCURRENCE_WAIT_MS) { app.turtleplayer.bridge.TurtleBridge.beginOccurrence() }
-            controller.startRadio(song)
-        }
-    }
-
-    private const val OCCURRENCE_WAIT_MS = 250L
-
-    fun lessLikeThis(controller: PlaybackController, song: SongItem) {
-        if (lessJob?.isActive == true) return
-        lessJob = scope.launch {
-            app.turtleplayer.bridge.TurtleBridge.lessLikeThis(song)
-            kotlinx.coroutines.delay(250)
-            if (controller.state.value.currentSong?.id == song.id) controller.skipToNext()
-        }
-    }
-
-    /**
-     * Undo for [lessLikeThis]: waits for the mark (so the undo never overtakes it), takes back the
-     * Infinity Mix's pass and, with [takeBackMark] (false when the song was marked before the tap), the
-     * mark. With [returnTo], goes back to the song if the skip moved past it.
-     */
-    fun undoLessLikeThis(controller: PlaybackController, song: SongItem, returnTo: Boolean, takeBackMark: Boolean = true) {
-        scope.launch {
-            lessJob?.join()
-            app.turtleplayer.bridge.TurtleBridge.undoLessLikeThis(song, takeBackMark)
-            if (returnTo) returnIndex(controller.state.value, song.id)?.let(controller::playQueueIndex)
-        }
-    }
-}
-
-/** Where Undo goes back to [songId]: its nearest copy before the current entry; null while it is still current. */
-internal fun returnIndex(state: PlaybackUiState, songId: String): Int? {
-    if (state.currentSong?.id == songId) return null
-    return (state.currentQueueIndex - 1 downTo 0).firstOrNull { state.queue.getOrNull(it)?.id == songId }
-}

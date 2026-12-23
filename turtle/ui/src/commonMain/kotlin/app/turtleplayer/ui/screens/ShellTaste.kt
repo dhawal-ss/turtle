@@ -264,12 +264,14 @@ internal fun TasteClusters(
                 ShellSnackbar.show(labels.failed)
                 return@launch
             }
-            val upNext = ShellInfinity.resteer(controller)
-            ShellSnackbar.show(labels.done(steerDone(next, upNext), artists), labels.undo, onAction = {
+            fun say(upNext: Boolean) = ShellSnackbar.show(labels.done(steerDone(next, upNext), artists), labels.undo, onAction = {
                 tasteScope.launch {
                     if (source.steer(cluster.key, previous)) ShellInfinity.resteer(controller) else ShellSnackbar.show(labels.failed)
                 }
             })
+            // Up next is only mentioned once it has really changed.
+            say(upNext = false)
+            ShellInfinity.resteer(controller, quiet = true) { if (it == InfinitySteer.REMIXED) say(upNext = true) }
         }
     }
 

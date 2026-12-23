@@ -2,7 +2,6 @@ package app.turtleplayer.ui.screens
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -19,7 +18,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,9 +105,9 @@ internal fun TvNowPlayingFrame(
         }
     }
     val shift = TvRest.DRIFTS[drift]
-    val dx by animateDpAsState(shift.first.dp, tween(TvRest.DRIFT_MS))
-    val dy by animateDpAsState(shift.second.dp, tween(TvRest.DRIFT_MS))
-    val shown by animateFloatAsState(if (rest) 0f else 1f, tween(if (rest) TvRest.FADE_OUT_MS else ShellMotion.EMPHASIZED_MS))
+    val dx by animateDpAsState(shift.first.dp, ShellMotion.timed(TvRest.DRIFT_MS))
+    val dy by animateDpAsState(shift.second.dp, ShellMotion.timed(TvRest.DRIFT_MS))
+    val shown by animateFloatAsState(if (rest) 0f else 1f, ShellMotion.timed(if (rest) TvRest.FADE_OUT_MS else ShellMotion.EMPHASIZED_MS))
     val dark = remember(tint) { lerp(tint, Color.Black, 0.6f) }
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -132,7 +133,8 @@ internal fun TvNowPlayingFrame(
         ) {
             art(Modifier.size(side), side)
             Spacer(Modifier.width(48.dp))
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+            // With large text it can be taller than the screen: it scrolls to whatever the remote is on.
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
                 text()
                 Spacer(Modifier.height(20.dp))
                 Box {

@@ -1,5 +1,6 @@
 package app.turtleplayer.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import app.turtleplayer.ui.generated.resources.shell_now_playing_view
 import androidx.compose.foundation.layout.PaddingValues
 import com.metrolist.shared.turtle.TurtleUiSlots
@@ -89,7 +90,6 @@ import app.turtleplayer.ui.components.PlayPauseButton
 import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.components.ShellSnackbarHost
 import androidx.compose.material3.DropdownMenu
-import app.turtleplayer.ui.generated.resources.shell_home_infinity_empty
 import app.turtleplayer.ui.generated.resources.shell_lib_load_failed
 import app.turtleplayer.ui.generated.resources.shell_lib_open
 import app.turtleplayer.ui.generated.resources.shell_lib_play_item
@@ -545,14 +545,13 @@ private fun LibraryRowView(row: LibraryRow, collapsed: Boolean, playing: Boolean
     val failText = stringResource(Res.string.shell_lib_load_failed, row.title)
     val nextText = stringResource(Res.string.shell_np_queue_plays_next)
     val queuedText = stringResource(Res.string.shell_np_queued)
-    val emptyText = stringResource(Res.string.shell_home_infinity_empty)
     val loadingKey = ShellLibraryActions.loadingKey
     val busy = if (infinity) ShellInfinity.opening else loadingKey != null && loadingKey == row.item?.id
     fun start(action: SidebarAction) {
         val item = row.item
         when {
             action == SidebarAction.OPEN -> row.onClick()
-            infinity -> ShellActions.playInfinity(controller, row.title) { ShellSnackbar.show(emptyText) }
+            infinity -> ShellActions.playInfinity(controller, row.title)
             item != null -> ShellLibraryActions.run(controller, item, row.title, action, failText, nextText, queuedText)
         }
     }
@@ -560,9 +559,9 @@ private fun LibraryRowView(row: LibraryRow, collapsed: Boolean, playing: Boolean
     val play = { if (active) controller.togglePlayPause() else start(SidebarAction.PLAY) }
     Box(modifier) {
         Row(
-            Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
                 .shellPressable(row.onClick, label = row.title, onLongClick = openMenu, onRightClick = openMenu)
-                .padding(horizontal = if (collapsed) 0.dp else 8.dp),
+                .padding(horizontal = if (collapsed) 0.dp else 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.Start,
         ) {
@@ -712,8 +711,8 @@ private fun RightPanel(library: DesktopLibrarySlot, modifier: Modifier, queueSta
                     when (m) {
                         DesktopPanel.QUEUE -> ShellQueueList(state, controller, services, pad, PaddingValues(bottom = 16.dp), listState = queueState ?: rememberLazyListState())
                         DesktopPanel.LYRICS -> {
-                            val live = rememberLivePosition(controller, state.isPlaying, song.id)
-                            ShellLyricsFor(song, services, live, { controller.seekTo(it); live.ms = it }, pad, compact = true, contentPadding = PaddingValues(vertical = 16.dp))
+                            val live = rememberLivePosition(controller)
+                            ShellLyricsFor(song, services, live, controller::seekShown, pad, compact = true, contentPadding = PaddingValues(vertical = 16.dp))
                         }
                         DesktopPanel.MORE -> Column(pad.verticalScroll(rememberScrollState())) {
                             ShellMoreActions(
@@ -771,7 +770,7 @@ private fun NowPlayingContent(song: SongItem, state: com.metrolist.shared.ui.pla
                 LikeButton(song, SongLikeState.isLiked(song.id), size = 36.dp, onToggled = rememberLikeSnackbar(song))
             }
         }
-        SpokenWordControls(song = song, controller = controller, modifier = Modifier.fillMaxWidth())
+        PlaybackDirection { SpokenWordControls(song = song, controller = controller, modifier = Modifier.fillMaxWidth()) }
         SteerCard(tint, captions = false)
         UpNextCard(state.queue, state.currentQueueIndex) { controller.playQueueIndex(it) }
     }

@@ -56,10 +56,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.shellPressable
@@ -454,7 +457,7 @@ private fun RailItem(
     ) {
         Glyph(glyph, fg, 22.dp)
         Spacer(Modifier.height(4.dp))
-        Text(label, style = navLabelStyle(selected), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FittedText(label, style = navLabelStyle(selected), color = fg, oneLine = true, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -534,6 +537,9 @@ private fun rememberTvRailFocus(position: NavPosition, browseCovers: Boolean, br
     val content = remember { FocusRequester() }
     val playing = remember { FocusRequester() }
     val selected = remember { FocusRequester() }
+    val direction = LocalLayoutDirection.current
+    // The page is to the right of the rail, or to its left when the layout is mirrored.
+    val toPage = if (direction == LayoutDirection.Rtl) Key.DirectionLeft else Key.DirectionRight
     val held = remember { booleanArrayOf(false) }
     val playerOpen = ShellTv.playerOpen
     val wasOpen = remember { booleanArrayOf(false) }
@@ -630,15 +636,15 @@ private fun rememberTvRailFocus(position: NavPosition, browseCovers: Boolean, br
                     true
                 }
                 .focusRequester(content).onFocusChanged { held[0] = it.hasFocus }.focusGroup(),
-            // Right goes into the page at the control focus was last on. Done on the key and not left
+            // That arrow goes into the page at the control focus was last on. Done on the key and not left
             // to the focus search: when that search is redirected, Android runs its own after it and
             // lands on whatever is nearest the rail entry.
             rail = Modifier
                 .onPreviewKeyEvent { event ->
-                    if (event.key != Key.DirectionRight || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (event.key != toPage || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     tvPageNow(covers.value)?.enter() ?: false
                 }
-                .tvRail(selected),
+                .tvRail(selected, direction),
             item = Modifier.tvRailItem(),
             selected = selected,
             playing = playing,

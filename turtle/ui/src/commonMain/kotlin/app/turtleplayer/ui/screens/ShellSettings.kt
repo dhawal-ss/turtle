@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.isTv
 import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
@@ -334,11 +335,12 @@ private fun SettingsSidebar(
     val hits = remember(registry, query) { TurtleSettingsNavigation.search(registry, query) }
     val listState = rememberLazyListState()
     Column(modifier) {
-        Text(
+        FittedText(
             host.title ?: stringResource(SharedRes.string.settings),
             style = Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 0.85f),
             color = c.ink,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 16.dp).semantics { heading() },
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 16.dp),
+            heading = true,
         )
         if (!isTv()) ShellSettingsSearchField(query, { query = it }, Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + host.bottomContentPadding)) {
@@ -474,11 +476,12 @@ private fun SettingsPageRow(
             ShellSettingsIconTile(page.icon, customIcon, selected = selected, size = if (compact) 36.dp else 40.dp)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                FittedText(
                     page.title,
                     style = Shell.type.body.copy(fontWeight = FontWeight.SemiBold),
                     color = if (selected) c.accent else c.ink,
-                    maxLines = 1,
+                    // Large text beside the page: two lines before a page's name is cut short.
+                    maxLines = if (compact) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 page.subtitle?.takeIf { it.isNotBlank() }?.let {

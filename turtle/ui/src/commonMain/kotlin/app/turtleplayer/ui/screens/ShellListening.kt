@@ -70,6 +70,7 @@ import app.turtleplayer.events.ListeningStats
 import app.turtleplayer.events.ListeningWindow
 import app.turtleplayer.events.Surface
 import app.turtleplayer.taste.FindSource
+import app.turtleplayer.ui.components.FittedText
 import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
@@ -448,7 +449,7 @@ fun ShellListeningPage(slot: StatisticsPageSlot) =
                     item(key = "header") {
                         Column(row, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             IndexLabel(labels.label)
-                            Text(labels.title, style = Shell.type.display, color = c.ink, modifier = Modifier.semantics { heading() })
+                            FittedText(labels.title, style = Shell.type.display, color = c.ink, heading = true)
                             WindowChips(labels, (period as? ListeningPeriod.Rolling)?.window) { choose(ListeningPeriod.Rolling(it)) }
                             CalendarChips(labels, calendar, period, onSelect = choose, onPickMonth = { pickingMonth = true })
                             PeriodHeading(period, labels)

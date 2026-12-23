@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -127,6 +128,7 @@ import app.turtleplayer.ui.generated.resources.shell_lib_clear_search
 import app.turtleplayer.ui.generated.resources.shell_lib_close_search
 import app.turtleplayer.ui.generated.resources.shell_lib_downloaded
 import app.turtleplayer.ui.generated.resources.shell_lib_empty
+import app.turtleplayer.ui.generated.resources.shell_lib_unavailable
 import app.turtleplayer.ui.generated.resources.shell_lib_error
 import app.turtleplayer.ui.generated.resources.shell_lib_error_hint
 import app.turtleplayer.ui.generated.resources.shell_lib_kind_album
@@ -370,6 +372,7 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
             podcast = stringResource(Res.string.shell_lib_kind_podcast),
             episode = stringResource(Res.string.shell_lib_kind_episode),
             artist = slot.text.artist,
+            unavailable = stringResource(Res.string.shell_lib_unavailable),
         )
     val toggleSearch = {
         if (slot.isSearchOpen) slot.onSearchQueryChange?.invoke("")
@@ -501,7 +504,7 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
                         ) {
                             ShellLibEntry(
                                 title = item.displayTitle,
-                                meta = shellLibMeta(item, strings),
+                                meta = if (item is SongItem && item.unplayable) strings.pair(strings.unavailable, item.artists.joinToString(", ") { it.displayName }) else shellLibMeta(item, strings),
                                 art = { m -> ShellLibItemArt(item, m) },
                                 grid = grid,
                                 current = current,
@@ -571,7 +574,7 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
                             ) {
                                 ShellLibEntry(
                                     title = song.displayTitle,
-                                    meta = shellLibMeta(song, strings),
+                                    meta = if (song.unplayable) strings.pair(strings.unavailable, song.artists.joinToString(", ") { it.displayName }) else shellLibMeta(song, strings),
                                     art = { m -> ShellArt(song.thumbnail, m, shape = RoundedCornerShape(4.dp)) },
                                     grid = false,
                                     current = current,
@@ -587,9 +590,9 @@ private fun ShellLibContent(slot: LibraryPageSlot) {
                         item(key = "lib_songs_more", contentType = "more", span = { GridItemSpan(maxLineSpan) }) {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                                 Box(
-                                    Modifier.height(36.dp).clip(CircleShape).border(1.dp, c.hairline, CircleShape)
+                                    Modifier.heightIn(min = 36.dp).clip(CircleShape).border(1.dp, c.hairline, CircleShape)
                                         .shellPressable({ latest.onLoadMoreContentMatches() }, focusShape = CircleShape)
-                                        .padding(horizontal = 18.dp),
+                                        .padding(horizontal = 18.dp, vertical = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) { Text(stringResource(Res.string.shell_lib_show_more), style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = c.ink) }
                             }
@@ -683,7 +686,7 @@ private fun ShellLibSearchField(query: String, onQueryChange: (String) -> Unit, 
     var focused by remember { mutableStateOf(false) }
     val ring by animateColorAsState(
         if (focused || query.isNotEmpty()) c.accent else c.accent.copy(alpha = 0f),
-        tween(200, easing = ShellMotion.Emphasized),
+        ShellMotion.timed(200),
     )
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val style = Shell.type.body
@@ -735,9 +738,9 @@ private fun ShellLibSortRow(
     Row(Modifier.fillMaxWidth().height(52.dp).padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.trackPressPosition { anchor = it.round() }) {
             Row(
-                Modifier.height(36.dp).clip(RoundedCornerShape(8.dp))
+                Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(8.dp))
                     .shellPressable({ expanded = true }, label = stringResource(Res.string.shell_lib_sort_by, sortLabel))
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph(ShellLibGlyphs.Sort, c.ink, 16.dp)
@@ -855,8 +858,8 @@ private fun ShellLibEntry(
     } else {
         val bg by animateColorAsState(if (hovered) c.surface2 else Color.Transparent, ShellMotion.emphasized())
         Row(
-            Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
-                .padding(horizontal = if (ShellPlatform.desktop) 8.dp else 0.dp),
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
+                .padding(horizontal = if (ShellPlatform.desktop) 8.dp else 0.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(Modifier.weight(1f).alpha(contentAlpha), verticalAlignment = Alignment.CenterVertically) {
@@ -993,6 +996,8 @@ private class ShellLibStrings(
     val podcast: String,
     val episode: String,
     val artist: String,
+    // Said on the row: a dimmed song alone does not tell why it won't play.
+    val unavailable: String,
 ) {
     fun pair(a: String, b: String?): String = if (b.isNullOrBlank()) a else pairFormat.replace("\u0001", a).replace("\u0002", b)
 }
@@ -1044,7 +1049,7 @@ private fun ShellLibError(onRetry: (() -> Unit)?, modifier: Modifier) {
         if (onRetry != null) {
             Spacer(Modifier.height(8.dp))
             Box(
-                Modifier.height(36.dp).clip(CircleShape).background(c.ink).shellPressable(onRetry, focusShape = CircleShape).padding(horizontal = 18.dp),
+                Modifier.heightIn(min = 36.dp).clip(CircleShape).background(c.ink).shellPressable(onRetry, focusShape = CircleShape).padding(horizontal = 18.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) { Text(stringResource(Res.string.shell_lib_retry), style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = c.ground) }
         }
@@ -1232,9 +1237,9 @@ private class ShellLibReorder {
 private fun Modifier.shellLibAnimated(scope: LazyGridItemScope): Modifier =
     with(scope) {
         this@shellLibAnimated.animateItem(
-            fadeInSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized),
-            placementSpec = tween(ShellMotion.EMPHASIZED_MS, easing = ShellMotion.Emphasized),
-            fadeOutSpec = tween(ShellMotion.EXIT_MS, easing = ShellMotion.Exit),
+            fadeInSpec = ShellMotion.emphasized(),
+            placementSpec = ShellMotion.emphasized(),
+            fadeOutSpec = ShellMotion.exit(),
         )
     }
 
@@ -1268,7 +1273,7 @@ private fun Modifier.shellLibRise(rise: ShellLibRise, key: Any, index: Int): Mod
     val progress = remember(rise, key) { Animatable(0f) }
     LaunchedEffect(progress) {
         val delayMs = index.coerceIn(0, SHELL_LIB_RISE_MAX) * ShellMotion.STAGGER_MS
-        progress.animateTo(1f, tween(ShellMotion.EMPHASIZED_MS, delayMs, ShellMotion.Emphasized))
+        progress.animateTo(1f, ShellMotion.emphasized(delayMs))
     }
     return graphicsLayer {
         alpha = progress.value

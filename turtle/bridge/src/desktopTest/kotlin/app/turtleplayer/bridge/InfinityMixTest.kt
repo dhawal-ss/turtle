@@ -609,6 +609,68 @@ class InfinityMixTest {
             assertEquals(emptySet(), m.mix.resteerRemovals(queue, currentIndex = 0))
         }
 
+    @Test
+    fun aStartThatFindsNothingLeavesThePlayingMixAsItWas() =
+        runBlocking {
+            val source = FakeSource(hits) { radioOf(it) }
+            val m = mix(source)
+            val batch = m.firstBatch().map { it.id }
+            val before = m.mix.state.value
+            val occurrence = m.observer.occurrence()
+            source.hits = emptyList()
+            source.radio = { emptyList() }
+            // A phrase nothing answers to: no songs of its own, and every pool runs dry.
+            m.mix.setGenres(emptyList())
+            assertEquals(emptyList(), m.mix.start(InfinitySeed.phrase("no such thing")))
+            assertEquals(occurrence, m.observer.occurrence(), "the playing mix lost its occurrence")
+            assertEquals(before.why, m.mix.state.value.why)
+            assertNull(m.mix.state.value.seed)
+            assertEquals((3 until batch.size).toSet(), m.mix.resteerRemovals(batch, currentIndex = 0))
+        }
+
+    @Test
+    fun aDraftIsNotTheMixsUntilItIsCommitted() =
+        runBlocking {
+            val m = mix(FakeSource(hits) { radioOf(it) })
+            val batch = m.firstBatch().map { it.id }
+            val before = m.mix.state.value.why
+            val draft = m.mix.draft(4, batch.toSet())
+            val ids = draft.songs.map { it.id }
+            assertEquals(4, ids.size)
+            assertEquals(before, m.mix.state.value.why)
+            val queue = batch.take(3) + ids
+            assertEquals(emptySet(), m.mix.resteerRemovals(queue, currentIndex = 0), "a draft already counted as the mix's")
+            assertEquals(ids, m.mix.commit(draft).map { it.id })
+            assertEquals((3..6).toSet(), m.mix.resteerRemovals(queue, currentIndex = 0))
+            // The player took only the first two.
+            m.mix.retract(draft, ids.drop(2).toSet())
+            assertEquals(setOf(3, 4), m.mix.resteerRemovals(queue, currentIndex = 0))
+            assertTrue(m.mix.state.value.why.keys.none { it in ids.drop(2) })
+        }
+
+    @Test
+    fun aDraftForAnEarlierMixIsRefused() =
+        runBlocking {
+            val m = mix(FakeSource(hits) { radioOf(it) })
+            m.firstBatch()
+            val draft = m.mix.draft(4, emptySet())
+            m.mix.start()
+            assertEquals(emptyList(), m.mix.commit(draft))
+        }
+
+    /** Nothing heard and nothing picked: the mix opened with Home's songs follows them, and never says "kept on". */
+    @Test
+    fun aMixOpenedWithSongsFromHomeGoesOnFromThem() =
+        runBlocking {
+            val m = mix(FakeSource(emptyList()) { radioOf(it) }, genres = emptyList())
+            assertEquals(emptyList(), m.mix.start())
+            val home = List(4) { song("home$it") }
+            m.mix.openWith(home)
+            val more = m.mix.next(6, home.mapTo(HashSet()) { it.id })
+            assertTrue(more.isNotEmpty(), "the mix ran dry after its opening")
+            assertTrue(more.all { m.mix.state.value.why[it.id] is InfinityWhy.Seed })
+        }
+
     // ---- The blend shown against the dial's aim (first session) --------------------------------
 
     @Test

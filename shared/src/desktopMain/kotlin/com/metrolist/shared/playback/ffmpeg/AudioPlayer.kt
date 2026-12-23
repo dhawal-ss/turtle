@@ -2,6 +2,7 @@ package com.metrolist.shared.playback.ffmpeg
 
 import com.metrolist.shared.playback.SeekableMediaSource
 import com.metrolist.shared.playback.instantSilenceSeekTarget
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -528,8 +529,11 @@ class AudioPlayer(
                                     if (decoder !== d) return@Thread
                                     playbackQueue.clear()
                                     r?.flush()
+                                    val earlierFailure = d.streamFailure
                                     d.seekTo(target, managePlaybackPosition = false)
                                     if (decoder !== d) return@Thread
+                                    // Turtle: the decoder can give up on a refused read without an error (turtle/HOOKS.md #98).
+                                    d.streamFailure?.takeIf { hasFailed || it !== earlierFailure }?.let { throw IOException("Seek refused", it) }
                                     playbackQueue.clear()
                                     r?.flush()
                                     synchronized(seekLock) {
@@ -559,7 +563,8 @@ class AudioPlayer(
                                 synchronized(seekLock) {
                                     if (decoder === d) {
                                         seekFailure = error
-                                        activeSeekPosition = null
+                                        // Turtle: recovery goes on from here, so a refused stream must not lose the target (#98).
+                                        if (d.streamFailure == null) activeSeekPosition = null
                                     }
                                     seekLock.notifyAll()
                                 }
@@ -583,6 +588,12 @@ class AudioPlayer(
         signalStateChanged()
         return requestVersion
     }
+
+    /** Turtle: back to the position before a seek the stream refused. False when there is none (#98). */
+    internal fun abandonRefusedSeek(): Boolean =
+        synchronized(seekLock) {
+            (seekFailure != null && activeSeekPosition != null).also { if (it) activeSeekPosition = null }
+        }
 
     fun setNormalizationGain(gain: Float) {
         synchronized(preparationLock) {

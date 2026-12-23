@@ -10,10 +10,7 @@ import com.metrolist.shared.playback.QueueRemoval
 import com.metrolist.shared.turtle.TurtleUiSlots
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.PlaybackUiState
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -22,7 +19,7 @@ import kotlin.test.assertTrue
 
 /**
  * A mix or Smart Shuffle plays its head at once and appends the rest later: upstream's autoplay,
- * queued in between, must not play before the rest. A re-steer re-mixes what a fill brings. And a
+ * queued in between, must not play before the rest. And a
  * relaunch picks the mix back up only from the queue Shell last started.
  */
 class ShellQueueHeadTest {
@@ -93,6 +90,14 @@ class ShellQueueHeadTest {
         assertNull(resumeQueue("anchor", state, shellQueue = true), "resumed over a queue Shell started in this run")
     }
 
+    private fun batch(songs: List<SongItem>) = object : InfinityBatch {
+        override val songs = songs
+
+        override suspend fun commit() = songs
+
+        override suspend fun retract(ids: Set<String>) = Unit
+    }
+
     /** Runs [block] with the queue removed through the controller, as on iOS, not desktop's player state. */
     private inline fun withoutDesktopRemove(block: () -> Unit) {
         val saved = TurtleUiSlots.desktopExtras
@@ -128,49 +133,9 @@ class ShellQueueHeadTest {
         runBlocking {
             withoutDesktopRemove {
                 val controller = RemovingController(FakePlaybackController(listOf(song("h0"), song("h1"), song("auto0", QUEUE_SOURCE_AUTO_MIX))))
-                val fills = InfinityFills(active = { true }, next = { count, _ -> List(count) { song("m$it") } })
+                val fills = InfinityFills(active = { true }, next = { count, _ -> batch(List(count) { song("m$it") }) })
                 fills.fill(controller, 2, setOf("h0", "h1"))
                 assertEquals(listOf("h0", "h1", "m0", "m1"), ids(controller))
-            }
-        }
-
-    @Test
-    fun aResteerWaitsForTheFillInFlightAndRemixesItsSongs(): Unit =
-        runBlocking {
-            withoutDesktopRemove {
-                val controller = RemovingController(FakePlaybackController(listOf(song("c0"), song("m0"))))
-                val gate = CompletableDeferred<Unit>()
-                var batches = 0
-                val seen = ArrayList<List<String>>()
-                val fills =
-                    InfinityFills(
-                        active = { true },
-                        next = { count, _ ->
-                            val n = batches++
-                            if (n == 0) gate.await()
-                            List(count) { song("b$n-$it") }
-                        },
-                        removals = { ids, _ ->
-                            seen.add(ids)
-                            emptySet()
-                        },
-                        settleMs = 0,
-                    )
-                val fill = launch { fills.fillIfIdle(controller, 2) }
-                while (batches == 0) yield()
-                // A top-up meanwhile is skipped: the fill in flight tops the queue up.
-                fills.fillIfIdle(controller, 2)
-                assertEquals(1, batches)
-                val resteer = launch { fills.resteer(controller, 2) }
-                repeat(5) { yield() }
-                assertEquals(emptyList(), seen, "the re-steer ran before the fill landed")
-
-                gate.complete(Unit)
-                fill.join()
-                resteer.join()
-                // The re-steer judged the queue with the fill's songs in it.
-                assertEquals(listOf(listOf("c0", "m0", "b0-0", "b0-1")), seen)
-                assertEquals(listOf("c0", "m0", "b0-0", "b0-1", "b1-0", "b1-1"), ids(controller))
             }
         }
 
