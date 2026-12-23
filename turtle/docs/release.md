@@ -10,7 +10,7 @@ the procedure. Owner decisions behind it: 23 Nov 2026 (roadmap step 5b).
 | Version (`0.1.3`), Android `versionCode` (`4`), Android app id (`app.turtleplayer`) | `turtle/branding.properties` | The single source. The app id is permanent once shipped |
 | Release repository (`dhawal-ss/turtle`) | `turtle/bridge/.../TurtleRelease.kt` | Both in-app updaters read it (HOOKS.md #64, #65) |
 | Release notes | `turtle/docs/changelog.md` | One `## <version>` section per release |
-| Build and draft release | `.github/workflows/turtle-release.yml` | Runs on a `v*.*.*` tag |
+| Build and draft release | `.github/workflows/turtle-release.yml` | Builds when `main` gets a version that has no tag yet; a `v*.*.*` tag turns that build into a draft |
 | Pinned Android signing certificate | `turtle/release/signing-cert.sha256` | Create it before the first release (below) |
 
 How the values reach the apps:
@@ -85,24 +85,34 @@ How the values reach the apps:
    - raise `androidVersionCode` by 1 (it must grow with every release, rollbacks included);
    - add a `## <version>` section at the top of `turtle/docs/changelog.md`, including the upstream
      Metrolist version the release is built on.
-3. Run the checks locally: `./gradlew -p turtle/engines check`,
+3. If you like, run the checks here first (step 4 runs them on GitHub anyway): `./gradlew -p turtle/engines check`,
    `./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest` (the bridge tests include
    `TurtleReleaseTest`, which checks the changelog section, the identity values and the privacy
    policy link) and `bash turtle/scripts/check-release-endpoints.sh`. Turtle verify runs the same on
    every push to `main`.
-4. Tag and push: `git tag v<version> && git push origin v<version>`.
-5. `turtle-release.yml` checks that the tag is `v<version>`, that `androidVersionCode` is higher than in
-   every earlier Turtle tag (upstream's own `v*` tags, which have no `branding.properties`, are
+4. Push `main`. `turtle-release.yml` sees a version without a tag and builds every app at once, next to
+   the tests, and packs them with `SHA256SUMS`. The iPhone app takes about 40 minutes and is left out
+   of the pack. Each app is attached to the run as soon as it is built, so you can start trying one
+   while the rest finish. A newer push to `main` starts the build over, so push the last change first.
+   Raise the version early: every push until the tag then builds on what the push before it compiled.
+5. Tag that commit and push the tag: `git tag v<version> && git push origin v<version>`. The tag builds
+   nothing. It takes the finished files from step 4 and makes the draft, which takes a few minutes. If
+   step 4 is still running it waits, and if there is no finished build of the commit it builds the apps
+   itself. The files are kept for 14 days. The tag's last job adds the iPhone app when it is built, also
+   after you publish. Until then its download button finds no file, so don't raise the version again
+   before it has joined.
+6. Step 4 checks, and the tag checks again, that the tag is `v<version>` (tag only), that
+   `androidVersionCode` is higher than in every earlier Turtle tag (upstream's own `v*` tags, which have no `branding.properties`, are
    ignored), that the changelog has the section, that `TurtleRelease.REPOSITORY` is this
    repository, that the signing certificate is pinned, that the upstream merge is fresh, and that the
-   updaters point at Turtle. It then runs the engine, bridge and Shell tests,
+   updaters point at Turtle. Step 4 then runs the engine, bridge and Shell tests,
    builds the signed APK (checking its app id, version and certificate) and the Windows zip, plus
-   the two macOS DMGs, the Linux AppImage and the iOS IPA, writes `SHA256SUMS` and creates a
-   **draft** release. The draft needs only the APK and the zip: if one of the others fails to build,
+   the macOS DMG, the Linux AppImage and the iOS IPA, writes `SHA256SUMS`, and the tag
+   creates a **draft** release. The draft needs only the APK and the zip: if one of the others fails to build,
    the draft is made without it and the run says which file is missing.
-6. Download the draft's assets, install them (Android over the previous release; Windows over the
+7. Download the draft's assets, install them (Android over the previous release; Windows over the
    previous folder), and check the on-device list below. Then publish the draft on GitHub.
-7. After the very first release, delete the "0.1.0 isn't out yet" note under Download in
+8. After the very first release, delete the "0.1.0 isn't out yet" note under Download in
    `README.md` and the same note (`id="prerelease"`) in `turtle/site/index.html`, then
    publish the site again (see [The website](#the-website)).
 
@@ -113,7 +123,7 @@ The files a release carries. The README's download buttons link straight to thes
 | --- | --- | --- |
 | `androidApp-release.apk` | Android and Android TV | `android` |
 | `Turtle-windows-x64.zip` | Windows | `windows` |
-| `Turtle-macos-arm64.dmg`, `Turtle-macos-x64.dmg` | macOS, unsigned | `macos` |
+| `Turtle-macos-arm64.dmg` | macOS on Apple silicon, unsigned. Intel Macs had one up to 0.1.3 | `macos` |
 | `Turtle-linux-x64.AppImage` | Linux | `linux` |
 | `Turtle-ios.ipa` | iPhone and iPad, unsigned | `ios` |
 | `SHA256SUMS` | Checking a download | `publish` |
@@ -151,10 +161,11 @@ Since the 5 Dec 2026 upstream merge, upstream's desktop build stops in CI unless
 the job's platform from GitHub's cache, or builds it when the cache has none, and tells Gradle
 where the jar is (`METROLIST_FFMPEG_JAR`). Every Turtle job that runs a desktop Gradle task has
 that step before "Prepare CI Gradle": the desktop job here, the Windows, macOS and Linux jobs of
-`turtle-builds.yml`, and the bridge and Windows jobs of `turtle-release.yml`. A new desktop job
+`turtle-builds.yml`, and the bridge, Windows, macOS and Linux jobs of `turtle-release.yml`. A new desktop job
 needs it too. The first run on a platform builds FFmpeg and takes longer; those jobs have 120
-minutes for it. GitHub drops a cache nobody has used for seven days, so a release after a quiet
-week builds it again. A build on your own computer is not affected: there Gradle takes FFmpeg from
+minutes for it. A cache saved by a tag can only be read by that tag, which is why the release apps are
+built on `main`. GitHub drops a cache nobody has used for seven days, so the first build after a quiet
+week makes it again. A build on your own computer is not affected: there Gradle takes FFmpeg from
 Maven as before.
 
 The daily `turtle-upstream-sync.yml` keeps one rolling `sync/upstream` branch and PR (see
@@ -367,7 +378,7 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | Android phones and tablets | `Turtle-android.apk`, the benchmark build, signed with the runner's debug key | Sideload it. It will not install over a copy signed with another key; uninstall that first |
 | Android TV | The same APK: it has a TV launcher entry and banner | `adb install`, or a file manager on the TV. The Shell has a lean TV layout of its own (a rail of Playing, Home, Search, Library, Explore and Settings; three actions per page; a Now Playing that rests into a picture). What it leaves out and what was tested are in the 4 Dec 2026 readiness notes. Settings, Recommendations, TV layout forces it on any Android device |
 | Windows | `Turtle-windows-x64.zip` | Unzip and run. Carries a ready-made Java start-up cache (`app/turtle.aot`), made by opening the app once while packaging (`turtle/scripts/name-windows-launcher.ps1`). If that fails the workflow warns and the zip ships without it, which only makes Turtle open about a second slower |
-| macOS | `Turtle-macos-arm64.dmg` (Apple Silicon) and `Turtle-macos-x64.dmg` (Intel), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
+| macOS | `Turtle-macos-arm64.dmg` (Apple Silicon), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
 | iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac and a debug build starts on iPhone and iPad simulators (5 Dec); no device has run it; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 

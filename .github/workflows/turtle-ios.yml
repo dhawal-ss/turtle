@@ -1,8 +1,9 @@
 # Turtle on iPhone and iPad. Kotlin/Native builds iOS targets only on a Mac, so this is the one
 # place the engines, the bridge and Shell meet that compiler. It compiles them for the simulator,
-# runs the engine tests there, builds the unsigned app (turtle/scripts/build-ios.sh), which is
-# kept with the run for a week, and starts a simulator build of it on an iPhone and an iPad
-# (turtle/scripts/ios-smoke.sh). Nothing here signs or publishes anything.
+# runs the engine tests there, and starts a simulator build on an iPhone and an iPad
+# (turtle/scripts/ios-smoke.sh). The unsigned app for devices (turtle/scripts/build-ios.sh) is built
+# by turtle-release.yml when main has a new version; run this workflow by hand to get one in between,
+# kept with the run for a week. Nothing here signs or publishes anything.
 name: Turtle iOS
 
 on:
@@ -12,7 +13,7 @@ on:
       - 'turtle/**'
       - 'shared/src/commonMain/kotlin/com/metrolist/shared/turtle/**'
       - '.github/workflows/turtle-ios.yml'
-      # Notes change no app, and the app build below takes hours.
+      # Notes change no app, and the simulator build below takes half an hour.
       - '!turtle/**/*.md'
   workflow_dispatch:
 
@@ -94,6 +95,7 @@ jobs:
   ipa:
     name: Build the unsigned iOS app
     needs: compile
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
     timeout-minutes: 150
     concurrency:

@@ -20,7 +20,6 @@
 <a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-windows-x64.zip"><img src="https://img.shields.io/badge/Windows-ZIP-D4F55A?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTF2MTFIMHpNMTMgMGgxMXYxMUgxM3pNMCAxM2gxMXYxMUgwek0xMyAxM2gxMXYxMUgxM3oiLz48L3N2Zz4%3D&labelColor=161616" alt="Download for Windows"></a>
 <br>
 <a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple_silicon-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Macs with Apple silicon"></a>
-<a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-macos-x64.dmg"><img src="https://img.shields.io/badge/macOS-Intel-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for Intel Macs"></a>
 <a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-linux-x64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-D4F55A?style=for-the-badge&logo=linux&logoColor=white&labelColor=161616" alt="Download for Linux"></a>
 <a href="https://github.com/dhawal-ss/turtle/releases/latest/download/Turtle-ios.ipa"><img src="https://img.shields.io/badge/iPhone_%26_iPad-IPA-D4F55A?style=for-the-badge&logo=apple&logoColor=white&labelColor=161616" alt="Download for iPhone and iPad"></a>
 </p>
@@ -54,7 +53,7 @@ Use the buttons at the top, or pick a file from the
 | Android 7 or newer | `androidApp-release.apk` | Open the APK and allow the install. |
 | Android TV, Google TV | the same APK | Sideload it (the Downloader app or `adb install` both work). TVs get their own layout, made for a remote. |
 | Windows 10 and 11 | `Turtle-windows-x64.zip` | Unzip it anywhere and run `Turtle.exe`. Nothing to install. |
-| macOS 15 or newer | `Turtle-macos-arm64.dmg` for Apple silicon, `Turtle-macos-x64.dmg` for Intel | It isn't signed, so the first time right-click the app and choose Open. |
+| macOS 15 or newer | `Turtle-macos-arm64.dmg` (Apple silicon only) | It isn't signed, so the first time right-click the app and choose Open. |
 | Linux, x64 | `Turtle-linux-x64.AppImage` | `chmod +x` it, then run it. |
 | iPhone and iPad, iOS 15 or newer | `Turtle-ios.ipa` | Unsigned. Install it with SideStore, AltStore or whatever sideloading tool you already use. It isn't on the App Store and won't be. |
 

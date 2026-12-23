@@ -1,27 +1,47 @@
-# Turtle's own release: builds a signed Android APK, the Windows portable zip, the macOS DMGs, the
-# Linux AppImage and the unsigned iOS app (for sideloading) from a v<version> tag
-# and attaches them, with SHA256SUMS, to a DRAFT release in this repository. A maintainer reviews the
-# draft and publishes it by hand. Procedure, secrets and rollback: turtle/docs/release.md.
+# Turtle's own release: builds a signed Android APK, the Windows portable zip, the macOS DMG, the
+# Linux AppImage and the unsigned iOS app (for sideloading), and attaches them, with SHA256SUMS, to
+# a DRAFT release in this repository. A maintainer reviews the draft and publishes it by hand.
+# Procedure, secrets and rollback: turtle/docs/release.md.
+#
+# The apps are built before the tag. A push to main whose version has no tag yet builds everything
+# and keeps it with the run. The v<version> tag on that commit then only moves those files into the
+# draft, which takes a few minutes. If the build is still going, the tag waits for it; if there is
+# none, the tag builds the apps itself.
+#
+# The iPhone app takes about forty minutes to link, so the release does not wait for it: the tag's
+# last job adds it, and its line in SHA256SUMS, when it is done.
+#
+# The builds leave out the commit they were made from (metrolist.sourceRevision). It only labels crash
+# reports, which Turtle does not send, and with it in the shared code nothing could be reused from the
+# build before.
 #
 # No secret lives in the repository: signing material comes only from repository secrets.
 name: Turtle release
 
 on:
   push:
+    branches: [main]
     tags: ['v*.*.*']
+  # Builds the apps without releasing them.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: turtle-release-${{ github.ref }}
-  cancel-in-progress: false
+# Each app's job has its own concurrency group: a newer push to main replaces the build before it, but
+# one with nothing to build (its version is already tagged) leaves a running iPhone build alone. A tag
+# is never cut short.
 
 jobs:
   prepare:
     name: Check version, changelog and repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to find the build main already made of this commit
     outputs:
+      build: ${{ steps.plan.outputs.build }}
+      run_id: ${{ steps.plan.outputs.run_id }}
       version: ${{ steps.identity.outputs.version }}
       version_code: ${{ steps.identity.outputs.version_code }}
       application_id: ${{ steps.identity.outputs.application_id }}
@@ -50,7 +70,17 @@ jobs:
             echo "application_id=$application_id"
           } >> "$GITHUB_OUTPUT"
 
+      # build: the apps have to be built in this run. run_id: main's run that already built this commit.
+      - name: Build, or use what main built
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: bash turtle/scripts/release-plan.sh
+
       - name: Tag must be v<version>
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
@@ -62,6 +92,7 @@ jobs:
           [[ "$TAG" == "v$VERSION" ]] || { echo "::error::Tag $TAG does not match v$VERSION in turtle/branding.properties"; exit 1; }
 
       - name: Android signing certificate is pinned
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -71,6 +102,7 @@ jobs:
           [[ "$(tr -d ' :\r\n' < "$pin")" =~ ^[0-9A-Fa-f]{64}$ ]] || { echo "::error::$pin is not a SHA-256 digest (turtle/docs/release.md)."; exit 1; }
 
       - name: Releases go only to TurtleRelease.REPOSITORY
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         env:
           REPOSITORY: ${{ github.repository }}
@@ -80,9 +112,10 @@ jobs:
           [[ "$declared" == "$REPOSITORY" ]] || { echo "::error::TurtleRelease.REPOSITORY is '$declared' but this workflow runs in '$REPOSITORY'"; exit 1; }
 
       - name: androidVersionCode must grow
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ steps.identity.outputs.version }}
           VERSION_CODE: ${{ steps.identity.outputs.version_code }}
         run: |
           set -euo pipefail
@@ -104,6 +137,7 @@ jobs:
           echo "androidVersionCode $highest ($highest_tag) -> $VERSION_CODE"
 
       - name: Changelog must have a section for this version
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         env:
           VERSION: ${{ steps.identity.outputs.version }}
@@ -117,6 +151,7 @@ jobs:
           [[ -s release-notes.md ]] || { echo "::error::The '## $VERSION' section in turtle/docs/changelog.md is empty"; exit 1; }
 
       - name: Upstream merge is at most seven days old
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         env:
           ALLOW_STALE: ${{ vars.TURTLE_ALLOW_STALE_UPSTREAM }}
@@ -148,19 +183,22 @@ jobs:
           fi
 
       - name: Updaters point at Turtle's releases
+        if: steps.plan.outputs.release == 'true'
         shell: bash
         run: bash turtle/scripts/check-release-endpoints.sh
 
       - name: Keep the release notes
+        if: steps.plan.outputs.release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
         with:
           name: turtle-release-notes
           path: release-notes.md
-          retention-days: 7
+          retention-days: 14
 
   engines:
     name: Engine tests and golden sets
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -172,12 +210,14 @@ jobs:
         with:
           cache-scope: turtle-release-engines
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
       - name: Engine tests
         run: ./gradlew -p turtle/engines check --console=plain --no-daemon
 
   bridge:
     name: Bridge and Shell tests
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -196,6 +236,7 @@ jobs:
         with:
           cache-scope: turtle-release-bridge
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
       - name: Install desktop runtime libraries
         shell: bash
         run: |
@@ -208,7 +249,11 @@ jobs:
 
   android:
     name: Signed Android APK
-    needs: [prepare, engines, bridge]
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    concurrency:
+      group: turtle-release-android-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -228,6 +273,7 @@ jobs:
           cache-scope: turtle-release-android
           # The release build reads signing secrets at configuration time; keep them out of the cache.
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
@@ -262,7 +308,7 @@ jobs:
           LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
         run: |
           set -euo pipefail
-          ./gradlew :androidApp:assembleRelease "-PappVersion=$VERSION" \
+          ./gradlew :androidApp:assembleRelease "-PappVersion=$VERSION" -Pmetrolist.sourceRevision= \
             -x :androidApp:lintVitalRelease \
             --no-configuration-cache --no-daemon --console=plain \
             "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
@@ -299,11 +345,15 @@ jobs:
         with:
           name: turtle-android
           path: release-assets/androidApp-release.apk
-          retention-days: 7
+          retention-days: 14
 
   windows:
     name: Windows portable zip
-    needs: [prepare, engines, bridge]
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    concurrency:
+      group: turtle-release-windows-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: windows-latest
     timeout-minutes: 120 # room for a first build of the FFmpeg cache
     env:
@@ -327,16 +377,27 @@ jobs:
         with:
           cache-scope: turtle-release-windows
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       # Installer icons are committed (logo.ico, logo.icns, logo.png, drawn by turtle/scripts/TurtleIcons.java).
       # Upstream's generate-icons action is not run: it would paste that tile, shrunk, onto a black circle.
 
+      # Upstream's helper for signing in. It changes a few times a year, so it is kept between builds.
+      - name: Restore the Windows login helper
+        id: helper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: desktopApp/src/desktopMain/resources/windows
+          key: turtle-windows-login-helper-${{ hashFiles('metro-wv2-helper/**') }}
+
       - name: Set up .NET SDK
+        if: steps.helper.outputs.cache-hit != 'true'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: metro-wv2-helper/global.json
 
       - name: Build Windows login helper
+        if: steps.helper.outputs.cache-hit != 'true'
         shell: pwsh
         working-directory: metro-wv2-helper
         run: |
@@ -355,7 +416,7 @@ jobs:
           set -euo pipefail
           # Only the old zip: dist/ffmpeg holds the jar "Prepare desktop FFmpeg" just handed to Gradle.
           rm -f dist/Metrolist-Desktop-Windows.zip
-          ./gradlew :desktopApp:assembleWindowsRelease "-PappVersion=$VERSION" \
+          ./gradlew :desktopApp:assembleWindowsRelease "-PappVersion=$VERSION" -Pmetrolist.sourceRevision= --init-script turtle/scripts/no-shrink.init.gradle \
             -Pmetrolist.debug=false \
             -Pmetrolist.desktop.arch=x86_64 \
             --no-configuration-cache --no-daemon --console=plain
@@ -372,16 +433,20 @@ jobs:
         with:
           name: turtle-windows
           path: release-assets/*.zip
-          retention-days: 7
+          retention-days: 14
 
   # The unsigned IPA for iPhone and iPad, which the listener signs with a sideloading tool
   # (turtle/docs/release.md). Built as turtle-ios.yml builds it; that file says why each library is
   # linked on its own. The link and Xcode's own Gradle step must see the same build inputs or
-  # everything links twice, so both get the same keys. The draft does not wait on this job's
+  # everything links twice, so both get the same keys. The draft does not need this job's
   # success: without it the release is made with no IPA and says so.
   ios:
     name: Unsigned iOS app
-    needs: [prepare, engines, bridge]
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    concurrency:
+      group: turtle-release-ios-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: macos-15-intel
     timeout-minutes: 150
     env:
@@ -401,12 +466,15 @@ jobs:
         with:
           cache-scope: turtle-release-ios
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       - name: Link each library on its own
         shell: bash
         run: |
           mkdir -p "$HOME/.gradle"
           echo "kotlin.internal.native.enableReleaseBinaryCache=true" >> "$HOME/.gradle/gradle.properties"
+          # Here, and not as a flag, so that Xcode's own Gradle step sees the same.
+          echo "metrolist.sourceRevision=" >> "$HOME/.gradle/gradle.properties"
 
       # As in turtle-ios.yml: the runner's default Xcode is too old for upstream's iOS code.
       - name: Newest Xcode
@@ -414,8 +482,7 @@ jobs:
         shell: bash
         run: bash turtle/scripts/select-xcode.sh
 
-      # The library caches turtle-ios.yml saved on main; without them the link takes about
-      # twenty minutes longer. A release saves none of its own.
+      # Without these library caches the link takes about twenty minutes longer. Builds on main save them.
       - name: Restore Kotlin Native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6, the pin upstream's iOS job uses
         with:
@@ -438,8 +505,22 @@ jobs:
           bash turtle/scripts/ci-heartbeat.sh &
           ./gradlew :turtle-ui:linkReleaseFrameworkIosArm64 --no-daemon --console=plain --no-configuration-cache
 
+      # Saved under the number of library caches built so far: a run that built more saves a new
+      # copy, and a run that built none finds its key taken and saves nothing.
+      - name: Count library caches
+        id: konan
+        if: github.ref_type != 'tag'
+        shell: bash
+        run: echo "caches=$(find "$HOME/.konan" -type d -name '*-cache' | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - name: Save Kotlin Native
+        if: github.ref_type != 'tag'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: turtle-konan-ipa-library-caches-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('gradle/libs.versions.toml') }}-${{ steps.konan.outputs.caches }}
+
       # build-ios.sh stops unless the app's id and version are branding.properties', which the
-      # prepare job has already matched to the tag.
+      # prepare job has already read.
       - name: Build the unsigned app
         shell: bash
         env:
@@ -460,13 +541,17 @@ jobs:
           name: turtle-ios
           path: release-assets/*.ipa
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
 
   # The Mac and Linux apps, built the way turtle-builds.yml builds them. Like the iOS app they join
   # the draft when their job passed and never hold it back: neither has been through a release yet.
   macos:
     name: macOS ${{ matrix.arch }} DMG
-    needs: [prepare, engines, bridge]
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    concurrency:
+      group: turtle-release-macos-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120 # room for a first build of the FFmpeg cache
     strategy:
@@ -475,8 +560,6 @@ jobs:
         include:
           - arch: arm64
             runner: macos-15
-          - arch: x64
-            runner: macos-15-intel
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -498,6 +581,7 @@ jobs:
         with:
           cache-scope: turtle-release-macos-${{ matrix.arch }}
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       - name: Build the DMG
         shell: bash
@@ -511,7 +595,7 @@ jobs:
           set -euo pipefail
           # The init script gives the bundle a version macOS packaging accepts while Turtle is at 0.x.
           # Run again if upstream's Finder step fails, which it sometimes does on the Intel runner.
-          bash turtle/scripts/retry-mac-packaging.sh ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$VERSION"             --init-script turtle/scripts/mac-package-version.init.gradle             -Pmetrolist.debug=false             -Pmetrolist.verifyPackaging=false             --no-configuration-cache --no-daemon --console=plain
+          bash turtle/scripts/retry-mac-packaging.sh ./gradlew :desktopApp:packageReleaseDmg "-PappVersion=$VERSION" -Pmetrolist.sourceRevision= --init-script turtle/scripts/no-shrink.init.gradle             --init-script turtle/scripts/mac-package-version.init.gradle             -Pmetrolist.debug=false             -Pmetrolist.verifyPackaging=false             --no-configuration-cache --no-daemon --console=plain
           shopt -s nullglob
           files=(desktopApp/build/compose/binaries/main-release/dmg/*.dmg)
           (( ${#files[@]} == 1 )) || { echo "::error::Expected one DMG, found ${#files[@]}: ${files[*]}"; exit 1; }
@@ -523,11 +607,15 @@ jobs:
         with:
           name: turtle-macos-${{ matrix.arch }}
           path: release-assets/*.dmg
-          retention-days: 7
+          retention-days: 14
 
   linux:
     name: Linux AppImage
-    needs: [prepare, engines, bridge]
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    concurrency:
+      group: turtle-release-linux-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120 # room for a first build of the FFmpeg cache
     env:
@@ -551,6 +639,7 @@ jobs:
         with:
           cache-scope: turtle-release-linux
           persist-configuration-cache: 'false'
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       - name: Build the AppImage
         shell: bash
@@ -561,7 +650,7 @@ jobs:
           LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
         run: |
           set -euo pipefail
-          ./scripts/build_appimage.sh "-PappVersion=$VERSION" -Pmetrolist.verifyPackaging=false
+          ./scripts/build_appimage.sh "-PappVersion=$VERSION" -Pmetrolist.sourceRevision= --init-script turtle/scripts/no-shrink.init.gradle -Pmetrolist.verifyPackaging=false
           test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
           mkdir -p release-assets
           # Named after upstream by the packaging script, as on Windows.
@@ -572,20 +661,16 @@ jobs:
         with:
           name: turtle-linux
           path: release-assets/Turtle-linux-x64.AppImage
-          retention-days: 7
+          retention-days: 14
 
-  publish:
-    name: Draft release
-    needs: [prepare, android, windows, macos, linux, ios]
-    # The Android and Windows apps are the release; the Mac, Linux and iOS apps join it when their jobs passed.
-    if: ${{ !cancelled() && needs.android.result == 'success' && needs.windows.result == 'success' }}
+  # Everything a release carries, in one artifact. It exists only when the tests passed and the
+  # Android and Windows apps were built, so finding it is what tells a tag that the commit is ready.
+  package:
+    name: Pack the release
+    needs: [prepare, engines, bridge, android, windows, macos, linux]
+    # The Android and Windows apps are the release; the Mac and Linux apps join it when their jobs passed.
+    if: ${{ !cancelled() && needs.engines.result == 'success' && needs.bridge.result == 'success' && needs.android.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Collect assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -604,16 +689,47 @@ jobs:
             if [[ -f "artifacts/$1/$2" ]]; then
               cp "artifacts/$1/$2" release-assets/
             else
-              echo "::warning::$2 did not build, so this draft does not have it. Re-run its job and attach the file (and add its line to SHA256SUMS) before publishing, or publish without it: its download button in the README will 404 until a release has the file."
+              echo "::warning::$2 did not build, so this release will not have it. Re-run the failed jobs of this run before tagging, or release without it: its download button in the README will 404 until a release has the file."
             fi
           }
           optional turtle-macos-arm64 Turtle-macos-arm64.dmg
-          optional turtle-macos-x64 Turtle-macos-x64.dmg
           optional turtle-linux Turtle-linux-x64.AppImage
-          optional turtle-ios Turtle-ios.ipa
-          cp artifacts/turtle-release-notes/release-notes.md .
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           cat release-assets/SHA256SUMS
+          cp artifacts/turtle-release-notes/release-notes.md .
+
+      - name: Keep the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-release
+          path: |
+            release-assets/
+            release-notes.md
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Draft release
+    needs: [prepare, package]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.prepare.result == 'success' && (needs.prepare.outputs.run_id != '' || needs.package.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ needs.prepare.outputs.run_id || github.run_id }}
+    steps:
+      - name: Get the packed release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name turtle-release --dir .
+          (cd release-assets && sha256sum --check SHA256SUMS)
 
       - name: Create the draft release
         shell: bash
@@ -626,3 +742,26 @@ jobs:
             --verify-tag \
             --title "Turtle $VERSION" \
             --notes-file release-notes.md
+
+  # The iPhone app joins the release when it is ready, before or after the draft is published.
+  iphone:
+    name: Add the iPhone app
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ needs.prepare.outputs.run_id || github.run_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Wait for the app and attach it
+        shell: bash
+        run: bash turtle/scripts/release-iphone.sh

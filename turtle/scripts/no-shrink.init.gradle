@@ -1,0 +1,9 @@
+// Passed to Gradle with --init-script by the desktop jobs of turtle-release.yml. ProGuard still runs,
+// because upstream's packaging takes out the other systems' native libraries in the same step, but it
+// no longer looks for unused code. On a Windows PC that took the step from 4m24s to 2m37s (23 Dec
+// 2026), and the app's jars went from 154 to 173 MB.
+gradle.afterProject { project ->
+    if (project.path != ':desktopApp') return
+    def release = project.extensions.getByName('compose').extensions.getByName('desktop').application.buildTypes.release
+    release.proguard.configurationFiles.from(project.rootProject.file('turtle/scripts/no-shrink.pro'))
+}
