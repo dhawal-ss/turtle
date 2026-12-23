@@ -8,6 +8,34 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
+## 0.1.3
+
+Mostly fixes, and a quicker desktop app.
+
+- **Deleted plays stay deleted.** After clearing your history, a play could come back the next time
+  Turtle started. Clearing now also forgets what Turtle learned from those plays. Your likes,
+  playlists and artist picks stay.
+- **Queue edits work properly on desktop.** Dragging songs around could do nothing at all. Clearing
+  a long queue is one step now, and Undo puts everything back. If a change can't be made, Turtle
+  says so.
+- **Quicker on Windows.** On our test PC Turtle opens in about 1.4 seconds instead of 2.7, uses
+  about a quarter less memory when idle, and starts the first song in about half a second instead
+  of 1.6.
+- **Search keeps up with your typing**, also in big libraries. Offline, it no longer misses a
+  downloaded song because too many others matched first.
+- **It's called Turtle on Windows too.** The taskbar icon was a blank white square. Now it's the
+  turtle, and the file's properties and Task Manager say Turtle.
+- **Less work on phones and TVs.** While a song plays, Home redraws about a quarter as often as it
+  did.
+- Turning off "TV layout" doesn't hide the mini player any more.
+- On Linux, Turtle no longer starts itself twice each time you open it.
+
+Things to know:
+
+- The Discord status still says Metrolist. Turtle needs its own Discord app for that.
+- Last.fm sign-in still fails, for the reason below.
+- Nobody has tried the Mac and Linux changes on a real computer yet. If something is off, tell us.
+
 ## 0.1.2
 
 Mostly a fix for Android TV, plus the Mac changes from 0.1.1, which never went out.

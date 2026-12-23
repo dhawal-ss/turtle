@@ -80,6 +80,8 @@ fun PlayerSheetSurface(
             PlayerSheetContainerStyle(color, cornerRadius, expressive, elevation, border)
         }
     SideEffect { container?.style = style }
+    // Turtle: HOOKS.md #93. A player that isn't drawn on this surface must not inherit its place and clip.
+    androidx.compose.runtime.DisposableEffect(container) { onDispose { container?.bounds = null; container?.style = null } }
     val shape = remember(style) { style.shape(0f) }
     val surfaceModifier =
         modifier.then(if (onClick != null) Modifier.focusOutline(shape) else Modifier).then(

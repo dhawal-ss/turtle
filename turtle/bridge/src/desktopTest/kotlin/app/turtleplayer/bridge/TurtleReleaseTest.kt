@@ -1,5 +1,6 @@
 package app.turtleplayer.bridge
 
+import com.metrolist.shared.turtle.TurtleDesktopPaths
 import java.io.File
 import java.util.Properties
 import kotlin.test.Test
@@ -37,6 +38,15 @@ class TurtleReleaseTest {
         val versionCode = branding.getProperty("androidVersionCode").toInt()
         assertTrue(versionCode >= 1)
         assertTrue(Regex("""\d+\.\d+\.\d+""").matches(branding.getProperty("version")), branding.getProperty("version"))
+    }
+
+    /** Upstream restarts the app when Java's crash log isn't set to the app's own folder (HOOKS.md #92). */
+    @Test
+    fun theLinuxLauncherLogsWhereTheAppExpectsIt() {
+        val launcher = File(repoDir, "desktopApp/packaging-launchers.gradle.kts").readText()
+        val state = TurtleDesktopPaths.root("Linux", localAppData = null, userHome = "/home/me").resolve("state")
+        val expected = state.invariantSeparatorsPath.substringAfter("/home/me/") + "/metrolist/logs"
+        assertTrue("*) METROLIST_LOG_DIR=\"\$HOME/$expected\" ;;" in launcher, "the Linux launcher must use ~/$expected")
     }
 
     @Test

@@ -7,7 +7,7 @@ the procedure. Owner decisions behind it: 23 Nov 2026 (roadmap step 5b).
 
 | What | Where | Notes |
 | --- | --- | --- |
-| Version (`0.1.2`), Android `versionCode` (`3`), Android app id (`app.turtleplayer`) | `turtle/branding.properties` | The single source. The app id is permanent once shipped |
+| Version (`0.1.3`), Android `versionCode` (`4`), Android app id (`app.turtleplayer`) | `turtle/branding.properties` | The single source. The app id is permanent once shipped |
 | Release repository (`dhawal-ss/turtle`) | `turtle/bridge/.../TurtleRelease.kt` | Both in-app updaters read it (HOOKS.md #64, #65) |
 | Release notes | `turtle/docs/changelog.md` | One `## <version>` section per release |
 | Build and draft release | `.github/workflows/turtle-release.yml` | Runs on a `v*.*.*` tag |

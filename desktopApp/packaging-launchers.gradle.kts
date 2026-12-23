@@ -258,7 +258,7 @@ export METROLIST_CDS_CACHE
 
 case "$XDG_STATE_HOME" in
     /*) METROLIST_LOG_DIR="$XDG_STATE_HOME/metrolist/logs" ;;
-    *) METROLIST_LOG_DIR="$HOME/.local/state/metrolist/logs" ;;
+    *) METROLIST_LOG_DIR="$HOME/.turtleplayer/state/metrolist/logs" ;; # Turtle: HOOKS.md #92
 esac
 METROLIST_JVM_ERROR_FILE="$(printf '%s' "$METROLIST_LOG_DIR" | sed 's/%/%%/g')/hs_err_pid%p.log"
 export METROLIST_JVM_ERROR_FILE

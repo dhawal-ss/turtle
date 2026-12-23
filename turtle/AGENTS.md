@@ -13,7 +13,7 @@ outside the repository, which holds only what Turtle needs to build, ship and be
 - Build features in our modules under `turtle/`. Never edit upstream files to add behavior.
 - When an upstream file must change, keep it to a one-line call into our code and add a row to
   `turtle/HOOKS.md` in the same PR. CI (Turtle verify) fails a push to `main` otherwise. Budget:
-  92 hook lines, one free (raised from 90 on 5 Dec 2026 for first run's privacy link; the ledger
+  122 hook lines, none free (last raised on 22 Dec 2026 for Turtle's name on desktop and Linux's start; the ledger
   records each raise and the running total; reconcile with the owner before adding one). Release identity lives in
   `turtle/branding.properties` and `TurtleRelease`; see `turtle/docs/release.md`.
 - Upstream files Turtle does not use (store listings, other packaging, upstream's CI and user docs)
