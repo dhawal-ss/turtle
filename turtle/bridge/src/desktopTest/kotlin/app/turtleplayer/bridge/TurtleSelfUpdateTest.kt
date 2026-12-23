@@ -197,9 +197,11 @@ class TurtleSelfUpdateTest {
             .map { File(it, "turtle/scripts/name-windows-launcher.ps1") }.first { it.isFile }.readText()
         val time = Regex("""fileTime = \[DateTime]::new\((\d+), (\d+), (\d+)""").find(script)!!.groupValues.drop(1).map(String::toInt)
         assertEquals(TurtleStartCache.FILE_TIME_MS, java.time.LocalDate.of(time[0], time[1], time[2]).toEpochDay() * 86_400_000L)
-        val state = com.metrolist.shared.turtle.TurtleDesktopPaths.root("Windows 11", "C:\\Local", "C:\\Users\\a").resolve("state")
+        // A full path on every system: Linux takes C:\Local for a relative one, and the app ignores those.
+        val local = File("/Local").absoluteFile
+        val state = com.metrolist.shared.turtle.TurtleDesktopPaths.root("Windows 11", local.path, "/Users/a").resolve("state")
         assertTrue(
-            "\$LOCALAPPDATA/" + state.relativeTo(File("C:\\Local")).path.replace('\\', '/') + "/metrolist/logs/hs_err_pid%p.log" in script,
+            "\$LOCALAPPDATA/" + state.relativeTo(local).path.replace('\\', '/') + "/metrolist/logs/hs_err_pid%p.log" in script,
             "an error log path the app does not expect makes it start twice",
         )
     }
