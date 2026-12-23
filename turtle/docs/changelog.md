@@ -10,8 +10,16 @@ people downloading, the way you'd tell a friend what's new ("How we write" in `t
 
 ## 0.1.3
 
-Mostly fixes, and a quicker desktop app.
+The first update since 0.1.0. Music on TVs doesn't stop by itself any more, the desktop app is
+quicker, and a lot of small things got fixed.
 
+- **Music on the TV doesn't stop after a few minutes.** When nobody touched the remote for a while,
+  the TV started its screensaver, and some TVs (TCL's, at least) pause whatever is playing when that
+  happens. Now Turtle keeps the screen on while something is playing. Pause it and the screensaver
+  comes back on the TV's usual timer.
+- **A song that won't play gets skipped** instead of stopping everything. If three in a row fail, or
+  the internet drops, it still stops. If you liked it the old way, turn off "Skip to the next song
+  on error" in Settings, Playback & audio.
 - **Deleted plays stay deleted.** After clearing your history, a play could come back the next time
   Turtle started. Clearing now also forgets what Turtle learned from those plays. Your likes,
   playlists and artist picks stay.
@@ -21,23 +29,26 @@ Mostly fixes, and a quicker desktop app.
 - **Quicker on Windows.** On our test PC Turtle opens in about 1.4 seconds instead of 2.7, uses
   about a quarter less memory when idle, and starts the first song in about half a second instead
   of 1.6.
-- **Search keeps up with your typing**, also in big libraries. Offline, it no longer misses a
-  downloaded song because too many others matched first.
-- **It's called Turtle on Windows too.** The taskbar icon was a blank white square. Now it's the
-  turtle, and the file's properties and Task Manager say Turtle.
 - **Fewer gaps and lost taps on desktop.** About a third of song changes had a fifth of a second of
-  silence in them. Pressing Pause while a song was still loading did nothing. A jump far ahead could
-  drop you back where you were, and a crossfade could fade to silence if the next song was slow. Those
-  are fixed.
+  silence in them. Pressing Pause while a song was still loading did nothing. A crossfade could fade
+  to silence if the next song was slow. Those are fixed.
+- **Jumping far ahead in a song on desktop** drops you back where you were much less often. It can
+  still happen when YouTube refuses the request, and then Turtle tells you.
 - **Better on slow connections.** On desktop the next song used to download over the one you're
   hearing. Now it waits its turn. If the next song fails to load, Turtle tries it once more.
 - **Songs from an imported playlist file play on Windows.** They didn't start at all before.
-- **Don't save what I play for now** is in the player's menu, for when a friend picks the music or
-  you play rain sounds all night. The queue shows it's on, and it stays on until you turn it off.
+- **Search keeps up with your typing**, also in big libraries. Offline, it no longer misses a
+  downloaded song because too many others matched first.
 - **Search says why it's empty**: offline, no answer, or hidden by your own blocks. Downloads show
   what's waiting, paused or failed, and you can retry only the failed ones.
+- **Don't save what I play for now** is in the player's menu, for when a friend picks the music or
+  you play rain sounds all night. The queue shows it's on, and it stays on until you turn it off.
 - **Large text and right-to-left languages work better.** Words aren't cut in the middle, the
   player's menu scrolls on small phones, and swipes and arrows go the right way.
+- **It's called Turtle on Windows and Mac too.** On Windows the taskbar icon was a blank white
+  square. Now it's the turtle, and the file's properties and Task Manager say Turtle. On a Mac, the
+  app in the DMG is `Turtle.app`, and the menu bar and the question about finding devices on your
+  network say Turtle.
 - **Less work on phones and TVs.** While a song plays, Home redraws about a quarter as often as it
   did.
 - Turning off "TV layout" doesn't hide the mini player any more.
@@ -45,40 +56,19 @@ Mostly fixes, and a quicker desktop app.
 
 Things to know:
 
-- The Discord status still says Metrolist. Turtle needs its own Discord app for that.
-- Last.fm sign-in still fails, for the reason below.
-- On iPhone and iPad the second try for the next song is written but hasn't run on a device yet.
-- Nobody has tried the Mac and Linux changes on a real computer yet. If something is off, tell us.
-
-## 0.1.2
-
-Mostly a fix for Android TV, plus the Mac changes from 0.1.1, which never went out.
-
-- **Music on the TV doesn't stop after a few minutes any more.** When nobody touched the remote
-  for a while, the TV started its screensaver, and some TVs (TCL's, at least) pause whatever is
-  playing when that happens. So music stopped 10 to 20 minutes in. Now Turtle keeps the screen on
-  while something is playing. Pause it and the screensaver comes back on the TV's usual timer.
-- A song that won't play gets skipped instead of stopping everything. If three in a row fail, or
-  the internet drops, it still stops. If you liked it the old way, turn off "Skip to the next song
-  on error" in Settings, Playback & audio.
-- **The Mac app is called Turtle.** The app in the DMG is `Turtle.app` and the menu bar says
-  Turtle. In 0.1.0 both still said Metrolist.
-- When macOS asks whether the app may find devices on your network (that's for casting), the
-  question now names Turtle.
-
-Things to know:
-
+- This is the first time Turtle updates itself. On Android it asks once for permission to install
+  apps.
 - On a TV, the screen stays on for as long as music plays. Leave something playing all night and
   the TV stays on all night.
 - If 0.1.0 is already on your Mac, the update fixes the menu bar, but the app's file keeps its old
   name. To get `Turtle.app`, drag the app from the new DMG into Applications and delete the old
   one. Your library and settings stay either way.
-- This is the first update, so it's the first time Turtle updates itself. On Android it asks once
-  for permission to install apps.
+- Nobody has used Turtle on a real Mac, Linux PC, iPhone or iPad yet. The Mac app gets started once
+  on a test Mac before each release, and the iPhone app in Apple's simulator. If something is off,
+  tell us.
+- Nothing is signed for Windows or Mac, so the first-start warnings from 0.1.0 still apply.
 - Last.fm sign-in still fails. It needs a key from Last.fm that Turtle doesn't have yet.
-- The Mac build gets started once on a test Mac before each release, and it opens. Nobody has
-  used it on a real Mac yet, and the same goes for Linux, iPhone and iPad. Nothing is signed, so
-  the first-start warnings from 0.1.0 still apply.
+- The Discord status still says Metrolist. Turtle needs its own Discord app for that.
 
 ## 0.1.0
 
