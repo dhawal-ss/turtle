@@ -1,7 +1,9 @@
 // Passed to Gradle with --init-script by the desktop jobs of turtle-release.yml. ProGuard still runs,
 // because upstream's packaging takes out the other systems' native libraries in the same step, but it
-// no longer looks for unused code. On a Windows PC that took the step from 4m24s to 2m37s (23 Dec
-// 2026), and the app's jars went from 154 to 173 MB.
+// copies the classes as they are. Working out their verification data again, which the compilers had
+// already written, was nine tenths of its time: 301 seconds became 31 on a Windows PC limited to three
+// cores (23 Dec 2026). All 40,649 classes had the same code and verification data as before. Unused
+// code stays in, so the app's jars take 180 MB instead of 161.
 gradle.afterProject { project ->
     if (project.path != ':desktopApp') return
     def release = project.extensions.getByName('compose').extensions.getByName('desktop').application.buildTypes.release
