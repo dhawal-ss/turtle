@@ -8,6 +8,14 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
+## 0.1.4
+
+Things to know:
+
+- **No more updates for Intel Macs.** 0.1.3 is the last version for them. It keeps working, but
+  Turtle won't offer a newer one. Macs with Apple silicon still get every update.
+- The iPhone and iPad file can show up about half an hour after the others.
+
 ## 0.1.3
 
 The first update since 0.1.0. Music on TVs doesn't stop by itself any more, the desktop app is
