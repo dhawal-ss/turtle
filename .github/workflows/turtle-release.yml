@@ -245,7 +245,7 @@ jobs:
       - name: Bridge and Shell tests
         env:
           JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
-        run: ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest --console=plain --no-daemon
+        run: ./gradlew :turtle-bridge:desktopTest :turtle-ui:desktopTest -Pmetrolist.sourceRevision= --console=plain --no-daemon
 
   android:
     name: Signed Android APK
