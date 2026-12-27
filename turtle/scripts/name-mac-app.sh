@@ -67,6 +67,11 @@ done
 mv "$app/Contents/MacOS/Metrolist" "$app/Contents/MacOS/Turtle"
 mv "$app/Contents/app/Metrolist.cfg" "$app/Contents/app/Turtle.cfg"
 "$buddy" -c 'Set :CFBundleExecutable Turtle' "$plist"
+# The icon file, and the line that points at it.
+if [[ -f "$app/Contents/Resources/Metrolist.icns" ]]; then
+  mv "$app/Contents/Resources/Metrolist.icns" "$app/Contents/Resources/Turtle.icns"
+  "$buddy" -c 'Set :CFBundleIconFile Turtle.icns' "$plist"
+fi
 # Its own id, so macOS never takes Turtle and Metrolist for the same app.
 "$buddy" -c "Set :CFBundleIdentifier $(sed -n 's/^androidApplicationId=//p' "$here/../branding.properties" | tr -d '\r').desktop" "$plist"
 "$buddy" -c 'Set :CFBundleURLTypes:0:CFBundleURLName Turtle URL' "$plist"
@@ -89,6 +94,8 @@ done
 grep -qF 'ErrorFile=$HOME/.turtleplayer/state/metrolist/logs/' "$app"/Contents/app/*.cfg \
   || echo "warning: the launcher's error log path did not change, so Turtle still starts twice" >&2
 plutil -lint "$plist" > /dev/null || { echo "error: Info.plist is not valid after the edit" >&2; exit 1; }
+icon="$("$buddy" -c 'Print :CFBundleIconFile' "$plist")"
+[[ -f "$app/Contents/Resources/$icon" ]] || { echo "error: Info.plist names the icon $icon, which is not in the bundle" >&2; exit 1; }
 # What stays is lowercase: the link schemes.
 if plutil -convert xml1 -o - "$plist" | grep -E '<string>[^<]*Metrolist'; then
   echo "error: Info.plist still says Metrolist (above)" >&2
