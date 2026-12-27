@@ -213,11 +213,11 @@ object DesktopCrashRecovery {
         if (WaylandScale.isNativeWaylandActive()) {
             // Swing is headless under native Wayland, so save through the file portal.
             shareScope.launch {
-                runCatching { saveDesktopFile(label(Res.string.crash_share_title), "metrolist-crash", "txt")?.writeText(report) }
+                runCatching { saveDesktopFile(label(Res.string.crash_share_title), "turtle-crash", "txt")?.writeText(report) } // Turtle: HOOKS.md #108
             }
             return
         }
-        val chooser = JFileChooser().apply { selectedFile = File("metrolist-crash.txt") }
+        val chooser = JFileChooser().apply { selectedFile = File("turtle-crash.txt") } // Turtle: HOOKS.md #108
         if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile.writeText(report)
     }
 }

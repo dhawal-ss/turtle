@@ -794,7 +794,7 @@ private fun startupRuntimeAvailable(): Boolean {
 
 private fun configureLinuxWindowIdentity() {
     if (!OsUtil.isLinux) return
-    System.setProperty("awt.app.id", "Metrolist")
+    System.setProperty("awt.app.id", "Turtle") // Turtle: HOOKS.md #108
     if (WaylandScale.isNativeWaylandActive()) return
     runCatching {
         // XToolkit's constructor names the X11 class after the creating thread, so create it here and then rename it.
@@ -802,7 +802,7 @@ private fun configureLinuxWindowIdentity() {
         if (toolkit.javaClass.name != "sun.awt.X11.XToolkit") return@runCatching
         toolkit.javaClass.getDeclaredField("awtAppClassName").apply {
             isAccessible = true
-            set(null, "Metrolist")
+            set(null, "Turtle") // Turtle: HOOKS.md #108
         }
     }
 }
@@ -1058,7 +1058,7 @@ private fun runDesktopApp(args: Array<String>) {
     flushDesktopCredentialWarnings()
     startup.trace("settings")
 
-    AppLogger.info("Main", "Metrolist starting up")
+    AppLogger.info("Main", "Turtle starting up") // Turtle: HOOKS.md #108
     AppLogger.info("Main", "OS: ${OsUtil.name}")
     val javaVersion = Runtime.version()
     AppLogger.info(

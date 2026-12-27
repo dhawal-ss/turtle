@@ -204,7 +204,7 @@ internal class PipeWireAudioSink(
                     "media.category" to "Playback",
                     "media.role" to "Music",
                     "application.name" to "Turtle",
-                    "node.name" to "metrolist-audio",
+                    "node.name" to "turtle-audio", // Turtle: HOOKS.md #108
                 )) {
                     checkResult(api.pw_properties_set(properties, key, value))
                 }

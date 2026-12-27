@@ -99,7 +99,7 @@ fun StatsScreen() {
             database = koinInject<MusicDatabase>(),
             playbackController = LocalPlaybackController.current,
             onBack = { showWrapped = false },
-            onExport = { saveImage(it, exportLabel, "metrolist-wrapped.png") },
+            onExport = { saveImage(it, exportLabel, "turtle-wrapped.png") }, // Turtle: HOOKS.md #108
             exportLabel = exportLabel,
             desktopLayout = true,
         )
@@ -185,7 +185,7 @@ fun StatsScreen() {
     StatisticsScreen(
         onOpenWrapped = { showWrapped = true },
         exportLabel = exportLabel,
-        onExport = { saveImage(it, exportLabel, "metrolist-statistics.png") },
+        onExport = { saveImage(it, exportLabel, "turtle-statistics.png") }, // Turtle: HOOKS.md #108
         modifier = Modifier.cursorContextMenu(songMenu, openOnSecondaryClick = false),
         artistLookupGeneration = artistLookupGeneration,
         state =

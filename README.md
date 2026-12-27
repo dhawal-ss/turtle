@@ -53,7 +53,7 @@ Use the buttons at the top, or pick a file from the
 | Android 7 or newer | `androidApp-release.apk` | Open the APK and allow the install. |
 | Android TV, Google TV | the same APK | Sideload it (the Downloader app or `adb install` both work). TVs get their own layout, made for a remote. |
 | Windows 10 and 11 | `Turtle-windows-x64.zip` | Unzip it anywhere and run `Turtle.exe`. Nothing to install. |
-| macOS 15 or newer | `Turtle-macos-arm64.dmg` (Apple silicon only) | It isn't signed, so the first time right-click the app and choose Open. |
+| macOS 15 or newer | `Turtle-macos-arm64.dmg` (Apple silicon only) | It isn't signed, so macOS blocks it the first time. Open it once, then go to System Settings, Privacy & Security, and click Open Anyway. |
 | Linux, x64 | `Turtle-linux-x64.AppImage` | `chmod +x` it, then run it. |
 | iPhone and iPad, iOS 15 or newer | `Turtle-ios.ipa` | Unsigned. Install it with SideStore, AltStore or whatever sideloading tool you already use. It isn't on the App Store and won't be. |
 
@@ -84,7 +84,10 @@ fine in Apple's simulator and hasn't been run on a real phone yet, so expect rou
   from "mostly stuff I know" to "all new". Change your mind and the queue changes within a song.
 - **It tells you why.** Songs in the queue carry a small tag: new, a favourite, chill, and so on.
 - **Thumbs that do something.** "Less like this" skips the song and steers the mix away from it.
-- **Search that forgives typos**, and looks through your library and YouTube Music at once.
+- **Search that forgives typos**, and looks through your library and YouTube Music at once. It finds
+  albums by name and artist too.
+- **It keeps going offline.** The queue shows which songs are on your device. Lose the internet and
+  Turtle plays those, then carries on with the rest when it's back.
 - **The usual things too:** synced lyrics, podcasts and audiobooks, downloads for offline, casting,
   and a bunch of themes (Nord, Catppuccin, Dracula, Gruvbox, Tokyo Night and a few more, plus one
   that takes its colour from the cover art).

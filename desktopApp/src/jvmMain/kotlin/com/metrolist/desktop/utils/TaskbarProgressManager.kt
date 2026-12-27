@@ -57,7 +57,7 @@ internal object TaskbarProgressManager {
                     ?.takeIf(String::isNotEmpty)
                     ?.let { "$it.desktop" }
                     ?: LinuxDesktopFileDetector.desktopFilename
-                    ?: "Metrolist.desktop"
+                    ?: "Turtle.desktop" // Turtle: HOOKS.md #108
         } else if (OsUtil.isWindows) {
             windowsHwnd = (window as? ComposeWindow)?.takeIf { it.isDisplayable }?.windowHandle ?: 0L
             if (windowsHwnd == 0L) return

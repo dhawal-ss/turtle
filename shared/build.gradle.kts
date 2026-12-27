@@ -540,7 +540,7 @@ val prepareComposeResourceAliases =
         }
         into(layout.buildDirectory.dir("generated/composeResourceAliases"))
         from(rootProject.file("turtle/branding")) // Turtle: HOOKS.md #44
-        filesMatching("**/strings*.xml") { filter { l -> if ("<string" !in l || Regex("name=\"(credits_|account_menu_license)").containsMatchIn(l)) l else l.replace("Metrolist-KMP", "Turtle").replace("Metrolist", "Turtle").replace("MetroList", "Turtle") } } // Turtle: HOOKS.md #44
+        filesMatching("**/strings*.xml") { filter { l -> if ("<string" !in l || Regex("name=\"(credits_|account_menu_license)").containsMatchIn(l)) l else l.replace("Metrolist-KMP", "Turtle").replace("Metrolist", "Turtle").replace("MetroList", "Turtle").replace("मेट्रोलिस्ट", "Turtle").replace(">metrolist-backup<", ">turtle-backup<") } } // Turtle: HOOKS.md #44
     }
 
 compose.resources {

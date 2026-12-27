@@ -4,9 +4,10 @@
 #
 #   bash turtle/scripts/name-mac-app.sh <dmg from the build> <dmg to ship>
 #
-# The bundle's folder is renamed, and its Info.plist gets Turtle as the name the menu bar shows.
-# The plist edit breaks the build's ad hoc signature, so the bundle is signed again the same way
-# (ad hoc) and checked. The launcher inside (Contents/MacOS/Metrolist) keeps its name.
+# The bundle's folder is renamed, its Info.plist gets Turtle's names and id, and the launcher inside
+# is Contents/MacOS/Turtle. The launcher finds its settings by its own name (Contents/app/<name>.cfg),
+# so the two are renamed together, as on Windows. All that breaks the build's ad hoc signature, so
+# the bundle is signed again the same way (ad hoc) and checked.
 #
 # Done here and not in the packaging build because upstream's own DMG step looks for
 # "Metrolist.app" by name, and changing that needs upstream lines (turtle/HOOKS.md).
@@ -15,6 +16,7 @@ set -euo pipefail
 
 src="${1:?usage: name-mac-app.sh <dmg from the build> <dmg to ship>}"
 out="${2:?usage: name-mac-app.sh <dmg from the build> <dmg to ship>}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 old="Metrolist.app"
 new="Turtle.app"
 
@@ -59,6 +61,15 @@ mv "$mount/$old" "$mount/$new"
 app="$mount/$new"
 plist="$app/Contents/Info.plist"
 buddy=/usr/libexec/PlistBuddy
+for file in "$app/Contents/MacOS/Metrolist" "$app/Contents/app/Metrolist.cfg"; do
+  [[ -f "$file" ]] || { echo "error: the bundle has no ${file#"$app"/}, so its layout changed. Read this script again before shipping." >&2; exit 1; }
+done
+mv "$app/Contents/MacOS/Metrolist" "$app/Contents/MacOS/Turtle"
+mv "$app/Contents/app/Metrolist.cfg" "$app/Contents/app/Turtle.cfg"
+"$buddy" -c 'Set :CFBundleExecutable Turtle' "$plist"
+# Its own id, so macOS never takes Turtle and Metrolist for the same app.
+"$buddy" -c "Set :CFBundleIdentifier $(sed -n 's/^androidApplicationId=//p' "$here/../branding.properties" | tr -d '\r').desktop" "$plist"
+"$buddy" -c 'Set :CFBundleURLTypes:0:CFBundleURLName Turtle URL' "$plist"
 # CFBundleName is the bold name in the menu bar. The other one is the sentence macOS shows when it
 # asks whether Turtle may look for devices on the local network.
 "$buddy" -c 'Set :CFBundleName Turtle' "$plist"
@@ -78,6 +89,11 @@ done
 grep -qF 'ErrorFile=$HOME/.turtleplayer/state/metrolist/logs/' "$app"/Contents/app/*.cfg \
   || echo "warning: the launcher's error log path did not change, so Turtle still starts twice" >&2
 plutil -lint "$plist" > /dev/null || { echo "error: Info.plist is not valid after the edit" >&2; exit 1; }
+# What stays is lowercase: the link schemes.
+if plutil -convert xml1 -o - "$plist" | grep -E '<string>[^<]*Metrolist'; then
+  echo "error: Info.plist still says Metrolist (above)" >&2
+  exit 1
+fi
 
 if [[ "$kind" == adhoc ]]; then
   # Only the outer seal is made again. Everything nested (the Java runtime, the libraries) keeps the

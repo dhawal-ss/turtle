@@ -178,7 +178,7 @@ internal object IosNativeFiles {
         presenter: UIViewController,
         image: ImageBitmap,
     ): Boolean {
-        val path = NSTemporaryDirectory() + "metrolist-statistics-${NSUUID().UUIDString}.png"
+        val path = NSTemporaryDirectory() + "turtle-statistics-${NSUUID().UUIDString}.png" // Turtle: HOOKS.md #108
         try {
             withContext(Dispatchers.Default) {
                 Image.makeFromBitmap(image.asSkiaBitmap()).use { encodedImage ->

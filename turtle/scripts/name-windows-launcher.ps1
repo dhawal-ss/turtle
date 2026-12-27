@@ -1,7 +1,7 @@
 # Turns the Windows zip the build makes into the one Turtle ships.
 #
 # 1. The launcher is Turtle.exe, not Metrolist.exe. The launcher finds its settings by its own name
-#    (app\<name>.cfg), so the two are renamed together, and install-manifest.json is told the new name.
+#    (app\<name>.cfg), so the two are renamed together, and install-manifest.json is told the new name and Turtle's own id.
 #    The details inside the file say Turtle too. Windows shows those, not the file's name, in Task
 #    Manager, the volume mixer, the taskbar's menu, "Open with" and the file's Properties.
 # 2. The launcher no longer asks Java to build its own class cache (AutoCreateSharedArchive). On
@@ -264,6 +264,9 @@ try {
     $text = [IO.File]::ReadAllText($manifest)
     $renamed = $text.Replace("`"$old.exe`"", "`"$new.exe`"")
     if ($renamed -eq $text) { throw "install-manifest.json does not name $old.exe as its launcher." }
+    $text = $renamed
+    $renamed = $text.Replace('"com.metrolist.desktop"', '"app.turtleplayer.desktop"')
+    if ($renamed -eq $text) { throw 'install-manifest.json does not have the app id this script replaces.' }
     [IO.File]::WriteAllText($manifest, $renamed, $utf8)
 
     if (-not $NoStartCache) {

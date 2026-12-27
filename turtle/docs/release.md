@@ -378,12 +378,12 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | Android phones and tablets | `Turtle-android.apk`, the benchmark build, signed with the runner's debug key | Sideload it. It will not install over a copy signed with another key; uninstall that first |
 | Android TV | The same APK: it has a TV launcher entry and banner | `adb install`, or a file manager on the TV. The Shell has a lean TV layout of its own (a rail of Playing, Home, Search, Library, Explore and Settings; three actions per page; a Now Playing that rests into a picture). What it leaves out and what was tested are in the 4 Dec 2026 readiness notes. Settings, Recommendations, TV layout forces it on any Android device |
 | Windows | `Turtle-windows-x64.zip` | Unzip and run. Carries a ready-made Java start-up cache (`app/turtle.aot`), made by opening the app once while packaging (`turtle/scripts/name-windows-launcher.ps1`). If that fails the workflow warns and the zip ships without it, which only makes Turtle open about a second slower |
-| macOS | `Turtle-macos-arm64.dmg` (Apple Silicon), unsigned | Open the DMG, drag the app out, then right-click it and choose Open the first time |
+| macOS | `Turtle-macos-arm64.dmg` (Apple Silicon), unsigned | Open the DMG, drag the app out and open it. macOS blocks it the first time; System Settings, Privacy & Security, Open Anyway lets it through (since macOS 15 a right-click and Open no longer does) |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
 | iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac and a debug build starts on iPhone and iPad simulators (5 Dec); no device has run it; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
 
-On macOS and Linux the app and its window are still named Metrolist in places, as on Windows (the
-rename is in the table below). A signed release still goes through `turtle-release.yml`. Since
+Every app says Turtle, inside and out (the scripts in the table below rename what the build names
+after upstream). A signed release still goes through `turtle-release.yml`. Since
 5 Dec 2026 it builds the macOS and Linux apps too, so that every platform has a download; neither
 has been run on a real machine yet, which the README says. The desktop test builds here use
 Turtle's own version, as a release does.
@@ -392,7 +392,7 @@ Turtle's own version, as a release does.
 
 | Item | Why |
 | --- | --- |
-| Rename the desktop package itself (`packageName = "Metrolist"`) | About 20 upstream lines across packaging, and the hook budget has no room. The workflows rename what people see instead, after packaging: `turtle/scripts/name-windows-launcher.ps1` gives Windows `Turtle.exe`, and `turtle/scripts/name-mac-app.sh` with `mac-package-version.init.gradle` gives the Mac `Turtle.app` and "Turtle" in the menu bar and Dock (the script edits the bundle's `Info.plist` and signs the bundle again, ad hoc as the build did). Still upstream's name: the launcher inside the Mac bundle (`Contents/MacOS/Metrolist`), the bundle id `com.metrolist.desktop`, and the Linux package's internals |
+| Rename the desktop package itself (`packageName = "Metrolist"`) | About 20 upstream lines across packaging, and the hook budget has no room. The workflows rename what people see instead, after packaging: `turtle/scripts/name-windows-launcher.ps1` gives Windows `Turtle.exe`, and `turtle/scripts/name-mac-app.sh` with `mac-package-version.init.gradle` gives the Mac `Turtle.app`, "Turtle" in the menu bar and Dock, the launcher `Contents/MacOS/Turtle` and the id `app.turtleplayer.desktop` (the script edits the bundle's `Info.plist` and signs the bundle again, ad hoc as the build did). `turtle/scripts/name-linux-app.sh` does the same for the AppImage: launcher, menu entry, icon and window. `turtle/scripts/build-ios.sh` renames a copy of upstream's Xcode project, and stops if a name or a permission question still says Metrolist. Still upstream's name, on purpose: the folders and keys people's data is stored under, because renaming them would lose the data, and code names nobody sees |
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
 | Windows installer | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip, which updates itself (see [Updates](#updates)) |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |

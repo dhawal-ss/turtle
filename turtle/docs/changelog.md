@@ -19,37 +19,53 @@ Mostly about what happens when the internet goes away.
 - **On desktop, a queue keeps going without internet.** It used to stop at the first song that wasn't
   on your computer. Now it goes on to the next one that is. If there isn't one, it waits up to two
   minutes and starts when the internet is back.
+- **Music doesn't start by itself hours later.** If your phone or computer went to sleep while a song
+  was waiting for the internet, it could start playing when you woke it. After two minutes it stays
+  paused now, asleep or not. The player says "Lost the connection", and Play tries again.
 - **On desktop, songs no longer load and then stay silent.** If the first address for a song didn't
   work, Turtle got another one but never pressed play on it.
 - **A damaged download doesn't stop the music.** Turtle streams that song instead, or goes on to the
-  next one when you're offline. The file stays where it is. To fix it, remove the download and
-  download the song again.
+  next one when you're offline. It also tells you which download is damaged, with a button to download
+  it again. The old file stays until the new one is there and plays.
 - **A song that loses the internet halfway doesn't leave you in silence.** After about 10 seconds
   Turtle goes on to the next song that's on your device. If there isn't one, it waits like before.
   Podcasts always wait, so you don't lose your place.
 - **You can see that a song is waiting, and stop it.** The play button shows Pause while Turtle waits
   for the internet. It used to show only a spinner.
 - **On Android, a song that was waiting for the internet starts when it's back.** It used to stay
-  silent until you pressed play. It waits two minutes, and if you press pause it stays paused.
+  silent until you pressed play. It waits two minutes, and if you press pause it stays paused. If you
+  start something in another app meanwhile, Turtle stays quiet too.
 - **On Android, the player stays put when you change the text size** or switch between light and dark.
   If it was open, it used to vanish, bar and all, until you restarted Turtle.
 - **What you press counts while music moves to another device.** If you pressed pause before the move
   was done, the music could start anyway, or play on both. Skipping and jumping to a spot in the song
-  now end up on the right song too, and picking this device again calls the move off.
+  now end up on the right song too, and picking this device again calls the move off. A move that
+  goes wrong halfway is much less likely to end with both devices playing.
 - **Tuning a mix leaves your own songs alone** after you close and reopen Turtle too, and songs you
   moved stay where you put them.
 - **Search finds albums by name and artist**, and a remix or live version when you type its name. A
   Japanese song typed in Latin letters, like "yoru ni kakeru", comes first now instead of songs that
   only look similar.
-- **Long words on Home's mix cards stay in one piece**, with large text and without.
+- **Long words on Home's mix cards stay in one piece**, with large text and without. On small phones
+  with large text, the Infinity card takes up less of the screen.
 - **Right-to-left languages:** numbers and song titles in English no longer come out in the wrong
   order.
+- **The old name is gone from a few more places:** the microphone and network questions on iPhone and
+  iPad, the window and menu entry on Linux, the shared download folder on Android, and the names of
+  backups, logs and pictures you save. They say Turtle now. What you saved or downloaded before still
+  works.
 
 Things to know:
 
 - **No more updates for Intel Macs.** 0.1.3 is the last version for them. It keeps working, but
   Turtle won't offer a newer one. Macs with Apple silicon still get every update.
+- We tested moving music between devices with two simulated ones, not with a real phone and computer
+  yet. If a move goes wrong, tell us which devices they were.
+- On Linux, if you pinned Turtle to your dock or taskbar, pin it again after this update. On a Mac,
+  macOS may ask again if Turtle can look for devices on your network.
+- Discord still shows the old name in places. Turtle needs its own Discord app for that.
 - The iPhone and iPad file can show up about half an hour after the others.
+- It's built on the same upstream code as 0.1.3, from 5 December 2026.
 
 ## 0.1.3
 

@@ -45,6 +45,19 @@ check_widget() {
   done
 }
 
+# No name or sentence iOS shows may still say Metrolist, in the app or its widget. What stays is
+# lowercase: the link schemes and the name devices find each other by.
+check_names() {
+  local plist
+  for plist in "$1/Info.plist" "$1"/PlugIns/*.appex/Info.plist; do
+    [[ -f "$plist" ]] || continue
+    if plutil -convert xml1 -o - "$plist" | grep -E '<string>[^<]*Metrolist'; then
+      echo "build-ios: ${plist#"$1"/} still says Metrolist (above)" >&2
+      exit 1
+    fi
+  done
+}
+
 rm -rf "$work"
 mkdir -p "$work" "$dist"
 cp -R "$root/iosApp" "$work/iosApp"
@@ -57,14 +70,28 @@ replace "$project" '$(SRCROOT)/../shared/build/xcode-frameworks' "$root/turtle/u
 # Turtle's entry: upstream's root view controller, with Turtle loaded first (TurtleIos.kt).
 replace "$work/iosApp/iosApp.swift" 'MainViewControllerKt.MainViewController()' 'TurtleIosKt.TurtleMainViewController()'
 # Links go through Turtle first, which keeps a TV's sign-in link and passes the rest on. The app
-# answers to that link's scheme, and says why iOS will ask about the local network: the phone
-# talks to the TV directly, over the home network.
+# answers to that link's scheme.
 replace "$work/iosApp/iosApp.swift" 'MainViewControllerKt.handleOpenUrl(' 'TurtleIosKt.turtleOpenUrl('
 replace "$work/iosApp/Configuration/Info.plist" '<string>metrolist-auth</string>' '<string>metrolist-auth</string>
                 <string>turtle-tv</string>'
-replace "$work/iosApp/Configuration/Info.plist" '<key>NSAppTransportSecurity</key>' '<key>NSLocalNetworkUsageDescription</key>
-    <string>Turtle uses your home network only to sign in Turtle on a TV whose code you scanned.</string>
-    <key>NSAppTransportSecurity</key>'
+# What iOS shows when it asks for the local network and the microphone. Upstream's file has the first
+# question twice, and the list of things to look for on the network twice too. iOS keeps one of each,
+# so both are made one here.
+replace "$work/iosApp/Configuration/Info.plist" '    <key>NSBonjourServices</key>
+    <array>
+        <string>_fcast._tcp</string>
+        <string>_googlecast._tcp</string>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Metrolist uses the local network to find nearby cast devices.</string>
+' ''
+replace "$work/iosApp/Configuration/Info.plist" '        <string>_metrolist-connect._tcp.</string>
+' '        <string>_metrolist-connect._tcp.</string>
+        <string>_fcast._tcp</string>
+        <string>_googlecast._tcp</string>
+'
+replace "$work/iosApp/Configuration/Info.plist" 'Metrolist uses the local network to find nearby devices for Device Connect.' 'Turtle uses your home network to find your other devices and cast devices, and to sign in Turtle on a TV whose code you scanned.'
+replace "$work/iosApp/Configuration/Info.plist" 'Metrolist uses the microphone' 'Turtle uses the microphone'
 # Turtle is not the app for Metrolist's web links. (Only a signed build carries this at all.)
 replace "$work/iosApp/Configuration/iosApp.entitlements" '<string>applinks:metrolist.cc</string>' ''
 # Name, id and version.
@@ -76,6 +103,7 @@ replace "$work/iosApp/Configuration/Info.plist" '<string>METROLIST_VERSION</stri
 # refuses it unless its id starts with the app's, and the app hands it the playing song through a
 # shared group, which must be Turtle's own and not Metrolist's.
 widget="$work/iosApp/MetrolistWidget"
+replace "$widget/MetrolistWidget.xcconfig" 'PRODUCT_NAME = MetrolistWidget' "PRODUCT_NAME = ${app_name}Widget"
 replace "$widget/MetrolistWidget.xcconfig" 'PRODUCT_BUNDLE_IDENTIFIER = com.metrolist.MetrolistApp.widget' "PRODUCT_BUNDLE_IDENTIFIER = $bundle_id.widget"
 replace "$work/iosApp/Configuration/Config.xcconfig" 'METROLIST_APP_GROUP_ID = group.com.metrolist.MetrolistApp' "METROLIST_APP_GROUP_ID = group.$bundle_id"
 replace "$widget/Info.plist" '<string>Metrolist</string>' "<string>$app_name</string>"
@@ -104,6 +132,7 @@ if [[ "$mode" == "simulator" ]]; then
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == "$bundle_id" ]]
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" == "$version" ]]
   check_widget "$app"
+  check_names "$app"
   codesign -d --entitlements - "$app" 2>&1 | head -n 40 || true
   rm -rf "$dist/$app_name.app"
   cp -R "$app" "$dist/$app_name.app"
@@ -138,6 +167,7 @@ info="$app/Info.plist"
 [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$info")" ]]
 lipo "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")" -verify_arch arm64
 check_widget "$app"
+check_names "$app"
 
 rm -rf "$work/Payload" "$dist/$app_name.ipa"
 mkdir -p "$work/Payload"

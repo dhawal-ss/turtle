@@ -849,7 +849,7 @@ internal class LinuxSecretServiceStore(
                                     }.store(output, "Metrolist desktop secrets")
                                 output.toString(StandardCharsets.UTF_8)
                             }
-                        val result = runCommand(listOf(tool, "store", "--label=Metrolist Desktop Secrets") + attributes, payload)
+                        val result = runCommand(listOf(tool, "store", "--label=Turtle Desktop Secrets") + attributes, payload) // Turtle: HOOKS.md #108
                         if (result.exit != 0) credentialWarning("Credential keyring save failed exit=${result.exit}")
                         check(result.exit == 0) { "Secret Service write failed (${result.exit})" }
                         operation = "verify"

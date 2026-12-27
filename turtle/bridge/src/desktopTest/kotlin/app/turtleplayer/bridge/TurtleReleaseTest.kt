@@ -49,6 +49,27 @@ class TurtleReleaseTest {
         assertTrue("*) METROLIST_LOG_DIR=\"\$HOME/$expected\" ;;" in launcher, "the Linux launcher must use ~/$expected")
     }
 
+    /** The names of files Turtle hands to people, and of its Linux window: an upstream merge can bring the old ones back (HOOKS.md #108). */
+    @Test
+    fun theFilesAndWindowsPeopleSeeSayTurtle() {
+        val old = Regex(
+            "metrolist[-_](backup|crash|logs|playback|statistics|wrapped|diagnostics)[-_\"$.]" +
+                "|\"Metrolist/(Downloads|Cache)\"|/Metrolist/Automatic Backups|MediaPlayer2\\.metrolist|\"User-Agent\", \"Metrolist",
+        )
+        // Where a file only passes through on its way, or is cleaned up after an older version.
+        val internal = listOf("File(context.cacheDir, \"metrolist-backup-", "createTempDirectory(\"metrolist-wrapped-", "startsWith(\"metrolist-\")")
+        val found = listOf("androidApp/src/main/kotlin", "desktopApp/src/jvmMain/kotlin", "shared/src")
+            .flatMap { File(repoDir, it).walkTopDown().toList() }
+            .filter { it.extension == "kt" && "Test" !in it.invariantSeparatorsPath.substringAfter("/src/") }
+            .flatMap { file -> file.readLines().filter { line -> old.containsMatchIn(line) && internal.none { it in line } }.map { file.name + ": " + it.trim() } }
+        assertEquals(emptyList(), found)
+
+        val launcher = File(repoDir, "desktopApp/packaging-launchers.gradle.kts").readText()
+        val main = File(repoDir, "desktopApp/src/jvmMain/kotlin/com/metrolist/desktop/Main.kt").readText()
+        // The menu entry finds its window by this name, so both change or neither does.
+        assertTrue("StartupWMClass=Turtle" in launcher && "\"awt.app.id\", \"Turtle\"" in main, "the Linux window and its menu entry must both be Turtle")
+    }
+
     @Test
     fun theChangelogHasASectionForTheCurrentVersion() {
         val version = branding().getProperty("version")

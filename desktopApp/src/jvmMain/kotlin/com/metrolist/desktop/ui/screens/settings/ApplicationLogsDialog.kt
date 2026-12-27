@@ -148,7 +148,7 @@ fun ApplicationLogsDialog(onDismiss: () -> Unit) {
                                         java.time.format.DateTimeFormatter
                                             .ofPattern("yyyyMMdd-HHmmss"),
                                     )
-                            val zipFile = java.io.File(logDir, "metrolist-logs-$timestamp.zip")
+                            val zipFile = java.io.File(logDir, "turtle-logs-$timestamp.zip") // Turtle: HOOKS.md #108
 
                             val success = withContext(Dispatchers.IO) { AppLogger.exportLogs(zipFile) }
                             exportMessage =

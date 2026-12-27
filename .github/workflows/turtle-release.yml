@@ -653,8 +653,8 @@ jobs:
           ./scripts/build_appimage.sh "-PappVersion=$VERSION" -Pmetrolist.sourceRevision= --init-script turtle/scripts/no-shrink.init.gradle -Pmetrolist.verifyPackaging=false
           test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
           mkdir -p release-assets
-          # Named after upstream by the packaging script, as on Windows.
-          mv dist/Metrolist.AppImage release-assets/Turtle-linux-x64.AppImage
+          # The build names the app after upstream, inside and out; the one Turtle ships says Turtle.
+          bash turtle/scripts/name-linux-app.sh dist/Metrolist.AppImage release-assets/Turtle-linux-x64.AppImage
 
       - name: Keep the AppImage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses

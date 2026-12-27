@@ -232,12 +232,32 @@ jobs:
           ./scripts/build_appimage.sh "-PappVersion=$version" -Pmetrolist.verifyPackaging=false
           test -x dist/Metrolist.AppImage || { echo "::error::The AppImage was not produced"; exit 1; }
           mkdir -p out
-          # Named after upstream by the packaging script, as on Windows.
-          mv dist/Metrolist.AppImage out/Turtle-linux-x64.AppImage
+          # The build names the app after upstream, inside and out; the one Turtle ships says Turtle.
+          bash turtle/scripts/test-name-linux.sh
+          bash turtle/scripts/name-linux-app.sh dist/Metrolist.AppImage out/Turtle-linux-x64.AppImage
 
       - name: Keep the AppImage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: turtle-linux-x64
           path: out/Turtle-linux-x64.AppImage
+          retention-days: 14
+
+      # The only Linux Turtle gets started on so far. A failure here does not fail the build.
+      - name: Try starting it
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q xvfb x11-utils imagemagick > /dev/null
+          bash turtle/scripts/try-linux-app.sh out/Turtle-linux-x64.AppImage linux-start
+
+      - name: Keep what the start showed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: turtle-linux-x64-start
+          path: linux-start/
+          if-no-files-found: ignore
           retention-days: 14

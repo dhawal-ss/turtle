@@ -424,7 +424,7 @@ private object LinuxSecretServiceWriter {
                         null,
                         table,
                         null,
-                        "Metrolist Desktop Secrets",
+                        "Turtle Desktop Secrets", // Turtle: HOOKS.md #108
                         replacement,
                         cancellable,
                         error,
@@ -547,7 +547,7 @@ private object LinuxSecretServiceWriter {
                     null,
                     attributes,
                     null,
-                    "Metrolist Desktop Secrets",
+                    "Turtle Desktop Secrets", // Turtle: HOOKS.md #108
                     encodeLinuxCredentialPayload(payload),
                     cancellable,
                     error,

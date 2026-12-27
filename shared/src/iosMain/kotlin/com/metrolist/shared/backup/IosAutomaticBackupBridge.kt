@@ -23,14 +23,14 @@ import platform.Foundation.NSUserDomainMask
 import platform.Foundation.timeIntervalSince1970
 
 private const val AUTOMATIC_BACKUP_SETTINGS_CHANGED = "com.metrolist.automaticBackupSettingsChanged"
-private const val BACKUP_FILENAME_PREFIX = "metrolist-backup"
+private const val BACKUP_FILENAME_PREFIX = "turtle-backup" // Turtle: HOOKS.md #108
 private const val MAX_RETAINED_BACKUPS = 10
 private var activeAutomaticBackup: Job? = null
 
 private fun automaticBackupDirectory(): String? =
     (NSFileManager.defaultManager.URLsForDirectory(NSDocumentDirectory, NSUserDomainMask).firstOrNull() as? NSURL)
         ?.path
-        ?.plus("/Metrolist/Automatic Backups")
+        ?.plus("/Turtle/Automatic Backups") // Turtle: HOOKS.md #108
 
 fun iosAutomaticBackupNeedsCleanup(): Boolean {
     val directory = automaticBackupDirectory() ?: return false
