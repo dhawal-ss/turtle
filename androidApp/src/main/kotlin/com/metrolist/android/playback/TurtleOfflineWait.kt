@@ -14,9 +14,11 @@ import kotlinx.coroutines.flow.Flow
  * On Android the song starts again as a new request. This remembers which one, so that a connection that comes and
  * goes, or that is there before it works, doesn't start the time over.
  */
-internal class TurtleOfflineWait {
+internal class TurtleOfflineWait(
+    private val newWait: () -> TurtleConnectionWait = { TurtleConnectionWait() },
+) {
     private var retryId = NO_REQUEST
-    private var wait = TurtleConnectionWait()
+    private var wait = newWait()
 
     /** Whether [requestId] is the song's new try after a wait. */
     fun isRetry(requestId: Long): Boolean = requestId == retryId
@@ -25,6 +27,12 @@ internal class TurtleOfflineWait {
         retryId = requestId
     }
 
+    /** The last wait took as long as anyone waits. */
+    val isOver: Boolean get() = wait.isOver
+
+    /** The song of [requestId] is ready, but only now that nobody waits for it any more: the phone slept, or it took ages. */
+    fun isTooLate(requestId: Long): Boolean = isRetry(requestId) && isOver
+
     /** As the function below, for the song of [requestId]. After [lookUpFailed] the next try is a little later each time. */
     suspend fun connectionReturned(
         requestId: Long,
@@ -32,7 +40,7 @@ internal class TurtleOfflineWait {
         connected: Flow<Boolean>,
         lookUpFailed: Boolean = false,
     ): Boolean {
-        if (!isRetry(requestId)) wait = TurtleConnectionWait()
+        if (!isRetry(requestId)) wait = newWait()
         retryId = NO_REQUEST
         return connectionReturned(wantsPlayback, connected, wait, lookUpFailed)
     }

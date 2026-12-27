@@ -9,8 +9,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Clock
-import kotlin.time.TimeSource
 
 /**
  * One wait for the connection, for a song that can't start without it (HOOKS.md #100 on desktop, #103 on Android).
@@ -21,7 +19,7 @@ import kotlin.time.TimeSource
  */
 class TurtleConnectionWait(
     private val limitMs: Long = LIMIT_MS,
-    private val elapsedMs: () -> Long = clockThatRunsInSleep(),
+    private val elapsedMs: () -> Long = TurtleSleepClock.markNow().let { { it.elapsedNow().inWholeMilliseconds } },
 ) {
     sealed interface End<out T> {
         /** The song can start now. */
@@ -36,6 +34,9 @@ class TurtleConnectionWait(
 
     private var startedAt: Long? = null
     private var pauseMs = FIRST_PAUSE_MS
+
+    /** The time is up: whatever comes now comes too late, and that is why the wait ended. */
+    val isOver: Boolean get() = leftMs() <= 0L
 
     private fun leftMs(): Long {
         val now = elapsedMs()
@@ -66,9 +67,9 @@ class TurtleConnectionWait(
             // A pause counts first, also when both change at the same time.
             val online = combine(wanted, connected) { want, on -> if (want) on.takeIf { it } else false }.first { it != null }
             if (online != true) return End.NotWanted
-            // Timers stand still while a device sleeps, so the time is checked again when it wakes up.
-            if (leftMs() <= 0L) return End.GaveUp
-            lookUp()?.let { return it }
+            // Timers stand still while a device sleeps, so the time is checked again when it wakes up, before a lookup and after.
+            if (isOver) return End.GaveUp
+            lookUp()?.let { return if (it is End.Found && isOver) End.GaveUp else it }
             delay(pauseMs)
             pauseMs = (pauseMs * 2).coerceAtMost(LONGEST_PAUSE_MS)
         }
@@ -79,12 +80,5 @@ class TurtleConnectionWait(
         const val LIMIT_MS = 120_000L
         private const val FIRST_PAUSE_MS = 500L
         private const val LONGEST_PAUSE_MS = 8_000L
-
-        /** The monotonic clock stops in deep sleep on some systems and the wall clock can be set back; the larger of the two does neither. */
-        private fun clockThatRunsInSleep(): () -> Long {
-            val monotonic = TimeSource.Monotonic.markNow()
-            val wall = Clock.System.now()
-            return { maxOf(monotonic.elapsedNow(), Clock.System.now() - wall).inWholeMilliseconds }
-        }
     }
 }

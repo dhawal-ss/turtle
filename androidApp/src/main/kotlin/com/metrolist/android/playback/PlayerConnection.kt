@@ -627,7 +627,9 @@ class PlayerConnection(
             }
         }
         scope.launch {
-            player.wantsPlaybackState.collect { wantsPlaybackMutableState.value = it }
+            // Turtle: a song that comes back from another device is to play before the player has it (turtle/HOOKS.md #102).
+            combine(player.wantsPlaybackState, AndroidDeviceConnect.manager.remote.opening) { wanted, opening -> opening?.playback?.playing ?: wanted }
+                .collect { wantsPlaybackMutableState.value = it }
         }
         scope.launch {
             player.volume.collect {
@@ -1177,7 +1179,7 @@ class PlayerConnection(
         if (AndroidListenTogetherManager.isGuestPlaybackLocked) return
         val action =
             if (_castState.value.takeIf { it.isConnected }?.isPlaying
-                ?: (musicService?.player?.wantsPlayback == true)
+                ?: AndroidDeviceConnect.manager.remote.opening.value?.playback?.playing ?: (musicService?.player?.wantsPlayback == true)
             ) {
                 DcPlaybackAction.PAUSE
             } else {

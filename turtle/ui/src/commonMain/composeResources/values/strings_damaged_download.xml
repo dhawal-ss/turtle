@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- When a downloaded song's file doesn't play (Turtle Player). Base English only; translations go in values-XX/. -->
+    <string name="shell_download_damaged">The download of “%1$s” is damaged.</string>
+    <string name="shell_download_damaged_offline">The download of “%1$s” is damaged. Download it again when you’re online.</string>
+    <string name="shell_download_again">Download again</string>
+</resources>

@@ -155,6 +155,8 @@ import app.turtleplayer.ui.generated.resources.shell_np_open_mix
 import app.turtleplayer.ui.generated.resources.shell_np_open_playlist
 import app.turtleplayer.ui.generated.resources.shell_open_player
 import app.turtleplayer.ui.generated.resources.shell_pause
+import app.turtleplayer.ui.generated.resources.shell_connection_gave_up
+import app.turtleplayer.ui.generated.resources.shell_connection_gave_up_short
 import app.turtleplayer.ui.generated.resources.shell_play
 import app.turtleplayer.ui.generated.resources.shell_playing_from
 import app.turtleplayer.ui.generated.resources.shell_previous
@@ -516,11 +518,7 @@ fun ShellMiniPlayer(slot: MiniPlayerSlot) = ShellTheme {
                     Column {
                         Text(s.title, style = Shell.type.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         // The same two lines as ever: while the player waits for the connection, the second says so.
-                        val under = if (state.isReconnecting) stringResource(Res.string.shell_reconnecting) else s.artists.joinToString(", ") { it.name }
-                        Text(
-                            under, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = if (state.isReconnecting) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
-                        )
+                        BarSecondLine(s, state, Shell.type.bodySmall, c.ink.copy(alpha = 0.75f))
                     }
                 }
             }
@@ -530,6 +528,32 @@ fun ShellMiniPlayer(slot: MiniPlayerSlot) = ShellTheme {
             PlayPauseButton(state.isPlaying, controller::togglePlayPause, 48.dp, Color.Transparent, c.ink, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting)
         }
     }
+}
+
+/** What the player says about the connection: it is trying, or it stopped trying and Play tries again. Null when all is well. */
+@Composable
+private fun connectionLine(state: com.metrolist.shared.ui.playback.PlaybackUiState): String? {
+    val gaveUpOn by com.metrolist.shared.turtle.TurtleWaitNotice.songId.collectAsState()
+    return when {
+        state.isReconnecting -> stringResource(Res.string.shell_reconnecting)
+        gaveUpOn != null && gaveUpOn == state.currentSong?.id -> stringResource(Res.string.shell_connection_gave_up)
+        else -> null
+    }
+}
+
+/** The second line of the two player bars: the artist, or a short word about the connection, read out in full. */
+@Composable
+private fun BarSecondLine(song: SongItem, state: com.metrolist.shared.ui.playback.PlaybackUiState, style: androidx.compose.ui.text.TextStyle, color: Color) {
+    val connection = connectionLine(state)
+    Text(
+        when {
+            connection == null -> song.artists.joinToString(", ") { it.name }
+            state.isReconnecting -> connection
+            else -> stringResource(Res.string.shell_connection_gave_up_short)
+        },
+        style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = if (connection != null) Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = connection } else Modifier,
+    )
 }
 
 /** "Added to Liked Songs · Undo" for like buttons that are too small to say it themselves. */
@@ -713,9 +737,9 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                         Text(s.title, style = Shell.type.headline.copy(fontSize = 34.sp, lineHeight = 40.sp), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(6.dp))
                         Text(s.artists.joinToString(", ") { it.name }, style = Shell.type.body.copy(fontSize = 19.sp), color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (state.isReconnecting) {
+                        connectionLine(state)?.let {
                             Text(
-                                stringResource(Res.string.shell_reconnecting), style = Shell.type.bodySmall, color = quiet, maxLines = 1,
+                                it, style = Shell.type.bodySmall, color = quiet, maxLines = 2,
                                 modifier = Modifier.padding(top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
@@ -827,13 +851,6 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                                 s.artists.joinToString(", ") { it.name }, style = Shell.type.body, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.shellPressable({ s.artists.firstOrNull()?.id?.let(slot.onNavigateToArtist) }),
                             )
-                            // Network recovery can run for a while; say so, so the wait doesn't read as a frozen player.
-                            if (state.isReconnecting) {
-                                Text(
-                                    stringResource(Res.string.shell_reconnecting), style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 1,
-                                    modifier = Modifier.padding(top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                                )
-                            }
                             // Why Turtle added it: Smart Shuffle, radio and Turtle mix songs always, Infinity's while it plays.
                             TurtleWhyLabel(s.id, Modifier.padding(top = 4.dp), infinity = infinityOn)
                         }
@@ -851,6 +868,14 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                         }, c.ink.copy(alpha = 0.85f), iconSize = 24.dp)
                         LikeButton(song, liked, size = 48.dp) { now -> toast = if (now) likedText else unlikedText }
                     }
+                }
+                // Network recovery can run for a while; say so, so the wait doesn't read as a frozen player. The whole
+                // width: beside the buttons a small screen with large text has room for one word a line.
+                connectionLine(state)?.let {
+                    Text(
+                        it, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 3,
+                        modifier = Modifier.padding(top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
                 // No spacer above: the bar's 48 dp target holds the gap, so the track sits where it did.
                 PlaybackDirection {
@@ -1108,11 +1133,7 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
                     Column {
                         Text(s.title, style = Shell.type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         // The bar has room for two lines, so the wait takes the artist's.
-                        val under = if (state.isReconnecting) stringResource(Res.string.shell_reconnecting) else s.artists.joinToString(", ") { it.name }
-                        Text(
-                            under, style = Shell.type.bodySmall.copy(fontSize = 12.sp), color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = if (state.isReconnecting) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
-                        )
+                        BarSecondLine(s, state, Shell.type.bodySmall.copy(fontSize = 12.sp), c.ink2)
                     }
                 }
                 Spacer(Modifier.width(8.dp))

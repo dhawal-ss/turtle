@@ -2,6 +2,7 @@
 
 package app.turtleplayer.ui.shot
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -9,11 +10,16 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import app.turtleplayer.ui.screens.ShellNowPlaying
+import com.metrolist.shared.turtle.TurtleWaitNotice
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -28,11 +34,18 @@ import kotlin.test.assertTrue
  * listener can see how to stop waiting (27 Dec 2026).
  */
 class ShellBufferingShotTest {
+    private companion object {
+        const val GAVE_UP = "Lost the connection. Press play to try again."
+    }
+
     @BeforeTest
     fun reset() = resetShellState()
 
     @AfterTest
-    fun cleanUp() = resetShellState()
+    fun cleanUp() {
+        gaveUp(null)
+        resetShellState()
+    }
 
     private val transport =
         (hasContentDescription("Play") or hasContentDescription("Pause") or hasContentDescription("Loading")) and hasClickAction()
@@ -105,6 +118,53 @@ class ShellBufferingShotTest {
         shell.controller.calls.clear()
         click(ui.onNode(SemanticsMatcher("node ${bar.id}") { it.id == bar.id }))
         assertEquals(1, shell.controller.calls.count { it == "togglePlayPause" }, "calls: ${shell.controller.calls}")
+    }
+
+    private fun ShotScope.announced(words: String) =
+        ui.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes().count { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull() == words ||
+                node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == words
+        }
+
+    private fun gaveUp(songId: String?) = TurtleWaitNotice.show(songId ?: "none")
+
+    /** After two minutes the song stays, paused: the bar says why, screen readers hear what to do, and the button is Play. */
+    @Test
+    fun aWaitThatEndedSaysWhyAndOffersPlay() = shellShots(1400.dp, 900.dp) {
+        val shell = ShellDesktopFixture(FakePlaybackController(playing = true))
+        render { shell.Content() }
+        onUi {
+            shell.controller.update { it.copy(isPlaying = false, isLoading = false, isReconnecting = false) }
+            gaveUp(shell.controller.state.value.currentSong?.id)
+        }
+        idle()
+        assertEquals("Play", barButton().label())
+        assertEquals(1, announced(GAVE_UP))
+        assertTrue(ui.onAllNodes(hasText("Lost the connection"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        shot("gave-up-bar")
+        onUi { gaveUp("another song") }
+        idle()
+        assertEquals(0, announced(GAVE_UP), "the notice belongs to its song")
+    }
+
+    @Test
+    fun theFullPlayerSaysItInFullOnASmallScreen() {
+        for (direction in LayoutDirection.entries) shellShots(320.dp, 891.dp) {
+            val player = PhonePlayerFixture("song")
+            render { PageFrame(2f, direction, player.controller) { ShellNowPlaying(player.slot) } }
+            onUi {
+                player.controller.update { it.copy(isPlaying = false) }
+                gaveUp(player.controller.state.value.currentSong?.id)
+            }
+            idle()
+            assertEquals(1, announced(GAVE_UP))
+            val results = mutableListOf<TextLayoutResult>()
+            ui.onNode(hasText(GAVE_UP), useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(results)
+            shot("gave-up-player-320-$direction-2.0")
+            assertFalse(results.single().hasVisualOverflow, "the sentence is cut off")
+            val play = ui.onAllNodes(hasContentDescription("Play") and hasClickAction()).fetchSemanticsNodes().single().boundsInRoot
+            assertTrue(play.bottom <= 891f && play.height >= 48f, "Play is at $play")
+        }
     }
 
     /** The busy state must not leak: a plainly paused player shows Play and nothing is named Loading. */

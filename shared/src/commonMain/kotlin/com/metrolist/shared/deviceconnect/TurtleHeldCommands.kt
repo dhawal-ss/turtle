@@ -1,5 +1,8 @@
 package com.metrolist.shared.deviceconnect
 
+/** Ends the name of a transfer that changes the music of a session it names, instead of starting one. */
+internal const val HANDOVER = "+"
+
 /**
  * Turtle: what the listener does while the music is on its way to another device, or back from it (behavior patch #102
  * in `turtle/HOOKS.md`).
@@ -79,7 +82,7 @@ internal class TurtleHeldCommands(
         val messages = mutableListOf<DcSyncMessage>()
         if (newTrack && result != null && usable) {
             // One message for everything, so the other device never plays a song in between.
-            val handover = result.copy(sessionId = accepted.sessionId, queueStateId = result.queueStateId + "+")
+            val handover = result.copy(sessionId = accepted.sessionId, queueStateId = result.queueStateId + HANDOVER)
             messages += DcSyncMessage(DcSyncMessageType.TRANSFER, sessionId = accepted.sessionId, snapshot = handover)
         }
         var queueRevision = accepted.queueRevision

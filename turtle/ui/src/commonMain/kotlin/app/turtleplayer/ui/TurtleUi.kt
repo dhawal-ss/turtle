@@ -70,6 +70,7 @@ object TurtleUi {
         TurtleUiSlots.floatingActionsHidden = { app.turtleplayer.ui.components.ShellTv.active }
         TurtleUiSlots.snackbar = { app.turtleplayer.ui.components.ShellSnackbar.showIfHosted(it) }
         TurtleUiSlots.seekRefused = { app.turtleplayer.ui.components.showSeekRefused() }
+        TurtleUiSlots.damagedDownload = { title, repair -> app.turtleplayer.ui.components.showDamagedDownload(title, repair) }
     }
 
     /** Shell's scheme for the whole app; reading [ShellThemes.active] recomposes the app when the theme changes. */

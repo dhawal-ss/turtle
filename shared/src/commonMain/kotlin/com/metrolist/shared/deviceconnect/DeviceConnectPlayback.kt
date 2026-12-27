@@ -193,4 +193,9 @@ data class DcSyncMessage(
     val pause: Boolean = false,
     val error: DcSyncError? = null,
     val queueStateId: String = "",
+    /**
+     * Turtle: on a TRANSFER its own name, which also says that the sender confirms the answer; on a STATE the TRANSFER
+     * this music came with, empty when it came with none; on a RELEASE the TRANSFER that is taken back. Null from a device that doesn't know this (turtle/HOOKS.md #102).
+     */
+    val transferId: String? = null,
 )

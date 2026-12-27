@@ -1,5 +1,6 @@
 package com.metrolist.android.playback
 
+import com.metrolist.shared.turtle.TurtleConnectionWait
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,5 +91,25 @@ class TurtleOfflineWaitTest {
             val before = currentTime
             assertTrue(wait.connectionReturned(4, wanted, connected, lookUpFailed = true))
             assertEquals(500L, currentTime - before)
+        }
+
+    /** The song was found in time, but the phone slept before it could start: HOOKS.md #103. */
+    @Test
+    fun aSongThatIsReadyTooLateDoesNotStart() =
+        runTest {
+            var slept = 0L
+            val wait = TurtleOfflineWait { TurtleConnectionWait(elapsedMs = { currentTime + slept }) }
+            connected.value = true
+            assertTrue(wait.connectionReturned(1, wanted, connected))
+            wait.retriesAs(2)
+            slept = TurtleOfflineWait.LIMIT_MS - 1
+            assertFalse(wait.isTooLate(2))
+            slept = 3 * 3_600_000L
+            assertTrue(wait.isTooLate(2))
+            assertFalse("another song is not late", wait.isTooLate(3))
+            // Play asks for the song again, which is a request of its own.
+            assertTrue(wait.connectionReturned(4, wanted, connected))
+            wait.retriesAs(5)
+            assertFalse(wait.isTooLate(5))
         }
 }

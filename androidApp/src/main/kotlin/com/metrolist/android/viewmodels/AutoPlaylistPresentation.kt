@@ -91,7 +91,7 @@ internal suspend fun prepareAutoPlaylistSongs(
                         entries[song.id]?.let { entry ->
                             CollectionMeta(
                                 timestamp = entry.cachedAt,
-                                fileSize = entry.fileSize,
+                                fileSize = kotlin.math.abs(entry.fileSize),
                                 lastAccessed = entry.lastAccessedAt,
                                 playCount = playCounts[song.id] ?: 0,
                             )

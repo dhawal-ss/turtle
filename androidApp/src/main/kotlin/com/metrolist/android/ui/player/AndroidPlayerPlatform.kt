@@ -489,8 +489,8 @@ class AndroidPlayerPlatform(
     @Composable
     override fun downloadedSongIds(): Set<String> {
         val database: MusicDatabase = koinInject()
-        val downloaded by remember(database) { database.dao().cachedAudioByKind(KIND_DOWNLOAD) }.collectAsState(initial = emptyList())
-        return remember(downloaded) { downloaded.mapTo(mutableSetOf()) { it.songId } }
+        val downloaded by remember(database) { database.dao().cachedAudioIdsByKind(KIND_DOWNLOAD) }.collectAsState(initial = emptyList())
+        return remember(downloaded) { downloaded.toSet() }
     }
 
     @Composable

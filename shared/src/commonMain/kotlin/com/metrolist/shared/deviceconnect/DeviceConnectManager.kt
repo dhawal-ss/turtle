@@ -2556,7 +2556,8 @@ class DeviceConnectManager
             val identity = accountIdentity ?: identityProvider()
             val pairedDevices = pairedDevicesFor(identity)
             stateMutex.withLock {
-                _state.value = _state.value.copy(pairedDevices = pairedDevices)
+                // Turtle: the account can change while the pairs are read, and its refresh has set the new list then (turtle/HOOKS.md #102).
+                if ((accountIdentity ?: identity) == identity) _state.value = _state.value.copy(pairedDevices = pairedDevices)
             }
         }
 
@@ -2613,6 +2614,8 @@ class DeviceConnectManager
             val sessions =
                 stateMutex.withLock {
                     val previous = accountIdentity
+                    // Turtle: whoever saw the newer account has written it already, or is about to (turtle/HOOKS.md #102).
+                    if (current != previous && current != identityProvider()) return current
                     accountIdentity = current
                     _state.value = _state.value.copy(anonymous = current.anonymous, pairedDevices = pairedDevices)
                     if (current == previous || previous == null) return@withLock emptyList()

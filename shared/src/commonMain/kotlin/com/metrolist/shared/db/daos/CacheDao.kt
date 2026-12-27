@@ -328,10 +328,11 @@ interface CacheDao {
         before: Long,
     )
 
-    @Query("SELECT songId FROM cached_audio WHERE kind = :kind ORDER BY songId")
+    // Turtle: a damaged download has a negative size and counts as not downloaded, as in the queries above (HOOKS.md #105).
+    @Query("SELECT songId FROM cached_audio WHERE kind = :kind AND fileSize > 0 ORDER BY songId")
     fun cachedAudioIdsByKind(kind: String): Flow<List<String>>
 
-    @Query("SELECT songId FROM cached_audio")
+    @Query("SELECT songId FROM cached_audio WHERE fileSize > 0")
     fun cachedAudioIds(): Flow<List<String>>
 
     @Transaction
@@ -339,10 +340,14 @@ interface CacheDao {
     fun cachedAudio(): Flow<List<CachedAudioEntity>>
 
     @Transaction
+    @Query("SELECT * FROM cached_audio WHERE fileSize < 0")
+    suspend fun damagedAudio(): List<CachedAudioEntity>
+
+    @Transaction
     @Query("SELECT * FROM cached_audio WHERE kind = :kind ORDER BY lastAccessedAt ASC")
     suspend fun cachedAudioByLastAccessed(kind: String): List<CachedAudioEntity>
 
-    @Query("SELECT COALESCE(SUM(fileSize), 0) FROM cached_audio WHERE kind = :kind")
+    @Query("SELECT COALESCE(SUM(ABS(fileSize)), 0) FROM cached_audio WHERE kind = :kind")
     suspend fun cachedAudioSize(kind: String): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

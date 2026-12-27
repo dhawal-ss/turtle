@@ -1299,7 +1299,8 @@ internal class AutomotiveMediaLibrary(
                 .dao()
                 .cachedAudioByKind(kind)
                 .first()
-                .filter(::isCachedAudioAvailable)
+                // Turtle: a damaged download has a negative size (turtle/HOOKS.md #105).
+                .filter { it.fileSize >= 0L && isCachedAudioAvailable(it) }
         if (cached.isEmpty()) return emptyList()
         val localSongs = database.dao().getSongsByIds(cached.map { it.songId }).associateBy { it.id }
         return cached.map { entry ->

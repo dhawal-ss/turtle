@@ -52,6 +52,9 @@ class DeviceConnectRemote(
 
     val isFollowing: Boolean get() = isActive && state.value.targetId != localDeviceId()
     val queueRevision: Long? get() = shown?.queueRevision
+
+    /** Turtle: the song that opens here after a move; the player doesn't know yet whether it is to play (turtle/HOOKS.md #102). */
+    val opening: StateFlow<DcPlaybackSnapshot?> get() = localResume.opening
     val trackRevision: Long? get() = shown?.trackRevision
 
     /** Turtle: what the listener sees, with the commands that still wait (turtle/HOOKS.md #102). */
@@ -80,8 +83,29 @@ class DeviceConnectRemote(
     /** Turtle: devices this one gave up on; one that starts the music after all is told to stop (turtle/HOOKS.md #102). */
     private val abandonedTargets = mutableSetOf<String>()
 
+    /** Turtle: the same by the name of the transfer, from devices that say which one they answer. */
+    private val abandonedTransfers = mutableSetOf<String>()
+
     /** Turtle: the last transfer taken over here, so that a second copy of it doesn't start the song again (turtle/HOOKS.md #102). */
     private var lastTransferId = ""
+
+    /** Turtle: the transfer that the music here came with, the one that is on its way from here, and the sessions that were asked back. */
+    private var takenTransferId = ""
+    private var takenFrom = ""
+    private var sentTransferId = ""
+    private val pulledSessions = mutableSetOf<String>()
+
+    /** Turtle: what was pressed since the other device didn't give the music back in time. It may still do so. */
+    private var latePull: TurtleHeldCommands? = null
+
+    /** Turtle: the device whose music plays here and that hasn't said yet that it knows (turtle/HOOKS.md #102). */
+    private var unconfirmed: String? = null
+    private var confirmJob: Job? = null
+
+    /** Turtle: the song that last ended by itself, until a Next that was meant for it arrives. */
+    private var endedByItself = -1L
+
+    private val localResume = TurtleLocalResume()
     private var applyJob: Job? = null
     private var tickJob: Job? = null
     private var extendJob: Job? = null
@@ -166,6 +190,7 @@ class DeviceConnectRemote(
     ): Boolean {
         val expectedSession = state.value.sessionId
         if (expectedSessionId != null && expectedSessionId != expectedSession) return true
+        if (expectedSession == null && localResume.takes(command, expectedQueue)) return true
         if (expectedSession == null && !startingDefaultPlayback &&
             (
                 command.action !in setOf(DcPlaybackAction.PLAY, DcPlaybackAction.SELECT, DcPlaybackAction.REPLACE_QUEUE) ||
@@ -187,12 +212,20 @@ class DeviceConnectRemote(
             } else {
                 command
             }
+        val trackSeen = trackRevision
         val defaultPlaybackGeneration = defaultPlaybackGeneration
         if (expectedSession == null) startingDefaultPlayback = true
         val accepted =
             enqueue {
                 if (defaultPlaybackGeneration != this@DeviceConnectRemote.defaultPlaybackGeneration) return@enqueue
-                if (expectedSession != null && expectedSession != state.value.sessionId) return@enqueue
+                if (expectedSession != null && expectedSession != state.value.sessionId) {
+                    // Turtle: a pause is for whatever plays, also when that changed in the same instant (turtle/HOOKS.md #102).
+                    if (command.action != DcPlaybackAction.PAUSE) return@enqueue
+                    if (!isActive) {
+                        port?.setPlaying(false)
+                        return@enqueue
+                    }
+                }
                 if (!isActive) {
                     try {
                         startDefaultPlayback(command, expectedQueue)
@@ -207,7 +240,8 @@ class DeviceConnectRemote(
                     val current = shown?.playback?.queue
                     if (displayed == null || current == null || !sameDcQueue(displayed, current)) {
                         _state.value = _state.value.copy(error = DcSyncError.STALE_QUEUE)
-                        if (isFollowing) state.value.targetId?.let { requestState(it) }
+                        // Turtle: one that hasn't answered yet would take the question for a sign that its answer arrived.
+                        if (isFollowing && awaitingTarget == null) state.value.targetId?.let { requestState(it) }
                         return@enqueue
                     }
                 }
@@ -222,16 +256,18 @@ class DeviceConnectRemote(
                         holdCommand(tied, commandRevision)
                         return@enqueue
                     }
+                    latePull?.add(tied, commandRevision)
                     sendChecked(
                         target,
                         DcSyncMessage(
                             DcSyncMessageType.COMMAND,
                             sessionId = state.value.sessionId,
-                            command = tied,
+                            command = if (command.action == DcPlaybackAction.NEXT) command.copy(expectedTrackRevision = trackSeen) else tied,
                             queueRevision = commandRevision,
                         ),
                     )
                 } else {
+                    confirmed()
                     handleCommand(localDeviceId(), command, commandRevision)
                 }
             }
@@ -298,12 +334,14 @@ class DeviceConnectRemote(
             clockPeers -= peerId
             pitchPeers -= peerId
             abandonedTargets -= peerId
+            if (unconfirmed == peerId) confirmed()
             if (awaitingTarget == peerId && !awaitingPull) {
                 // Turtle: it may or may not have the music by now, so this device is ready to go on but doesn't by itself (turtle/HOOKS.md #102).
                 abortControlling(DcSyncError.UNAVAILABLE.takeUnless { intentional }, playHere = false)
             } else if (isFollowing && peerId == state.value.targetId) {
                 endSession(pause = true, error = DcSyncError.UNAVAILABLE.takeUnless { intentional })
-            } else if (controllers.remove(peerId)) {
+            } else if (peerId in controllers) {
+                lets(peerId)
                 if (controllers.isEmpty()) endSession(pause = false) else publishState()
             }
         }
@@ -337,6 +375,7 @@ class DeviceConnectRemote(
     ) {
         enqueue {
             if (peerId !in peers) return@enqueue
+            if (peerId == unconfirmed && message.type in CONFIRMS) confirmed()
             when (message.type) {
                 DcSyncMessageType.ATTACH -> {
                     handleAttach(peerId, message.auto)
@@ -393,8 +432,56 @@ class DeviceConnectRemote(
         ) {
             startTransfer(target, next)
         } else {
-            playback.apply(snapshot, next.positionMs) { port === playback && !isActive }
+            playHere(playback, snapshot)
         }
+    }
+
+    /** Turtle: [peerId] controls this device no more. A transfer it took back is not what plays here for the others (turtle/HOOKS.md #102). */
+    private fun lets(peerId: String) {
+        controllers -= peerId
+        if (peerId == takenFrom) takenTransferId = ""
+    }
+
+    /**
+     * Turtle: opens a song on this device without a session; what is pressed meanwhile counts, also while [begin] ends the
+     * session that was (turtle/HOOKS.md #102).
+     */
+    private suspend fun playHere(
+        playback: DeviceConnectPlaybackPort,
+        snapshot: DcPlaybackSnapshot,
+        begin: suspend () -> Unit = {},
+    ) = localResume.play(snapshot, begin) { wanted, isWanted ->
+        playback.apply(wanted, wanted.playback.positionMs) { port === playback && !isActive && isWanted() }
+    }
+
+    private fun abandon(deviceId: String) {
+        abandonedTargets += deviceId
+        abandonedTransfers.remember(sentTransferId)
+    }
+
+    private fun confirmed() {
+        unconfirmed = null
+        confirmJob?.cancel()
+        confirmJob = null
+    }
+
+    /**
+     * Turtle: [peerId] goes on by itself when no answer reaches it in time, and then this device can't be told to stop.
+     * So it stops a little earlier unless it hears that the answer arrived (turtle/HOOKS.md #102).
+     */
+    private fun awaitConfirmation(peerId: String) {
+        confirmed()
+        unconfirmed = peerId
+        confirmJob =
+            scope.launch {
+                delay((transferTimeoutMs * 4 / 5).milliseconds)
+                enqueue {
+                    if (unconfirmed != peerId || isFollowing || !isActive) return@enqueue
+                    confirmed()
+                    canonical?.let { handleCommand(localDeviceId(), DcPlaybackCommand(DcPlaybackAction.PAUSE), it.queueRevision) }
+                    fail(DcSyncError.UNAVAILABLE)
+                }
+            }
     }
 
     private suspend fun startTransfer(
@@ -432,11 +519,15 @@ class DeviceConnectRemote(
             )
         if (!fitsTransport(DcSyncMessageType.TRANSFER, snapshot)) return fail(DcSyncError.TOO_LARGE)
         previousTarget?.let {
-            if (awaitingTarget == it) abandonedTargets += it
-            send(it, DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = state.value.sessionId, pause = true))
+            if (awaitingTarget == it) abandon(it)
+            send(it, DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = state.value.sessionId, pause = true, transferId = sentTransferId))
         }
+        // Turtle: a pause pressed since the look at the player above was still the player's (turtle/HOOKS.md #102).
+        val pausedMeanwhile = requestedPlayback == null && !isActive && local.playing && !playback.snapshot().playing
         beginControlling(deviceId, session, snapshot)
-        if (!send(deviceId, DcSyncMessage(DcSyncMessageType.TRANSFER, sessionId = session, snapshot = snapshot))) {
+        if (pausedMeanwhile) holdCommand(DcPlaybackCommand(DcPlaybackAction.PAUSE), snapshot.queueRevision)
+        val transfer = DcSyncMessage(DcSyncMessageType.TRANSFER, sessionId = session, snapshot = snapshot, transferId = snapshot.queueStateId)
+        if (!send(deviceId, transfer)) {
             abortControlling(DcSyncError.UNAVAILABLE, playHere = true)
         }
     }
@@ -447,11 +538,17 @@ class DeviceConnectRemote(
         if (transferBlocked()) return fail(DcSyncError.NOT_ALLOWED)
         // Turtle: nothing to ask back from a device that hasn't answered; the listener wants the music here (turtle/HOOKS.md #102).
         if (awaitingTarget == target && !awaitingPull) return abortControlling(error = null, playHere = true)
+        if (awaitingPull) return
         if (!send(target, DcSyncMessage(DcSyncMessageType.PULL, sessionId = state.value.sessionId))) {
             fail(DcSyncError.UNAVAILABLE)
             return
         }
+        state.value.sessionId?.let { pulledSessions.remember(it) }
+        val since = latePull
         startPendingTimeout(target, pullingBack = true)
+        // Turtle: asked before, and the answer is still to come. It answers only once, so what was pressed since then counts.
+        if (since != null) held = since
+        latePull = null
     }
 
     private suspend fun beginControlling(
@@ -465,6 +562,10 @@ class DeviceConnectRemote(
         tickJob = null
         controllers.clear()
         abandonedTargets -= deviceId
+        confirmed()
+        latePull = null
+        takenTransferId = ""
+        sentTransferId = snapshot?.queueStateId.orEmpty()
         canonical = snapshot
         controllerAnchorMs = monotonicClockMs()
         _state.value =
@@ -490,9 +591,10 @@ class DeviceConnectRemote(
         pendingJob?.cancel()
         pendingJob =
             scope.launch {
+                val timeout = coroutineContext[Job]
                 delay(transferTimeoutMs.milliseconds)
                 enqueue {
-                    if (awaitingTarget == deviceId && held === commands) abortControlling(DcSyncError.UNAVAILABLE)
+                    if (awaitingTarget == deviceId && pendingJob === timeout) abortControlling(DcSyncError.UNAVAILABLE)
                 }
             }
     }
@@ -546,6 +648,8 @@ class DeviceConnectRemote(
             clearPending()
             // Turtle: it still has the music, so it gets what was pressed meanwhile.
             if (target != null && current != null) sendHeld(target, commands, current)
+            // It may also be on its way already; then these count once it is here.
+            latePull = commands
             error?.let(::fail)
             return
         }
@@ -553,14 +657,14 @@ class DeviceConnectRemote(
         // device (turtle/HOOKS.md #102).
         val told =
             awaitingTarget?.let {
-                abandonedTargets += it
-                send(it, DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = state.value.sessionId, pause = true))
+                abandon(it)
+                send(it, DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = state.value.sessionId, pause = true, transferId = sentTransferId))
             }
         val goesOn = playHere ?: (told != false)
         val resume = canonical?.let { it.copy(playback = it.playback.copy(playing = it.playback.playing && goesOn)) }
-        endSession(pause = true, error = error)
         val playback = port
-        if (resume != null && playback != null) playback.apply(resume, resume.playback.positionMs) { port === playback && !isActive }
+        if (resume == null || playback == null) return endSession(pause = true, error = error)
+        playHere(playback, resume) { endSession(pause = true, error = error) }
     }
 
     private suspend fun receiveState(
@@ -572,7 +676,14 @@ class DeviceConnectRemote(
             sendError(peerId, DcSyncError.INVALID_MESSAGE)
             return
         }
-        if (peerId in abandonedTargets && peerId != state.value.targetId) {
+        val answered = message.transferId?.removeSuffix(HANDOVER)
+        // Turtle: an answer to a transfer from before this one says nothing about this one (turtle/HOOKS.md #102).
+        if (peerId == state.value.targetId && awaitingTarget == peerId && !awaitingPull &&
+            sentTransferId.isNotEmpty() && answered != null && answered != sentTransferId
+        ) {
+            return
+        }
+        if (peerId != state.value.targetId && (if (answered.isNullOrEmpty()) peerId in abandonedTargets else answered in abandonedTransfers)) {
             // Turtle: a busy device answers under a name of its own, which only now is known (turtle/HOOKS.md #102).
             send(peerId, DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = snapshot.sessionId, pause = true))
             return
@@ -589,6 +700,10 @@ class DeviceConnectRemote(
         }
         // Turtle: news from a device that was asked to give the music back is not its answer yet (turtle/HOOKS.md #102).
         val commands = held.takeUnless { awaitingPull }
+        if (awaitingTarget == peerId && !awaitingPull && sentTransferId.isNotEmpty()) {
+            // Turtle: a command that asks for nothing, which every version understands: this device knows who plays.
+            send(peerId, DcSyncMessage(DcSyncMessageType.COMMAND, sessionId = snapshot.sessionId, queueRevision = snapshot.queueRevision))
+        }
         if (!awaitingPull) clearPending()
         val accepted = if (peerId in clockPeers) snapshot else snapshot.copy(playback = snapshot.playback.copy(ready = true))
         canonical = accepted
@@ -691,11 +806,21 @@ class DeviceConnectRemote(
         message: DcSyncMessage,
     ) {
         val snapshot = message.snapshot ?: return
+        val sentOn = snapshot.queueStateId.endsWith(HANDOVER)
+        var pausedHere = false
         if (isFollowing && peerId == state.value.targetId) {
-            if (message.sessionId != state.value.sessionId || snapshot.sessionId != message.sessionId) return
-            receiveTransferBack(snapshot)
-            return
+            if (message.sessionId == state.value.sessionId && snapshot.sessionId == message.sessionId) {
+                receiveTransferBack(snapshot)
+                return
+            }
+            // Turtle: both sent their music to each other at once. The one from the device whose name comes first counts, and
+            // both know that without asking (turtle/HOOKS.md #102).
+            if (awaitingTarget != peerId || awaitingPull || sentOn || message.sessionId in pulledSessions || localDeviceId() < peerId) return
+            pausedHere = held?.let { !it.isEmpty && it.view?.playback?.playing == false } == true
         }
+        // Turtle: music that was asked back and is no longer wanted here, and a change to a session that is over (turtle/HOOKS.md #102).
+        if (message.sessionId in pulledSessions && message.sessionId != state.value.sessionId) return
+        if (sentOn && message.sessionId != state.value.sessionId) return sendError(peerId, DcSyncError.UNAVAILABLE)
         if (snapshot.queueStateId.isNotBlank() && snapshot.queueStateId == lastTransferId) return sendSnapshot(peerId)
         if (transferBlocked()) return sendError(peerId, DcSyncError.NOT_ALLOWED)
         if (snapshot.sessionId.isBlank() || !validDcPlayback(snapshot.playback) || !snapshot.playback.isShareableDeviceConnectState()) {
@@ -703,6 +828,7 @@ class DeviceConnectRemote(
         }
         if (isFollowing) {
             state.value.targetId?.let {
+                if (awaitingTarget == it && !awaitingPull && it != peerId) abandon(it)
                 send(
                     it,
                     DcSyncMessage(DcSyncMessageType.RELEASE, sessionId = state.value.sessionId, pause = true),
@@ -713,7 +839,11 @@ class DeviceConnectRemote(
         val previous = canonical
         val adopted =
             snapshot.copy(
-                playback = snapshot.playback.copy(volume = port?.snapshot()?.volume ?: return),
+                playback =
+                    snapshot.playback.copy(
+                        volume = port?.snapshot()?.volume ?: return,
+                        playing = snapshot.playback.playing && !pausedHere,
+                    ),
                 sessionId = previous?.sessionId ?: snapshot.sessionId,
                 revision = (previous?.revision ?: 0L) + 1L,
                 queueRevision = (previous?.queueRevision ?: 0L) + 1L,
@@ -723,33 +853,40 @@ class DeviceConnectRemote(
             )
         if (!fitsTransport(DcSyncMessageType.STATE, adopted)) return sendError(peerId, DcSyncError.TOO_LARGE)
         lastTransferId = snapshot.queueStateId
+        takenTransferId = snapshot.queueStateId
+        takenFrom = peerId
         canonical = adopted
         controllers += peerId
         publishState()
         if (adopted.playback.explicitRadioQueue && adopted.playback.queue.displayedItems.size == 1) port?.onExplicitRadioRequest()
         applyCanonical(adopted, seek = true)
         broadcastSnapshot()
+        if (message.transferId != null && !sentOn) awaitConfirmation(peerId)
     }
 
     private suspend fun receiveTransferBack(received: DcPlaybackSnapshot) {
         if (!validDcPlayback(received.playback) || !received.playback.isShareableDeviceConnectState()) return
         // Turtle: what was pressed since asking for it back counts, not how it left the other device (turtle/HOOKS.md #102).
-        val (withCommands, leftOut) = held?.appliedTo(received.playback) ?: (received.playback to null)
+        val (withCommands, leftOut) = (held ?: latePull)?.appliedTo(received.playback) ?: (received.playback to null)
         val snapshot = received.copy(playback = withCommands)
         clearPending()
+        latePull = null
         cancelApplyAndWait()
         tickJob?.cancel()
         tickJob = null
         val playback = port
-        _state.value = DcSyncState(playbackAvailable = playback != null, error = leftOut)
         canonical = null
         wireQueueCache.clear()
-        playback?.setControllerPlayback(null)
-        playback?.setExternalReportingEnabled(enabled = true, session = snapshot.playback.scrobbleSession)
-        playback?.setAudioOutputEnabled(true)
-        if (playback != null) {
+        if (playback == null) {
+            _state.value = DcSyncState(error = leftOut)
+            return
+        }
+        playHere(playback, snapshot) {
+            _state.value = DcSyncState(playbackAvailable = true, error = leftOut)
+            playback.setControllerPlayback(null)
+            playback.setExternalReportingEnabled(enabled = true, session = snapshot.playback.scrobbleSession)
+            playback.setAudioOutputEnabled(true)
             if (snapshot.playback.explicitRadioQueue && snapshot.playback.queue.displayedItems.size == 1) playback.onExplicitRadioRequest()
-            playback.apply(snapshot, snapshot.playback.positionMs) { port === playback && !isActive }
         }
     }
 
@@ -773,15 +910,19 @@ class DeviceConnectRemote(
         peerId: String,
         message: DcSyncMessage,
     ) {
-        if (message.sessionId != state.value.sessionId) return
+        // Turtle: a busy device plays under a name of its own, but it knows which transfer it plays (turtle/HOOKS.md #102).
+        val named = !message.transferId.isNullOrEmpty() && message.transferId == takenTransferId
+        if (message.sessionId != state.value.sessionId && !named) return
         if (isFollowing) {
             if (peerId == state.value.targetId) endSession(pause = true)
             return
         }
         if (peerId !in controllers) return
-        controllers -= peerId
-        if (message.pause) port?.setPlaying(false)
-        if (controllers.isEmpty()) endSession(pause = false) else publishState()
+        lets(peerId)
+        if (controllers.isEmpty()) return endSession(pause = message.pause)
+        publishState()
+        // Turtle: as a command, because a song that is still opening would start after all (turtle/HOOKS.md #102).
+        if (message.pause) canonical?.let { handleCommand(localDeviceId(), DcPlaybackCommand(DcPlaybackAction.PAUSE), it.queueRevision) }
     }
 
     private suspend fun handleError(
@@ -801,6 +942,12 @@ class DeviceConnectRemote(
         expectedQueue: Long,
     ) {
         val current = canonical ?: return
+        if (command.action == DcPlaybackAction.NEXT && sender != localDeviceId() && command.expectedTrackRevision == endedByItself) {
+            // Turtle: that song ended before its Next arrived, and the one after it plays already (turtle/HOOKS.md #102).
+            endedByItself = -1L
+            sendSnapshot(sender)
+            return
+        }
         if ((command.isQueueIndexed() && expectedQueue != current.queueRevision) ||
             (command.action == DcPlaybackAction.REPLACE_CURRENT && command.expectedTrackRevision != current.trackRevision) ||
             (
@@ -982,6 +1129,7 @@ class DeviceConnectRemote(
                 DcPlaybackCommand(DcPlaybackAction.NEXT)
             }
         handleCommand(localDeviceId(), command, current.queueRevision)
+        if (command.action == DcPlaybackAction.NEXT && canonical?.trackRevision != current.trackRevision) endedByItself = current.trackRevision
     }
 
     private fun startTicker() {
@@ -1107,6 +1255,7 @@ class DeviceConnectRemote(
                     anchorTimeMs = monotonicClockMs(),
                 ),
             queueStateId = current.queueStateId,
+            transferId = takenTransferId,
         )
     }
 
@@ -1194,6 +1343,11 @@ class DeviceConnectRemote(
     ) {
         cancelApplyAndWait()
         clearPending()
+        confirmed()
+        latePull = null
+        takenTransferId = ""
+        sentTransferId = ""
+        endedByItself = -1L
         tickJob?.cancel()
         tickJob = null
         extendJob?.cancel()
@@ -1213,6 +1367,16 @@ class DeviceConnectRemote(
     }
 
     private fun newId(): String = "${monotonicClockMs()}:${Random.nextLong().toString(16)}"
+}
+
+/** What a device sends only once it knows that its music plays here. */
+private val CONFIRMS = setOf(DcSyncMessageType.COMMAND, DcSyncMessageType.ATTACH, DcSyncMessageType.PULL)
+
+/** Keeps the last few; nothing older is still on its way. */
+private fun MutableSet<String>.remember(id: String) {
+    if (id.isEmpty()) return
+    this += id
+    while (size > 16) remove(first())
 }
 
 private const val DEVICE_CONNECT_TRANSFER_TIMEOUT_MS = 10_000L

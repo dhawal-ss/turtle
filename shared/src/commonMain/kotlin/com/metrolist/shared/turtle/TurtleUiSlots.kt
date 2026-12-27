@@ -115,6 +115,9 @@ object TurtleUiSlots {
      */
     var snackbar: ((String) -> Boolean)? = null
 
+    /** Tells the listener that the download of this song is damaged. The second argument downloads it again; null while offline. */
+    var damagedDownload: (suspend (String, (() -> Unit)?) -> Unit)? = null
+
     /** Tells the listener that YouTube refused the part they seeked to, so the song went on from where it was (desktop). */
     var seekRefused: (suspend () -> Unit)? = null
 

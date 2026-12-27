@@ -29,7 +29,7 @@ class TurtleHandoffTest {
         DcLocalPlaybackState(queue = queue, positionMs = positionMs, durationMs = 200_000, playing = true, ready = true)
 
     /** A player whose song takes [loadMs] to open and then moves with the clock. */
-    private inner class Player(private val test: TestScope, initial: DcLocalPlaybackState, private val loadMs: Long = 0) : DeviceConnectPlaybackPort {
+    private inner class Player(private val test: TestScope, initial: DcLocalPlaybackState, var loadMs: Long = 0) : DeviceConnectPlaybackPort {
         var held = initial
         private var since = test.testScheduler.currentTime
         var output = true
@@ -55,7 +55,11 @@ class TurtleHandoffTest {
             sounding = audible
         }
 
-        override suspend fun snapshot() = held.copy(positionMs = position())
+        override suspend fun snapshot(): DcLocalPlaybackState {
+            val now = held.copy(positionMs = position())
+            beforeOutput?.also { beforeOutput = null }?.invoke()
+            return now
+        }
 
         override suspend fun apply(snapshot: DcPlaybackSnapshot, positionMs: Long, shouldCommit: () -> Boolean) {
             delay(loadMs)
@@ -80,7 +84,14 @@ class TurtleHandoffTest {
 
         override suspend fun setVolume(volume: Float) = set(held.copy(volume = volume, positionMs = position()))
 
+        /** Runs once, while the player is told that it is on its own again. */
+        var beforeOwnSound: (() -> Unit)? = null
+
+        /** Runs once, right after the player was asked what it plays. */
+        var beforeOutput: (suspend () -> Unit)? = null
+
         override suspend fun setAudioOutputEnabled(enabled: Boolean) {
+            if (enabled) beforeOwnSound?.also { beforeOwnSound = null }?.invoke()
             output = enabled
             note()
         }
@@ -98,17 +109,24 @@ class TurtleHandoffTest {
         /** A message for the other device that gets lost although sending it seemed to work. */
         var loses: (DcSyncMessage) -> Boolean = { false }
 
+        /** Neither side knows [DcSyncMessage.transferId], as before 0.1.4. */
+        var older = false
+
+        private fun DcSyncMessage.onTheWire() = if (older) copy(transferId = null) else this
+
         /** No link any more: sending fails at once. */
         var down = false
         val sentByA = mutableListOf<DcSyncMessage>()
+        val sentToThird = mutableListOf<DcSyncMessage>()
         private val clock = { test.testScheduler.currentTime + 1 }
-        val left: DeviceConnectRemote = DeviceConnectRemote(test.backgroundScope, { A }, { _, m ->
-            if (!down) sentByA += m
-            !down && (loses(m) || carry(oneWayMs) { right.onMessage(A, m) })
+        val left: DeviceConnectRemote = DeviceConnectRemote(test.backgroundScope, { A }, { to, m ->
+            if (to == C) sentToThird += m else if (!down) sentByA += m
+            to == C || !down && (loses(m) || carry(oneWayMs) { right.onMessage(A, m.onTheWire()) })
         }, monotonicClockMs = clock)
         val right: DeviceConnectRemote = DeviceConnectRemote(test.backgroundScope, { B }, { to, m ->
             // The third device is only made up, so nothing reaches it.
-            to != A || (!down && (loses(m) || carryBack(oneWayMs) { left.onMessage(B, m) }))
+            if (to == C) sentToThird += m
+            to != A || (!down && (loses(m) || carryBack(oneWayMs) { left.onMessage(B, m.onTheWire()) }))
         }, monotonicClockMs = clock)
         private var tail: CompletableDeferred<Unit>? = null
         private var tailBack: CompletableDeferred<Unit>? = null
@@ -432,8 +450,9 @@ class TurtleHandoffTest {
     @Test
     fun aBusyDeviceThatAnswersTooLateIsStopped() =
         runTest {
-            for (paused in listOf(false, true)) {
+            for (older in listOf(false, true)) for (paused in listOf(false, true)) {
                 val pair = Pair2(this, oneWayMs = 20)
+                pair.older = older
                 pair.connect()
                 pair.makeRightBusy()
                 val held = CompletableDeferred<Unit>().also { pair.holdAnswers = it }
@@ -442,7 +461,8 @@ class TurtleHandoffTest {
                 if (paused) pair.press(DcPlaybackAction.PAUSE)
                 pair.pass(7_000)
                 assertEquals(!paused, pair.a.audible)
-                assertTrue(pair.b.audible)
+                // Only an older Turtle has to hear its own name first; until then both play.
+                assertEquals(older, pair.b.audible, "older $older")
                 held.complete(Unit)
                 pair.pass(3_000)
                 assertFalse(pair.b.audible, "both devices are playing, or the other one after a pause; paused $paused")
@@ -595,6 +615,437 @@ class TurtleHandoffTest {
                 pair.close()
             }
             println(lines.joinToString("\n", "HANDOFF\n"))
+        }
+
+    /** The other device took the music, and from then on nothing arrives either way, but nobody has noticed yet. */
+    @Test
+    fun aLinkThatDiesUnnoticedLeavesOneDevicePlaying() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.loses = { it.type != DcSyncMessageType.TRANSFER }
+            pair.left.transferTo(B)
+            pair.pass(12_000)
+            assertTrue(pair.a.audible)
+            assertFalse(pair.b.audible, "both devices are playing")
+            pair.cutLink()
+            pair.pass(20_000)
+            assertFalse(pair.b.audible)
+            pair.close()
+        }
+
+    /** A move that worked is not taken back because nobody touched it. */
+    @Test
+    fun aTransferThatWorkedKeepsPlaying() =
+        runTest {
+            for (busy in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 200)
+                pair.connect()
+                if (busy) pair.makeRightBusy()
+                pair.left.transferTo(B)
+                pair.pass(60_000)
+                assertTrue(pair.b.audible, "busy $busy")
+                assertFalse(pair.a.audible)
+                pair.close()
+            }
+        }
+
+    /** It gives the music back, but so late that this device had stopped waiting. What was pressed since still counts. */
+    @Test
+    fun whatWasPressedCountsWhenTheMusicComesBackLate() =
+        runTest {
+            for (action in listOf(DcPlaybackAction.PAUSE, DcPlaybackAction.NEXT)) for (afterwards in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 20)
+                pair.connect()
+                pair.left.transferTo(B)
+                pair.pass(2_000)
+                val held = CompletableDeferred<Unit>().also { pair.holdAnswers = it }
+                pair.left.transferTo(A)
+                pair.pass(500)
+                if (!afterwards) pair.press(action)
+                pair.pass(11_000)
+                if (afterwards) pair.press(action)
+                pair.pass(500)
+                held.complete(Unit)
+                pair.pass(2_000)
+                val case = "$action, pressed after giving up $afterwards"
+                assertFalse(pair.a.audible && pair.b.audible, "both devices are playing; $case")
+                assertEquals(action == DcPlaybackAction.NEXT, pair.a.audible, case)
+                assertEquals(if (action == DcPlaybackAction.NEXT) 1 else 0, pair.a.held.queue.currentIndex, case)
+                pair.close()
+            }
+        }
+
+    /** The other device is still opening the song when the move is cancelled. */
+    @Test
+    fun cancellingWhileTheOtherDeviceStillLoadsStopsIt() =
+        runTest {
+            for (busy in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 20)
+                pair.connect()
+                if (busy) pair.makeRightBusy()
+                pair.b.loadMs = 2_000
+                val held = CompletableDeferred<Unit>().also { pair.holdAnswers = it }
+                pair.left.transferTo(B)
+                pair.pass(100)
+                pair.left.transferTo(A)
+                pair.pass(100)
+                held.complete(Unit)
+                pair.pass(6_000)
+                assertTrue(pair.a.audible)
+                assertFalse(pair.b.audible, "it started after all, busy $busy")
+                pair.close()
+            }
+        }
+
+    /** The song is here again but not open yet: a press now is for this device and must not be undone when it opens. */
+    @Test
+    fun whatIsPressedWhileTheReturnedSongOpensCounts() =
+        runTest {
+            for (cancelled in listOf(false, true)) for (action in listOf(DcPlaybackAction.PAUSE, DcPlaybackAction.NEXT, DcPlaybackAction.SEEK)) {
+                val pair = Pair2(this, oneWayMs = 20)
+                pair.connect()
+                pair.a.loadMs = 2_000
+                pair.left.transferTo(B)
+                if (!cancelled) pair.pass(3_000)
+                pair.left.transferTo(A)
+                pair.pass(500)
+                assertFalse(pair.left.isActive)
+                val case = "$action, cancelled $cancelled"
+                // What the app does with a press that this doesn't take.
+                if (!pair.left.intercept(DcPlaybackCommand(action, positionMs = if (action == DcPlaybackAction.SEEK) 150_000 else 0))) {
+                    if (action == DcPlaybackAction.PAUSE) pair.a.setPlaying(false)
+                }
+                pair.pass(5_000)
+                assertEquals(action != DcPlaybackAction.PAUSE, pair.a.audible, case)
+                assertEquals(if (action == DcPlaybackAction.NEXT) 1 else 0, pair.a.held.queue.currentIndex, case)
+                if (action == DcPlaybackAction.SEEK) assertTrue(pair.a.position() in 150_000..156_000, "$case at ${pair.a.position()} ms")
+                assertFalse(pair.b.audible, case)
+                pair.close()
+            }
+        }
+
+    /** Someone chooses another song while the old one is still opening: the old one stays away. */
+    @Test
+    fun aSongChosenWhileTheReturnedOneOpensIsNotReplaced() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.a.loadMs = 2_000
+            pair.left.transferTo(B)
+            pair.pass(3_000)
+            pair.left.transferTo(A)
+            pair.pass(500)
+            assertFalse(pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.REPLACE_QUEUE, songs = queue.displayedItems.drop(2))))
+            val chosen = playing(0).copy(queue = queue.copy(currentIndex = 2))
+            pair.a.held = chosen
+            pair.pass(5_000)
+            assertEquals(2, pair.a.held.queue.currentIndex, "the old song came back over the chosen one")
+            pair.close()
+        }
+
+    @Test
+    fun choosingThisDeviceTwiceKeepsThePause() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 200)
+            pair.connect()
+            pair.left.transferTo(B)
+            pair.pass(2_000)
+            pair.left.transferTo(A)
+            pair.pass(50)
+            pair.press(DcPlaybackAction.PAUSE)
+            pair.pass(50)
+            pair.left.transferTo(A)
+            pair.pass(3_000)
+            assertFalse(pair.a.audible, "the pause was lost")
+            assertFalse(pair.b.audible)
+            pair.close()
+        }
+
+    /** The music was on its way back when a third device was chosen: it goes there and nowhere else. */
+    @Test
+    fun aThirdDeviceChosenWhileTheMusicComesBackKeepsIt() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 200)
+            pair.connect()
+            pair.left.onPeerConnected(C, supportsPlaybackClock = true)
+            pair.left.transferTo(B)
+            pair.pass(2_000)
+            pair.left.transferTo(A)
+            pair.pass(50)
+            pair.left.transferTo(C)
+            pair.pass(2_000)
+            assertFalse(pair.a.audible, "it plays here although the third device was chosen")
+            assertFalse(pair.b.audible)
+            assertEquals(C, pair.left.state.value.targetId)
+            assertEquals(emptyList(), pair.sentToThird.filter { it.type == DcSyncMessageType.RELEASE })
+            pair.close()
+        }
+
+    /** While idle and paused the app looks for playing devices now and then; that must not forget what was given up. */
+    @Test
+    fun lookingForMusicDoesNotForgetWhatWasCancelled() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.makeRightBusy()
+            val held = CompletableDeferred<Unit>().also { pair.holdAnswers = it }
+            pair.left.transferTo(B)
+            pair.pass(500)
+            pair.press(DcPlaybackAction.PAUSE)
+            pair.pass(10_000)
+            assertFalse(pair.a.audible)
+            pair.left.discoverPlayback()
+            pair.pass(100)
+            held.complete(Unit)
+            pair.pass(3_000)
+            assertFalse(pair.b.audible, "the pause was lost")
+            pair.close()
+        }
+
+    /** Moved, cancelled and moved again: the answer to the first move says nothing about the second. */
+    @Test
+    fun anOldAnswerDoesNotConfirmANewTransfer() =
+        runTest {
+            for (busy in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 200)
+                pair.connect()
+                if (busy) pair.makeRightBusy()
+                pair.left.transferTo(B)
+                pair.pass(100)
+                pair.left.transferTo(A)
+                pair.pass(100)
+                pair.left.transferTo(B)
+                pair.pass(100)
+                pair.press(DcPlaybackAction.PAUSE)
+                pair.pass(5_000)
+                assertFalse(pair.b.audible, "the pause was lost, busy $busy")
+                assertFalse(pair.a.audible)
+                assertEquals(B, pair.left.state.value.targetId, "busy $busy")
+                pair.press(DcPlaybackAction.PLAY)
+                pair.pass(1_000)
+                assertTrue(pair.b.audible, "busy $busy")
+                pair.close()
+            }
+        }
+
+    /** Both devices send their music to each other at the same moment. */
+    @Test
+    fun movesInBothDirectionsAtOnceEndWithOneDevicePlaying() =
+        runTest {
+            for (pausedOn in listOf(null, A, B)) {
+                val pair = Pair2(this, oneWayMs = 200, idle = playing(5_000))
+                pair.connect()
+                pair.left.transferTo(B)
+                pair.right.transferTo(A)
+                pair.pass(50)
+                if (pausedOn != null) (if (pausedOn == A) pair.left else pair.right).intercept(DcPlaybackCommand(DcPlaybackAction.PAUSE))
+                pair.pass(2_000)
+                val playing = listOf(pair.a, pair.b).count { it.audible }
+                assertEquals(if (pausedOn == null) 1 else 0, playing, "after two seconds, paused on $pausedOn")
+                pair.pass(20_000)
+                assertEquals(if (pausedOn == null) 1 else 0, listOf(pair.a, pair.b).count { it.audible }, "later, paused on $pausedOn")
+                assertTrue(pair.a.starts.size + pair.b.starts.size <= 1, "it started more than once, paused on $pausedOn")
+                pair.close()
+            }
+        }
+
+    /** The device that gets the music was itself sending its own to a third one, which may have started by now. */
+    @Test
+    fun aDeviceThatWasMovingItsOwnMusicStopsTheThirdOne() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20, idle = playing(5_000))
+            pair.connect()
+            pair.right.onPeerConnected(C, supportsPlaybackClock = true)
+            pair.right.transferTo(C)
+            pair.pass(100)
+            pair.left.transferTo(B)
+            pair.pass(1_000)
+            assertTrue(pair.b.audible)
+            pair.sentToThird.clear()
+            // The third device was busy and answers only now, under a name of its own.
+            pair.right.onMessage(C, DcSyncMessage(DcSyncMessageType.STATE, sessionId = "own", snapshot = DcPlaybackSnapshot("own", 5, 2, 2, playing(5_000))))
+            pair.pass(500)
+            assertEquals(listOf("own" to true), pair.sentToThird.filter { it.type == DcSyncMessageType.RELEASE }.map { it.sessionId to it.pause })
+            assertTrue(pair.b.audible)
+            pair.close()
+        }
+
+    /** The song ends over there just as Next is pressed here: that is one song further, not two. */
+    @Test
+    fun nextAtTheEndOfASongSkipsOne() =
+        runTest {
+            for (presses in 1..2) {
+                val pair = Pair2(this, oneWayMs = 200)
+                pair.connect()
+                pair.left.transferTo(B)
+                pair.pass(2_000)
+                pair.right.playbackEnded()
+                repeat(presses) { pair.press(DcPlaybackAction.NEXT) }
+                pair.pass(2_000)
+                assertEquals(presses, pair.b.held.queue.currentIndex, "$presses presses")
+                assertEquals(presses, pair.a.held.queue.currentIndex)
+                pair.close()
+            }
+        }
+
+    /** Pressed in the instant in which the move begins, or in which the answer gives the session another name. */
+    @Test
+    fun aPauseInTheInstantOfAChangeCounts() =
+        runTest {
+            for (busy in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 200)
+                pair.connect()
+                if (busy) pair.makeRightBusy()
+                pair.left.transferTo(B)
+                pair.pass(200)
+                pair.pass(199)
+                // The answer is handled in the same instant, just before the pause.
+                testScheduler.advanceTimeBy(1)
+                val session = pair.left.state.value.sessionId
+                pair.press(DcPlaybackAction.PAUSE)
+                pair.pass(2_000)
+                assertFalse(pair.b.audible, "busy $busy, the pause was lost; session $session")
+                assertFalse(pair.a.audible)
+                pair.close()
+            }
+        }
+
+    /** The player stops here between the look at what plays and the move of it. */
+    @Test
+    fun aPauseWhileTheMoveIsPreparedCounts() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.a.beforeOutput = { pair.a.setPlaying(false) }
+            pair.left.transferTo(B)
+            pair.pass(2_000)
+            assertFalse(pair.b.audible, "the pause was lost")
+            assertFalse(pair.a.audible)
+            pair.close()
+        }
+
+    /** Cancelled, but the other device goes on for a third one: looking for music later must not stop it. */
+    @Test
+    fun lookingForMusicAfterCancellingLeavesTheOtherDeviceAlone() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.makeRightBusy()
+            pair.left.transferTo(B)
+            // It has the music, but its answer isn't here yet.
+            pair.pass(30)
+            pair.left.transferTo(A)
+            pair.pass(1_000)
+            assertFalse(pair.left.isActive)
+            pair.a.setPlaying(false)
+            // The third device plays on over there.
+            pair.right.onMessage(C, DcSyncMessage(DcSyncMessageType.COMMAND, sessionId = pair.right.state.value.sessionId, command = DcPlaybackCommand(DcPlaybackAction.PLAY)))
+            pair.pass(500)
+            assertTrue(pair.b.audible)
+            pair.left.discoverPlayback()
+            pair.pass(1_000)
+            assertTrue(pair.b.audible, "looking for music paused the other device")
+            pair.close()
+        }
+
+    /** Next is only skipped for a song that made way for the one after it. */
+    @Test
+    fun nextAfterTheQueueEndedOrTheSongStartedAgainCounts() =
+        runTest {
+            for (repeats in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 200)
+                pair.a.held = playing().let { if (repeats) it.copy(repeatMode = DcRepeatMode.ONE) else it.copy(queue = queue.copy(currentIndex = 2), finite = true) }
+                pair.connect()
+                pair.left.transferTo(B)
+                pair.pass(2_000)
+                pair.right.playbackEnded()
+                if (!repeats) {
+                    pair.pass(1_000)
+                    pair.press(DcPlaybackAction.ADD, songs = listOf(SongItem(id = "new", title = "New", thumbnail = null, artists = emptyList(), album = null, duration = 200)))
+                    pair.pass(1_000)
+                }
+                pair.press(DcPlaybackAction.NEXT)
+                pair.pass(2_000)
+                assertEquals(if (repeats) 1 else 3, pair.b.held.queue.currentIndex, if (repeats) "repeating one song" else "at the end of the queue")
+                pair.close()
+            }
+        }
+
+    /** The session is over and the song isn't opening yet. */
+    @Test
+    fun aPauseJustAsTheMusicComesBackCounts() =
+        runTest {
+            for (cancelled in listOf(false, true)) {
+                val pair = Pair2(this, oneWayMs = 20)
+                pair.connect()
+                pair.a.loadMs = 1_000
+                pair.left.transferTo(B)
+                if (!cancelled) pair.pass(3_000)
+                var taken: Boolean? = null
+                pair.a.beforeOwnSound = { taken = pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.PAUSE)) }
+                pair.left.transferTo(A)
+                pair.pass(5_000)
+                assertEquals(true, taken, "cancelled $cancelled")
+                assertFalse(pair.a.audible, "the pause was lost, cancelled $cancelled")
+                pair.close()
+            }
+        }
+
+    /** Songs added and a speed chosen while the returned song opens are still there after the next press. */
+    @Test
+    fun whatIsChangedWhileTheReturnedSongOpensStays() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.a.loadMs = 2_000
+            pair.left.transferTo(B)
+            pair.pass(3_000)
+            pair.left.transferTo(A)
+            pair.pass(500)
+            val added = SongItem(id = "new", title = "New", thumbnail = null, artists = emptyList(), album = null, duration = 200)
+            assertTrue(pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.PLAY_NEXT, songs = listOf(added))))
+            assertTrue(pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.SPEED, speed = 1.5f)))
+            assertEquals(true, pair.left.opening.value?.playback?.playing)
+            assertTrue(pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.PAUSE)))
+            assertEquals(false, pair.left.opening.value?.playback?.playing)
+            pair.pass(5_000)
+            assertFalse(pair.a.audible)
+            assertEquals("new", pair.a.held.queue.displayedItems[1].id)
+            assertEquals(1.5f, pair.a.held.speed)
+            assertEquals(null, pair.left.opening.value)
+            pair.close()
+        }
+
+    /** Stop in the notification clears the queue; the song that was opening must not start after it. */
+    @Test
+    fun clearingTheQueueWhileTheReturnedSongOpensStopsIt() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            pair.a.loadMs = 2_000
+            pair.left.transferTo(B)
+            pair.pass(3_000)
+            pair.left.transferTo(A)
+            pair.pass(500)
+            assertFalse(pair.left.intercept(DcPlaybackCommand(DcPlaybackAction.CLEAR)), "the player clears its own queue")
+            pair.pass(5_000)
+            assertFalse(pair.a.audible)
+            pair.close()
+        }
+
+    /** An older Turtle doesn't know the newer fields: its answers still count, and it keeps the music it was given. */
+    @Test
+    fun anOlderTurtleStillWorks() =
+        runTest {
+            val pair = Pair2(this, oneWayMs = 20)
+            pair.connect()
+            val upload = DcPlaybackSnapshot("old", 1, 1, 1, playing(), queueStateId = "old-upload")
+            pair.a.setPlaying(false)
+            pair.right.onMessage(A, DcSyncMessage(DcSyncMessageType.TRANSFER, sessionId = "old", snapshot = upload))
+            pair.pass(60_000)
+            assertTrue(pair.b.audible, "it stopped although an older device can't confirm")
+            pair.close()
         }
 
     private companion object {

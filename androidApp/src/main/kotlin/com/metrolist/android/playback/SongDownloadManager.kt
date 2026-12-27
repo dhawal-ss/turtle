@@ -195,7 +195,7 @@ class SongDownloadManager(
         revision: Long,
     ): Int =
         withContext(Dispatchers.IO) {
-            val downloadedIds = audioCacheManager.downloadedIds(songs.map { it.id })
+            val downloadedIds = audioCacheManager.downloadedIds(songs.map { it.id }, orOutOfReach = true)
             val missing = pendingPlaylistDownloads(songs, downloadedIds)
             val added =
                 enqueue(missing, trackedPlaylistId = trackedDownloadPlaylistId(playlistId) ?: return@withContext 0, syncRevision = revision)
@@ -260,6 +260,8 @@ class SongDownloadManager(
             }
             val song = request.song
             var transferStarted = false
+            // Turtle: a stopped repair must leave the file it was to replace (HOOKS.md #105).
+            val storedBefore = audioCacheManager.storedAudio(song.id)
             try {
                 val currentState = queuedRequests().firstOrNull { it.song.id == song.id }?.state
                 if (currentState == null || currentState == DownloadQueueState.CANCELLED || currentState == DownloadQueueState.PAUSED) {
@@ -352,7 +354,7 @@ class SongDownloadManager(
                     }
                 if (removeCancelledDownload) {
                     try {
-                        withContext(NonCancellable) { audioCacheManager.removeDownload(song.id) }
+                        withContext(NonCancellable) { audioCacheManager.removeStoppedDownload(song.id, storedBefore) }
                     } finally {
                         synchronized(queueLock) {
                             activeDownloads.remove(song.id, task)

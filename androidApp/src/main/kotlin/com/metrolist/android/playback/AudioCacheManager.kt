@@ -8,6 +8,7 @@ package com.metrolist.android.playback
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.database.SQLException
 import android.database.sqlite.SQLiteFullException
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -293,34 +294,39 @@ class AudioCacheManager(
     suspend fun isDownloaded(songId: String): Boolean =
         withContext(Dispatchers.IO) {
             val entry = database.dao().cachedAudio(songId) ?: return@withContext false
-            entry.kind == KIND_DOWNLOAD && downloadAvailable(entry.filePath)
+            entry.kind == KIND_DOWNLOAD && !isDamaged(entry) && downloadAvailable(entry.filePath)
         }
 
-    suspend fun downloadedIds(songIds: Collection<String>): Set<String> =
+    /** Turtle: with [orOutOfReach], also those whose folder or card is away for now. Nobody asked to download these again. */
+    suspend fun downloadedIds(
+        songIds: Collection<String>,
+        orOutOfReach: Boolean = false,
+    ): Set<String> =
         withContext(Dispatchers.IO) {
-            val candidates = songIds.toSet()
+            val candidates = songIds.toSet() - damagedIds()
             if (candidates.isEmpty()) return@withContext emptySet()
             candidates
                 .chunked(900)
                 .flatMap { database.dao().cachedAudioCandidates(it, KIND_DOWNLOAD) }
-                .filter { downloadAvailable(it.filePath) }
+                .filter { downloadAvailable(it.filePath) || (orOutOfReach && isOutOfReach(it.filePath)) }
                 .mapTo(mutableSetOf()) { it.songId }
         }
 
     suspend fun cachedSongIds(candidates: Set<String>? = null): Set<String> =
         withContext(Dispatchers.IO) {
+            val damaged = damagedIds()
             database
                 .dao()
                 .cachedAudio()
                 .first()
-                .filter { (candidates == null || it.songId in candidates) && audioAvailable(it.filePath) }
+                .filter { (candidates == null || it.songId in candidates) && it.songId !in damaged && audioAvailable(it.filePath) }
                 .mapTo(mutableSetOf()) { it.songId }
         }
 
     suspend fun isCached(songId: String): Boolean =
         withContext(Dispatchers.IO) {
             val entry = database.dao().cachedAudio(songId) ?: return@withContext false
-            audioAvailable(entry.filePath)
+            !isDamaged(entry) && audioAvailable(entry.filePath)
         }
 
     suspend fun getCachedPlaybackResource(
@@ -330,6 +336,7 @@ class AudioCacheManager(
         withContext(Dispatchers.IO) {
             val songId = song.id
             val entry = database.dao().cachedAudio(songId) ?: return@withContext null
+            if (isDamaged(entry)) return@withContext null
             val fileSize = audioSize(entry.filePath)
             if (!audioAvailable(entry.filePath)) {
                 if (!audioMissing(entry.filePath)) return@withContext null
@@ -438,7 +445,8 @@ class AudioCacheManager(
         }
         if (removedAtInstance != null) manuallyRemovedCacheSongs.remove(targetSong.id, removedAtInstance)
         val existing = database.dao().cachedAudio(targetSong.id)
-        if (existing != null && audioAvailable(existing.filePath)) return@withContext
+        // Turtle: a download stays the listener's, also one that is damaged or out of reach. Its row holds one file.
+        if (existing != null && (existing.kind == KIND_DOWNLOAD || audioAvailable(existing.filePath))) return@withContext
 
         synchronized(activeDownloads) {
             if (!activeDownloads.add(targetSong.id)) return@withContext
@@ -512,16 +520,90 @@ class AudioCacheManager(
 
     suspend fun removeDownload(songId: String): Boolean = removeAudio(songId, KIND_DOWNLOAD)
 
+    internal suspend fun storedAudio(songId: String): CachedAudioEntity? = database.dao().cachedAudio(songId)
+
+    /**
+     * Turtle: undoes a download that was stopped. Where there was a download [before], nothing has to be undone: it is
+     * either still there, or a new file that plays has taken its place.
+     */
+    internal suspend fun removeStoppedDownload(
+        songId: String,
+        before: CachedAudioEntity?,
+    ) {
+        if (before?.kind != KIND_DOWNLOAD) removeDownload(songId)
+    }
+
     // A corrupt cached file fails on every play; dropping it lets the next play stream and cache again.
     suspend fun removeCorruptCache(songId: String): Boolean = removeAudio(songId, KIND_CACHE)
 
-    /** Turtle: this song's file doesn't play, so it counts as not stored; a download stays on disk (HOOKS.md #105). */
-    suspend fun markBroken(songId: String) =
+    /**
+     * Turtle: this song's file doesn't play, so it counts as not stored; a download stays on disk (HOOKS.md #105).
+     * A download remembers it: its size turns negative, which every list of downloads leaves out, and the time it was
+     * last used, which it no longer is, becomes the date of the bad file. Returns whether this is a download.
+     */
+    suspend fun markBroken(songId: String): Boolean =
         withContext(Dispatchers.IO) {
-            database.dao().cachedAudio(songId)?.let { TurtleBrokenFiles.mark(it.filePath, audioStamp(it.filePath)) }
+            val entry = database.dao().cachedAudio(songId) ?: return@withContext false
+            TurtleBrokenFiles.mark(entry.filePath, audioStamp(entry.filePath))
+            val size = audioSize(entry.filePath)
+            if (entry.kind != KIND_DOWNLOAD || size <= 0L) return@withContext false
+            note(entry.copy(fileSize = -size, lastAccessedAt = audioDate(entry.filePath)))
+            true
         }
 
-    private fun audioStamp(path: String): String = "${audioSize(path)}:${File(path).lastModified()}"
+    /** Turtle: whether the player's file for this song is damaged, read from start to end; false when it can't be read now. */
+    suspend fun isUnplayable(songId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val path = database.dao().cachedAudio(songId)?.filePath ?: return@withContext false
+            if (LegacyAudioFile.fromPath(context, path) != null) return@withContext false
+            TurtleAudioCheck.of(context, if (isContentUri(path)) path.toUri() else File(path).toUri()) == TurtleAudioCheck.DAMAGED
+        }
+
+    /** Whether [entry] is marked and still the same file. One that was replaced gets a new chance. */
+    private suspend fun isDamaged(entry: CachedAudioEntity): Boolean {
+        if (entry.fileSize >= 0L) return false
+        val size = audioSize(entry.filePath)
+        if (size < MIN_AUDIO_BYTES || (size == -entry.fileSize && audioDate(entry.filePath) == entry.lastAccessedAt)) return true
+        note(entry.copy(fileSize = size, lastAccessedAt = System.currentTimeMillis()))
+        return false
+    }
+
+    /** With a full disk the database can't take it. Then it counts until the app closes, and is found out again after that. */
+    private suspend fun note(entry: CachedAudioEntity) {
+        try {
+            database.dao().upsert(entry)
+        } catch (e: SQLException) {
+            Timber.tag(TAG).w(e, "Could not note the state of a download")
+        }
+    }
+
+    private suspend fun damagedIds(): Set<String> =
+        database
+            .dao()
+            .damagedAudio()
+            .filter { isDamaged(it) }
+            .mapTo(mutableSetOf()) { it.songId }
+
+    private fun audioStamp(path: String): String = "${audioSize(path)}:${audioDate(path)}"
+
+    /** When the file last changed; 0 where the storage doesn't say. */
+    private fun audioDate(path: String): Long =
+        if (isContentUri(path)) {
+            val column =
+                if (DocumentsContract.isDocumentUri(context, path.toUri())) {
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                } else {
+                    MediaStore.MediaColumns.DATE_MODIFIED
+                }
+            runCatching {
+                context.contentResolver.query(path.toUri(), arrayOf(column), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L }
+            }.getOrNull() ?: 0L
+        } else {
+            File(path).lastModified()
+        }
+
+    private fun isOutOfReach(path: String): Boolean =
+        !TurtleBrokenFiles.isBroken(path) { audioStamp(path) } && audioSize(path) < 0L && !audioMissing(path)
 
     suspend fun removeCache(
         songId: String,
@@ -812,6 +894,8 @@ class AudioCacheManager(
             storageLock.all {
                 var failure: Exception? = null
                 database.dao().cachedAudioByLastAccessed(KIND_DOWNLOAD).forEach { entry ->
+                    // Turtle: a damaged file is not worth moving; its replacement goes to the new place.
+                    if (entry.fileSize < 0L) return@forEach
                     val targetCustom = isCustom(KIND_DOWNLOAD)
                     val targetShared = isShared(KIND_DOWNLOAD)
                     val alreadyMigrated =
@@ -959,7 +1043,7 @@ class AudioCacheManager(
         promoteCache: Boolean = false,
     ) {
         val existing = database.dao().cachedAudio(song.id)
-        if (existing?.kind == kind &&
+        if (existing?.kind == kind && !isDamaged(existing) &&
             (if (kind == KIND_DOWNLOAD) downloadAvailable(existing.filePath) else audioAvailable(existing.filePath))
         ) {
             if (kind == KIND_DOWNLOAD) {
@@ -969,7 +1053,7 @@ class AudioCacheManager(
             }
             return
         }
-        if (kind == KIND_CACHE && existing?.kind == KIND_DOWNLOAD && audioAvailable(existing.filePath)) return
+        if (kind == KIND_CACHE && existing?.kind == KIND_DOWNLOAD) return
 
         val cacheDir = audioDirectory(kind)
         val safeId = song.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -1037,6 +1121,10 @@ class AudioCacheManager(
                     if (tempFile.length() < MIN_AUDIO_BYTES) {
                         tempFile.delete()
                         error("Downloaded audio is too small")
+                    }
+                    // Turtle: before it replaces anything, the new file has to play.
+                    if (kind == KIND_DOWNLOAD) {
+                        check(TurtleAudioCheck.of(context, tempFile.toUri()) == TurtleAudioCheck.PLAYS) { "Downloaded audio doesn't play" }
                     }
                     downloadedMimeType
                 } catch (e: CancellationException) {
@@ -1516,7 +1604,7 @@ class AudioCacheManager(
             return File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), SHARED_DOWNLOAD_RELATIVE_DIR)
         }
         val base = context.externalMediaDirs.firstOrNull { it != null } ?: context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
-        return File(base ?: internalDirectory(kind), "Metrolist/Cache")
+        return File(base ?: internalDirectory(kind), "Turtle/Cache") // Turtle: HOOKS.md #108
     }
 
     private fun audioLocation(kind: String): String =
@@ -1801,7 +1889,7 @@ class AudioCacheManager(
                 }
             }.getOrDefault(uriString)
 
-        private const val SHARED_DOWNLOAD_RELATIVE_DIR = "Metrolist/Downloads"
+        private const val SHARED_DOWNLOAD_RELATIVE_DIR = "Turtle/Downloads" // Turtle: HOOKS.md #108
         private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
         private const val MIN_RANGE_CHUNK_BYTES = 1024 * 1024L
         private const val PARALLEL_RANGE_DOWNLOADS = 4

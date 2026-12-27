@@ -462,7 +462,9 @@ object SongCacheManager {
             synchronized(indexLock) {
                 val entry = _cachedSongs.value.find { it.songId == resource.videoId } ?: return@synchronized false
                 if (!canReuseCachedAudio(resource, entry.itag, entry.mimeType, entry.codecs, entry.fileSize)) return@synchronized false
-                val source = safeFile(entry.filePath)?.takeIf { it.isFile && it.length() == entry.fileSize } ?: return@synchronized false
+                val source =
+                    safeFile(entry.filePath)?.takeIf { it.isFile && it.length() == entry.fileSize && !isKnownBroken(it) }
+                        ?: return@synchronized false
                 try {
                     source.copyTo(destination, overwrite = true)
                     true

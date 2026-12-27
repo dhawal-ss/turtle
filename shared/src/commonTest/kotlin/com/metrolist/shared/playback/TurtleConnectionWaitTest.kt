@@ -145,4 +145,39 @@ class TurtleConnectionWaitTest {
             assertIs<End.GaveUp>(end.await())
             assertEquals(0, lookUps)
         }
+
+    /** The same, but the song was already being looked up: the answer is as late as the connection would have been. */
+    @Test
+    fun anAnswerThatComesAfterTheLimitStartsNothing() =
+        runTest {
+            connected.value = true
+            for ((slept, inTime) in listOf(LIMIT - 1 to true, LIMIT to false, 3 * 3_600_000L to false)) {
+                sleptMs = 0
+                val wait = wait()
+                val answer = CompletableDeferred<End<String>>()
+                val end = find(wait) { answer.await() }
+                runCurrent()
+                sleptMs = slept
+                answer.complete(End.Found("song"))
+                if (inTime) assertIs<End.Found<String>>(end.await()) else assertIs<End.GaveUp>(end.await(), "after $slept ms")
+            }
+        }
+
+    /** A pause during the sleep is still a pause, not a wait that ran out. */
+    @Test
+    fun aPauseWinsOverALateAnswer() =
+        runTest {
+            connected.value = true
+            val answer = CompletableDeferred<End<String>>()
+            val end = find { answer.await() }
+            runCurrent()
+            sleptMs = LIMIT
+            wanted.value = false
+            answer.complete(End.Found("song"))
+            assertIs<End.NotWanted>(end.await())
+        }
+
+    private companion object {
+        const val LIMIT = TurtleConnectionWait.LIMIT_MS
+    }
 }

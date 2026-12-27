@@ -2,4 +2,7 @@
 <resources>
     <!-- Shell's Now Playing while the player reconnects (Turtle Player). Base English only; translations go in values-XX/. -->
     <string name="shell_reconnecting">Reconnecting…</string>
+    <!-- In the same place, once it stopped trying after two minutes. The bar has room for the short one only; screen readers get the long one. -->
+    <string name="shell_connection_gave_up">Lost the connection. Press play to try again.</string>
+    <string name="shell_connection_gave_up_short">Lost the connection</string>
 </resources>

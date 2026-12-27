@@ -35,6 +35,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -174,6 +175,36 @@ class ShellLargeTextScreensShotTest {
             }
         }
         assertEquals(emptyList(), split)
+    }
+
+    /** Large text had a third of a small phone's width and pushed the rest of Home off the screen. */
+    @Test
+    fun theInfinityCardLeavesRoomForTheRestOfHome() {
+        val heights = mutableListOf<String>()
+        val tooTall = mutableListOf<String>()
+        for (width in listOf(320, 360, 411)) for (direction in LayoutDirection.entries) for (scale in listOf(1f, 1.3f, 1.8f, 2f)) {
+            shellShots(width.dp, 891.dp) {
+                render { PageFrame(scale, direction) { ShellHome(remember { FakeHome() }.slot) } }
+                idle()
+                val where = "$width $direction $scale"
+                ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("Play Infinity Mix"))
+                idle()
+                val card = ui.onAllNodes(hasText("Tune the mix", substring = true) and hasClickAction()).onFirst()
+                card.performScrollTo()
+                idle()
+                shot("infinity-card-$width-$direction-$scale")
+                val box = card.bounds()
+                val button = ui.onNode(hasContentDescription("Play Infinity Mix")).bounds()
+                heights += "$where: ${box.height.toInt()}"
+                if (box.height > 300) tooTall += heights.last()
+                assertTrue(button.width >= 48 && button.height >= 48, "$where: Play is $button")
+                assertTrue(box.contains(button.center), "$where: Play is outside the card")
+                assertTrue(if (direction == ltr) button.center.x > width / 2 else button.center.x < width / 2, "$where: Play is at $button")
+                assertUsable("Home $where")
+            }
+        }
+        println("INFINITY " + heights.joinToString("; "))
+        assertEquals(emptyList(), tooTall)
     }
 
     private fun SemanticsNode.said() = (config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).joinToString(" ")

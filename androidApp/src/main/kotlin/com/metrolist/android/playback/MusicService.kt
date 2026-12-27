@@ -145,7 +145,9 @@ import com.metrolist.shared.state.PodcastLibrary
 import com.metrolist.shared.state.PodcastPlaybackProgress
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
+import com.metrolist.shared.turtle.TurtleSleepClock
 import com.metrolist.shared.turtle.TurtleStalledSong
+import com.metrolist.shared.turtle.TurtleWaitNotice
 import com.metrolist.shared.utils.normalizePlaybackTempo
 import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkRunner
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -309,6 +311,7 @@ class MusicService :
     private val streamResolver: StreamResolver by inject()
     private val tokenProvider: TokenProvider by inject()
     private val audioCacheManager: AudioCacheManager by inject()
+    private val songDownloads: SongDownloadManager by inject()
     private val musicVideoResolver: MusicVideoResolver by inject()
     private val database: MusicDatabase by inject()
     private val widgetManager: MetrolistWidgetManager by inject()
@@ -437,6 +440,7 @@ class MusicService :
     val isQueueLoading: StateFlow<Boolean> get() = queueCoordinator.isQueueLoading
     val isReconnecting = MutableStateFlow(false)
     private val offlineWait = TurtleOfflineWait()
+    private val waitFocus by lazy { TurtleWaitFocus(audioManager, { appMayTakeAudioFocus(this) }) { player.pause() } }
     val isPlaybackLoading: StateFlow<Boolean> get() = queueCoordinator.isPlaybackLoading
     val queueTitle: StateFlow<String?> get() = queueCoordinator.queueTitle
 
@@ -1526,7 +1530,21 @@ class MusicService :
         transitions.observe(sleepTimerController)
         queueCoordinator.observeAutoLoadMore()
         serviceScope.launch {
-            TurtleStalledSong.watch(isReconnecting, PlaybackNetworkStateStore.state.map { it.connected }, ::leavesStalledSong)
+            TurtleStalledSong.watch(isReconnecting, PlaybackNetworkStateStore.state.map { it.connected }, goOn = ::leavesStalledSong)
+        }
+        TurtleSleepClock.sinceStart = SystemClock::elapsedRealtime
+        serviceScope.launch { TurtleWaitNotice.clearOnPlay(player.wantsPlaybackState) }
+        serviceScope.launch {
+            val remote = AndroidDeviceConnect.manager.remote
+            combine(
+                player.wantsPlaybackState,
+                player.playbackStateFlow,
+                isReconnecting,
+                castManager.state,
+                remote.state,
+            ) { wanted, state, waiting, cast, _ ->
+                waitFocus.update(wanted, state, waiting, playsHere = !cast.isConnected && !remote.isFollowing) { player.playbackState }
+            }.collect { }
         }
         serviceScope.launch {
             combine(
@@ -1656,9 +1674,15 @@ class MusicService :
             )
             return
         }
-        val broken = isCorruptCachedAudioFailure(player.currentPlaybackResource.value, failure.cause)
+        // Turtle: damage doesn't always look like it to the player, so a stored file that failed is read through.
+        val broken =
+            isCorruptCachedAudioFailure(player.currentPlaybackResource.value, failure.cause) ||
+                (
+                    player.currentPlaybackResource.value?.profileId == CACHED_AUDIO_PROFILE_ID && failure.isMediaSourceFailure &&
+                        audioCacheManager.isUnplayable(videoId)
+                )
         if (broken) {
-            audioCacheManager.markBroken(videoId)
+            if (audioCacheManager.markBroken(videoId)) saysDownloadIsDamaged(song)
             val removed = audioCacheManager.removeCorruptCache(videoId)
             PlaybackEventLog.warn(
                 PlaybackEventKind.RECOVERY,
@@ -1668,6 +1692,8 @@ class MusicService :
                 error = failure.cause,
             )
         }
+        // Turtle: another song may have been chosen while the file was read.
+        if (failedPlaybackInstanceId != player.currentPlaybackInstanceId || queueRequestId != player.latestQueuePlaybackRequestId) return
         transitions.cancelAndroidCrossfade()
         transitions.cancelNextTrackPreload()
         // Turtle: asked for again, the song now counts as not stored: it is streamed, or offline the queue goes on (HOOKS.md #105).
@@ -1856,17 +1882,23 @@ class MusicService :
 
         val networkFailure = PlaybackNetworkRecovery.handles(failure, failureCategory)
         if (networkFailure) {
+            // Turtle: the two minutes count while the phone sleeps too (turtle/HOOKS.md #103).
+            val silence = TurtleStalledSong.Silence()
             val recovered =
                 PlaybackNetworkRecovery.recover(
                     isCurrent = {
                         player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
                             player.latestQueuePlaybackRequestId == queueRequestId && player.currentSong.value?.id == videoId
                     },
-                    connected = { PlaybackNetworkStateStore.current.connected },
+                    connected = { PlaybackNetworkStateStore.current.connected && !waitFocus.interrupted.value },
                     wantsPlayback = { player.wantsPlayback },
                     positionMs = player::getRealtimePositionMs,
-                    onReconnecting = { isReconnecting.value = it },
+                    onReconnecting = {
+                        isReconnecting.value = it
+                        silence.onStalled(it)
+                    },
                     stateChanges = merge(player.wantsPlaybackState.map { Unit }, PlaybackNetworkStateStore.state.map { Unit }),
+                    timeSource = TurtleSleepClock,
                 ) {
                     val recoveryContext = currentCoroutineContext()
                     try {
@@ -1894,7 +1926,8 @@ class MusicService :
                                 positionMsProvider = player::getRealtimePositionMs,
                                 playWhenReadyProvider = { player.wantsPlayback },
                                 shouldCommit = {
-                                    recoveryContext.isActive && player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
+                                    recoveryContext.isActive && !silence.isTooLong && !waitFocus.interrupted.value &&
+                                        player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
                                         player.latestQueuePlaybackRequestId == queueRequestId && player.currentSong.value?.id == videoId
                                 },
                                 onPrepareFailure = { error ->
@@ -1963,7 +1996,10 @@ class MusicService :
                     ),
                 error = lastFailure,
             )
-            if (networkFailure) player.pause()
+            if (networkFailure) {
+                player.pause()
+                TurtleWaitNotice.show(videoId)
+            }
             player.finishInterruptedPlayback(failedPlaybackInstanceId, player.getRealtimePositionMs())
             streamRecoveryBudget = null
             if (shouldAdvanceAfterPlaybackFailure(
@@ -2293,7 +2329,9 @@ class MusicService :
                             positionMs = playbackPosition,
                             resumePlayback = request.resumePlayback,
                             shouldCommit = ::canCommitSelection,
-                            playWhenReadyProvider = { if (stagedShouldCommit == null) player.wantsPlayback else false },
+                            playWhenReadyProvider = {
+                                stagedShouldCommit == null && player.wantsPlayback && !offlineWait.isTooLate(request.requestId)
+                            },
                             positionMsProvider = if (stagedShouldCommit == null) null else ({ playbackPosition }),
                             stageQueueReplacement = stagedShouldCommit != null,
                             onPrepareFailure = { prepareFailure = it },
@@ -2394,6 +2432,10 @@ class MusicService :
 
         if (requestHandledBySync) return false
         if (!isCurrentRequest(playbackSong.id, expectedWantVideo = wantVideo)) return false
+        if (stagedShouldCommit == null && offlineWait.isTooLate(request.requestId)) {
+            stopsWaiting(request)
+            if (!started) return false
+        }
         if (!started) {
             if (stagedShouldCommit != null) return false
             if (!PlaybackNetworkStateStore.current.connected) {
@@ -2515,6 +2557,7 @@ class MusicService :
                 repeatAll = repeatMode.value == Player.REPEAT_MODE_ALL,
             ) { it.isLocal || it.id.startsWith("local_") || it.id in available } ?: return
         if (requestId != player.latestQueuePlaybackRequestId || !isReconnecting.value || PlaybackNetworkStateStore.current.connected ||
+            waitFocus.interrupted.value ||
             AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.isActive ||
             castManager.state.value.isConnected
         ) {
@@ -2534,24 +2577,37 @@ class MusicService :
         fun playsHere() = !AndroidListenTogetherManager.isGuestPlaybackLocked && !remote.isActive && !castManager.state.value.isConnected
         if (!playsHere()) return player.pause()
         isReconnecting.value = player.wantsPlayback
-        val returned =
-            try {
-                offlineWait.connectionReturned(
-                    request.requestId,
-                    combine(player.wantsPlaybackState, remote.state, castManager.state) { wanted, _, _ -> wanted && playsHere() },
-                    PlaybackNetworkStateStore.state.map { it.connected },
-                    lookUpFailed,
-                )
-            } finally {
-                isReconnecting.value = false
-            }
+        try {
+            offlineWait.connectionReturned(
+                request.requestId,
+                combine(player.wantsPlaybackState, remote.state, castManager.state) { wanted, _, _ -> wanted && playsHere() },
+                combine(PlaybackNetworkStateStore.state, waitFocus.interrupted) { network, interrupted -> network.connected && !interrupted },
+                lookUpFailed,
+            )
+        } finally {
+            isReconnecting.value = false
+        }
         // Whoever took over meanwhile (another song, another device, the host of a session) is left alone.
         if (!isCurrentQueueRequest(sessionId, request) || !playsHere() || !player.wantsPlayback) return
-        if (!returned) {
-            player.pause()
+        if (offlineWait.isOver) {
+            stopsWaiting(request)
         } else if (player.retryPendingQueuePlayback(request.positionMs, resumePlayback = true)) {
             offlineWait.retriesAs(player.latestQueuePlaybackRequestId)
         }
+    }
+
+    private fun saysDownloadIsDamaged(song: SongItem) {
+        val online = PlaybackNetworkStateStore.current.connected
+        serviceScope.launch {
+            com.metrolist.shared.turtle.TurtleUiSlots.damagedDownload
+                ?.invoke(song.title, if (online) ({ serviceScope.launch { songDownloads.download(song) } }) else null)
+        }
+    }
+
+    /** Two minutes, also when the phone slept through them: the song stays where it is, paused, and the player says why. */
+    private fun stopsWaiting(request: QueuePlaybackRequest) {
+        player.pause()
+        TurtleWaitNotice.show(request.song.id)
     }
 
     private fun isCurrentQueueRequest(
@@ -3497,7 +3553,10 @@ class MusicService :
     override fun onDestroy() {
         isDestroying = true
         isRunning = false
-        if (::audioManager.isInitialized) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        if (::audioManager.isInitialized) {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            waitFocus.release()
+        }
         if (!::player.isInitialized) {
             podcastWriterScope.cancel()
             serviceScope.cancel()

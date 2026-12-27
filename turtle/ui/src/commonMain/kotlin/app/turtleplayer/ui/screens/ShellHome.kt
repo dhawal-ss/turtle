@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.collectAsState
@@ -613,20 +614,12 @@ private fun InfinityCard(
     val desktop = ShellPlatform.desktop
     val genres by TurtleBridge.infinity.collectAsState()
     val picked = genres.genres.take(4).map { genreName(it) }
-    Row(
-        modifier.padding(16.dp, 20.dp, 16.dp, 0.dp).fillMaxWidth()
-            .clip(if (desktop) RoundedCornerShape(8.dp) else ShellShapes.Card)
-            .background(if (desktop) c.surface2 else c.surface1)
-            // The card opens the Infinity sheet (genres, moods, steer); the round button plays.
-            .shellPressable(onOpen, label = stringResource(Res.string.shell_inf_tune))
-            .padding(if (desktop) 24.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (desktop) 24.dp else 14.dp),
-    ) {
-        InfinityCube(artUrls, playing = playing, modifier = Modifier.width(if (wide) 132.dp else 84.dp))
-        // On desktop the text hugs its content, so the play button follows it instead of being stranded
-        // at the far edge of a wide window.
-        Column(Modifier.weight(1f, fill = !desktop).then(if (desktop) Modifier.widthIn(max = 640.dp) else Modifier)) {
+    val gap = if (desktop) 24.dp else 14.dp
+    val cubeSize = if (wide) 132.dp else 84.dp
+    val playSize = if (wide) 64.dp else 52.dp
+    val cube = @Composable { InfinityCube(artUrls, playing = playing, modifier = Modifier.width(cubeSize)) }
+    val copy = @Composable { copyModifier: Modifier ->
+        Column(copyModifier) {
             // An IndexLabel that shrinks before large text splits its word: the cube and Play leave it little room.
             FittedText(indexCase(stringResource(Res.string.shell_infinity_label), LocalLocale.current), Shell.type.index, c.index)
             // While a seeded mix plays, it says what it started from instead of the picks.
@@ -641,15 +634,45 @@ private fun InfinityCard(
             )
             Text(stringResource(Res.string.shell_inf_tune), style = Shell.type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.padding(top = 6.dp))
         }
+    }
+    val play = @Composable {
         PlayPauseButton(
-            playing = playing, onClick = onPlay, size = if (wide) 64.dp else 52.dp,
+            playing = playing, onClick = onPlay, size = playSize,
             background = c.accent, contentColor = c.onAccent,
             playLabel = stringResource(Res.string.shell_play_infinity), pauseLabel = stringResource(Res.string.shell_pause_infinity),
             busy = busy || ShellInfinity.opening,
             busyLabel = if (ShellInfinity.opening) stringResource(Res.string.shell_inf_opening) else null,
         )
     }
+    BoxWithConstraints(
+        modifier.padding(16.dp, 20.dp, 16.dp, 0.dp).fillMaxWidth()
+            .clip(if (desktop) RoundedCornerShape(8.dp) else ShellShapes.Card)
+            .background(if (desktop) c.surface2 else c.surface1)
+            // The card opens the Infinity sheet (genres, moods, steer); the round button plays.
+            .shellPressable(onOpen, label = stringResource(Res.string.shell_inf_tune))
+            .padding(gap),
+    ) {
+        // Large text on a small phone gets the whole width, and the cube and Play a row of their own below it.
+        val copyWidth = maxWidth - cubeSize - playSize - gap * 2
+        if (!desktop && copyWidth < MinCopyWidth * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                copy(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { cube(); play() }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                cube()
+                // On desktop the text hugs its content, so the play button follows it instead of being stranded
+                // at the far edge of a wide window.
+                copy(Modifier.weight(1f, fill = !desktop).then(if (desktop) Modifier.widthIn(max = 640.dp) else Modifier))
+                play()
+            }
+        }
+    }
 }
+
+/** What the Infinity card's text needs beside the cube and Play, at the normal text size. */
+private val MinCopyWidth = 90.dp
 
 @Composable
 private fun MixTile(mix: MixEntry, modifier: Modifier) {

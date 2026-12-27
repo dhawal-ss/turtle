@@ -134,6 +134,8 @@ data class DownloadedFile(
     val explicitness: Boolean? = null,
     val loudnessDb: Double? = null,
     val perceptualLoudnessDb: Double? = null,
+    /** Turtle: the file as it was when it turned out damaged (turtle/HOOKS.md #105). Another file there is not. */
+    val damaged: String? = null,
 ) {
     fun toPlaybackResource(song: SongItem?): PlaybackResource =
         PlaybackResource(
@@ -301,7 +303,7 @@ object DownloadManager {
         _downloadStates.value =
             loaded
                 .filter { entry ->
-                    isValidSongId(entry.songId) && availableDownloadAudio(entry) != null
+                    isValidSongId(entry.songId) && playableDownloadAudio(entry) != null
                 }.associate { it.songId to DownloadState.DOWNLOADED }
         val restoredQueue =
             runCatching { queueStore.load().also { requests -> persistedDownloadIds = requests.mapTo(mutableSetOf()) { it.song.id } } }
@@ -713,7 +715,26 @@ object DownloadManager {
     internal fun availableDownloadAudio(metadata: DownloadedFile): File? =
         safePersistedFile(metadata.audioFilePath)?.takeIf { it.isFile && it.length() >= MIN_AUDIO_BYTES }
 
-    fun getLocalAudioPath(songId: String): String? = getDownloadMetadata(songId)?.let(::availableDownloadAudio)?.takeUnless(::isKnownBroken)?.absolutePath
+    fun getLocalAudioPath(songId: String): String? = getDownloadMetadata(songId)?.let(::playableDownloadAudio)?.takeUnless(::isKnownBroken)?.absolutePath
+
+    private fun playableDownloadAudio(metadata: DownloadedFile): File? =
+        availableDownloadAudio(metadata)?.takeUnless { metadata.damaged != null && metadata.damaged == it.stamp() }
+
+    /**
+     * Turtle: this download is damaged. It counts as not downloaded everywhere and can be downloaded again, also after a
+     * restart; its file stays until the new one is there. False when [file] is not the one in the catalog.
+     */
+    internal fun markDamaged(
+        songId: String,
+        file: File,
+    ): Boolean =
+        synchronized(metadataLock) {
+            if (getDownloadMetadata(songId)?.let(::availableDownloadAudio)?.absoluteFile != file.absoluteFile) return false
+            val stamp = file.stamp()
+            mutateMetadata { files -> files.replaceAll { if (it.songId == songId) it.copy(damaged = stamp) else it } }
+            _downloadStates.update { if (it[songId] == DownloadState.DOWNLOADED) it - songId else it }
+            true
+        }
 
     suspend fun getLocalPlaybackResource(
         songId: String,
@@ -978,6 +999,8 @@ object DownloadManager {
                                 "audio/mp4"
                             }
                         runCatching { Files.deleteIfExists(sourceFile.toPath()) }
+                        // Turtle: before it replaces anything, the new file has to play (turtle/HOOKS.md #105).
+                        if (safePersistedFile(audioPath)?.let(::isDamaged) == true) throw IOException("Downloaded audio doesn't play")
 
                         database?.let { db -> db.withDatabaseTransaction { db.dao().upsertHistorySong(song) } }
                         val entry =
@@ -998,9 +1021,11 @@ object DownloadManager {
                                 loudnessDb = downloadedResource?.loudnessDb,
                                 perceptualLoudnessDb = downloadedResource?.perceptualLoudnessDb,
                             )
+                        var replaced: DownloadedFile? = null
                         synchronized(metadataLock) {
                             if (activeJobs[song.id] !== coroutineContext[Job]) throw CancellationException("Download removed")
                             mutateMetadata { files ->
+                                replaced = files.find { it.songId == entry.songId }
                                 files.removeAll { it.songId == entry.songId }
                                 files.add(entry)
                             }
@@ -1013,6 +1038,12 @@ object DownloadManager {
                             }
                             pendingSongs.remove(song.id)
                         }
+                        // Turtle: the new file is in the catalog, so the damaged one can go. One that is in use stays behind, and
+                        // so does one that changed since: the listener may have put a good file there.
+                        replaced
+                            ?.let { old -> safePersistedFile(old.audioFilePath)?.takeIf { old.damaged == it.stamp() } }
+                            ?.takeIf { it.absolutePath != File(entry.audioFilePath).absolutePath }
+                            ?.delete()
 
                         val targetSongId = song.id
                         val targetSongThumbnail = song.thumbnail

@@ -1222,6 +1222,43 @@ class DeviceConnectManagerIntegrationTest {
             }
         }
 
+    /** Turtle: the list of the account that was just left must not come back over the new one's (turtle/HOOKS.md #102). */
+    @Test
+    fun switchingAccountsDuringATransferHidesTheOldAccountsDevices() =
+        runBlocking {
+            val originalAccount = signedIdentity("original-account")
+            val otherAccount = signedIdentity("other-account")
+            var stale = 0
+            repeat(60) { round ->
+                var leftIdentity = originalAccount
+                val storage = SlowStorage()
+                val left = manager(Settings(storage), { leftIdentity }, LEFT_INFO)
+                val right = manager(Settings(MapSettings()), { originalAccount }, RIGHT_INFO, supportsCodePairing = false)
+                val song = SongItem("song", "Song", null, emptyList(), null)
+                left.remote.attach(MemoryPlaybackPort(DcLocalPlaybackState(queue = MusicQueueSnapshot(listOf(song), listOf(song), 0))))
+                right.remote.attach(MemoryPlaybackPort(DcLocalPlaybackState()))
+                try {
+                    val link = connect(left, right)
+                    right.approvePairing(right.awaitPairingRequest(LEFT_ID, requiresApproval = true).requestId)
+                    left.awaitConnectedAndPaired(RIGHT_ID)
+                    right.awaitConnectedAndPaired(LEFT_ID)
+                    link.awaitProcessed { left.sendPlayback(RIGHT_ID, DcSyncMessage(DcSyncMessageType.UPDATE)) }
+                    link.awaitProcessed { right.sendPlayback(LEFT_ID, DcSyncMessage(DcSyncMessageType.UPDATE)) }
+                    storage.slow = true
+                    left.remote.transferTo(RIGHT_ID)
+                    withTimeout(TEST_TIMEOUT_MS.milliseconds) { left.remote.state.first { it.sessionId != null } }
+                    kotlinx.coroutines.delay((round % 4).milliseconds)
+                    leftIdentity = otherAccount
+                    left.refreshPairingState()
+                    kotlinx.coroutines.delay(100.milliseconds)
+                    if (left.state.value.pairedDevices.isNotEmpty()) stale++
+                } finally {
+                    release(left, right)
+                }
+            }
+            assertEquals(0, stale, "times the old account's device was still listed")
+        }
+
     @Test
     fun unresolvedAccountsRemainVisibleAndCanPairAfterIdentityRecovery() =
         runTest {
@@ -1780,6 +1817,29 @@ private suspend fun DeviceConnectManager.awaitConnectedAndPaired(peerId: String)
         state.isConnectedTo(peerId) &&
             state.pairedDevices.any { it.deviceId == peerId } &&
             state.pairingRequests.none { it.deviceId == peerId }
+    }
+}
+
+/** Storage on a busy computer, where every access takes a moment. */
+private class SlowStorage(
+    private val real: MapSettings = MapSettings(),
+) : com.russhwolf.settings.Settings by real {
+    @Volatile var slow = false
+
+    override fun getString(
+        key: String,
+        defaultValue: String,
+    ): String {
+        if (slow) Thread.sleep(15)
+        return real.getString(key, defaultValue)
+    }
+
+    override fun putString(
+        key: String,
+        value: String,
+    ) {
+        if (slow) Thread.sleep(15)
+        real.putString(key, value)
     }
 }
 
