@@ -63,6 +63,7 @@ data class SearchConfig(
     val minOnlineChars: Int = 2,
     val groups: GroupLimits = GroupLimits(),
     val weights: RankingWeights = RankingWeights(),
+    val preferSavedUpload: Boolean = false,
 )
 
 /**
@@ -89,7 +90,7 @@ class SearchEngine(
     /** Which of these song ids may be shown (block lists); the local page is widened to make up for the rest. */
     private val allowedIds: (suspend (Set<String>) -> Set<String>)? = null,
 ) {
-    private val merger = ResultMerger(config.weights, affinity, config.groups)
+    private val merger = ResultMerger(config.weights, affinity, config.groups, config.preferSavedUpload)
 
     /** Parses [raw] against the current library lexicons. */
     suspend fun parse(raw: String): ParsedQuery = library.read { index, _ ->

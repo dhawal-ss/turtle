@@ -1,5 +1,6 @@
 package app.turtleplayer.bridge
 
+import androidx.room3.useReaderConnection
 import app.turtleplayer.core.ArtistKey
 import app.turtleplayer.core.TrackKey
 import app.turtleplayer.core.TrackMeta
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.FlowPreview
@@ -104,7 +106,45 @@ class LibrarySync(
     @OptIn(FlowPreview::class)
     fun start(scope: CoroutineScope): Job = scope.launch {
         launch { retrySync("likes") { followLikes() } }
+        launch(Dispatchers.Default) {
+            awaitReady()
+            retrySync("saved lyrics") { followLyrics() }
+        }
         retrySync("song table") { followTable() }
+    }
+
+    // Only published user edits on saved songs. Never fetch lyrics, index drafts or duplicate the
+    // provider cache. Limit both the number of documents and their size on memory-constrained devices.
+    private val indexedLyrics = mutableMapOf<TrackKey, Pair<TrackMeta, String>>()
+
+    @OptIn(FlowPreview::class)
+    private suspend fun followLyrics() {
+        val db = database()
+        val edits = db.invalidationTracker.createFlow("lyrics")
+        librarySongs.filterNotNull().combine(edits) { songs, _ -> songs }.debounce(300L).collect { songs ->
+            val saved = songs.associateBy { it.meta.key }
+            val wanted = db.useReaderConnection { connection ->
+                connection.usePrepared(LOCAL_LYRICS_SQL) { cursor ->
+                    buildMap {
+                        while (cursor.step()) {
+                            val key = TrackKey.youtube(cursor.getText(0))
+                            val track = saved[key]?.meta ?: continue
+                            put(key, track to cursor.getText(1))
+                        }
+                    }
+                }
+            }
+            for (key in indexedLyrics.keys - wanted.keys) {
+                library.removeLyrics(key)
+                indexedLyrics.remove(key)
+            }
+            for ((key, entry) in wanted) {
+                if (indexedLyrics[key] == entry) continue
+                library.putLyrics(entry.first, entry.second)
+                indexedLyrics[key] = entry
+                yield()
+            }
+        }
     }
 
     private suspend fun retrySync(name: String, work: suspend () -> Unit) {
@@ -296,6 +336,11 @@ class LibrarySync(
     private fun LocalDateTime.epochMs(): Long = toInstant(TimeZone.UTC).toEpochMilliseconds()
 
     private companion object {
+        const val LOCAL_LYRICS_SQL = """
+            SELECT l.id, l.userLyrics FROM lyrics l JOIN song s ON s.id = l.id
+            WHERE s.inLibrary IS NOT NULL AND length(l.userLyrics) BETWEEN 1 AND 8192
+            ORDER BY s.inLibrary DESC, l.id LIMIT 128
+        """
         const val DEBOUNCE_MS = 2_000L
         const val LIKE_DEBOUNCE_MS = 300L
 

@@ -9,5 +9,5 @@
     <string name="shell_inf_cancel">Cancel</string>
     <!-- After the dial or the picks change while the mix plays. -->
     <string name="shell_inf_steer_kept">No new songs found right now, so Up next stays as it is.</string>
-    <string name="shell_inf_steer_added">New songs are at the end of Up next. The older ones couldn't be taken out.</string>
+    <string name="shell_inf_steer_added">New songs are at the end of Up next, after the ones already there.</string>
 </resources>

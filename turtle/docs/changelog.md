@@ -10,6 +10,41 @@ people downloading, the way you'd tell a friend what's new ("How we write" in `t
 
 ## 0.1.4
 
+Mostly about what happens when the internet goes away.
+
+- **The queue tells you what plays offline** on Android and desktop. Open Up next and it says how many
+  of the coming songs are on this device. Tap that line to see which ones need a connection. On
+  Android you can download the rest from there, and if nothing is downloaded yet there's a small
+  download button at the top of the queue.
+- **On desktop, a queue keeps going without internet.** It used to stop at the first song that wasn't
+  on your computer. Now it goes on to the next one that is. If there isn't one, it waits up to two
+  minutes and starts when the internet is back.
+- **On desktop, songs no longer load and then stay silent.** If the first address for a song didn't
+  work, Turtle got another one but never pressed play on it.
+- **A damaged download doesn't stop the music.** Turtle streams that song instead, or goes on to the
+  next one when you're offline. The file stays where it is. To fix it, remove the download and
+  download the song again.
+- **A song that loses the internet halfway doesn't leave you in silence.** After about 10 seconds
+  Turtle goes on to the next song that's on your device. If there isn't one, it waits like before.
+  Podcasts always wait, so you don't lose your place.
+- **You can see that a song is waiting, and stop it.** The play button shows Pause while Turtle waits
+  for the internet. It used to show only a spinner.
+- **On Android, a song that was waiting for the internet starts when it's back.** It used to stay
+  silent until you pressed play. It waits two minutes, and if you press pause it stays paused.
+- **On Android, the player stays put when you change the text size** or switch between light and dark.
+  If it was open, it used to vanish, bar and all, until you restarted Turtle.
+- **What you press counts while music moves to another device.** If you pressed pause before the move
+  was done, the music could start anyway, or play on both. Skipping and jumping to a spot in the song
+  now end up on the right song too, and picking this device again calls the move off.
+- **Tuning a mix leaves your own songs alone** after you close and reopen Turtle too, and songs you
+  moved stay where you put them.
+- **Search finds albums by name and artist**, and a remix or live version when you type its name. A
+  Japanese song typed in Latin letters, like "yoru ni kakeru", comes first now instead of songs that
+  only look similar.
+- **Long words on Home's mix cards stay in one piece**, with large text and without.
+- **Right-to-left languages:** numbers and song titles in English no longer come out in the wrong
+  order.
+
 Things to know:
 
 - **No more updates for Intel Macs.** 0.1.3 is the last version for them. It keeps working, but

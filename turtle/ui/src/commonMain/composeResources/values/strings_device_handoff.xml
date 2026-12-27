@@ -4,4 +4,7 @@
     <string name="shell_np_your_devices">Your devices</string>
     <string name="shell_np_your_devices_on">On</string>
     <string name="shell_np_your_devices_off_hint">Move playback to your phone or computer. Turn on Device Connect here and on the other device.</string>
+    <string name="shell_np_devices_empty">No speakers or TVs found yet</string>
+    <string name="shell_np_devices_failed">Couldn’t search for speakers or TVs</string>
+    <string name="shell_np_devices_retry">Search again</string>
 </resources>

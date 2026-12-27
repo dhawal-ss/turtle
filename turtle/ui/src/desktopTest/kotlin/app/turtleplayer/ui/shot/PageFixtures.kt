@@ -43,14 +43,27 @@ import org.koin.core.context.stopKoin
 import java.io.File
 import java.lang.reflect.Proxy
 
-/** Answers no to everything (cast, video, Device Connect), so pages that ask can be drawn. */
+/** What a test wants from the platform below, and what pages handed to it. */
+object FakePlayerPlatform {
+    var deviceConnectActive = false
+
+    /** The lists of songs that went to the downloader or the playlist adder. */
+    val handedOver = mutableListOf<Any?>()
+
+    fun reset() {
+        deviceConnectActive = false
+        handedOver.clear()
+    }
+}
+
+/** Answers no to everything (cast, video, Device Connect unless [FakePlayerPlatform] says so), so pages that ask can be drawn. */
 private val NoPlayerPlatform =
     Proxy.newProxyInstance(PlayerPlatform::class.java.classLoader, arrayOf(PlayerPlatform::class.java)) { _, method, _ ->
         when (method.returnType) {
-            Boolean::class.javaPrimitiveType -> false
+            Boolean::class.javaPrimitiveType -> method.name == "isDeviceConnectActive" && FakePlayerPlatform.deviceConnectActive
             Set::class.java -> emptySet<String>()
             // The playlist adder and the downloader: buttons that hand a list of songs over.
-            Function1::class.java -> { _: Any? -> Unit }
+            Function1::class.java -> { songs: Any? -> FakePlayerPlatform.handedOver += songs }
             else -> null
         }
     } as PlayerPlatform

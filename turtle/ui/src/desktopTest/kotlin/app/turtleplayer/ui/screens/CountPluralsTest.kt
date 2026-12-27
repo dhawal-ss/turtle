@@ -55,6 +55,6 @@ class CountPluralsTest {
     fun sleepTimerAndBlendKeepTheirEnglish() =
         runBlocking {
             assertEquals("15 minutes", getPluralString(Res.plurals.shell_np_minutes, 15, 15))
-            assertEquals("Up next: 3 of 25 favourites", getPluralString(Res.plurals.shell_inf_blend_actual, 3, 3, 25))
+            assertEquals("Last batch: 3 of 25 favourites", getPluralString(Res.plurals.shell_inf_blend_actual, 3, 3, 25))
         }
 }

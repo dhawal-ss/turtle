@@ -5,6 +5,7 @@ package app.turtleplayer.ui.shot
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.turtleplayer.ui.components.FittedText
+import app.turtleplayer.ui.components.MixCard
 import app.turtleplayer.ui.components.ShellTv
 import app.turtleplayer.ui.screens.EpisodeCard
 import app.turtleplayer.ui.screens.ShellAlbumPage
@@ -129,6 +132,48 @@ class ShellLargeTextScreensShotTest {
             val last = layout.lineCount - 1
             assertTrue(layout.getLineEnd(last) == words.length && !layout.isLineEllipsized(last), "\"$words\" is cut short in ${layout.size}")
         }
+    }
+
+    /** The words on screen that are split between two lines, with where. */
+    private fun ShotScope.splitWords(where: String): List<String> =
+        ui.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes().flatMap { node ->
+            val results = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action!!(results)
+            results.flatMap { layout ->
+                val text = layout.layoutInput.text.text
+                (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                    .filter { it in 1 until text.length && text[it - 1].isLetterOrDigit() && text[it].isLetterOrDigit() }
+                    .map { "$where: '${text.take(it).takeLast(12)}|${text.drop(it).take(12)}'" }
+            }
+        }
+
+    /** Home's cards are narrow: long words used to break in the middle, "Rediscover" even at the normal text size. */
+    @Test
+    fun wordsOnHomeCardsStayWhole() {
+        val split = mutableListOf<String>()
+        for (width in listOf(320, 360, 411)) for (direction in LayoutDirection.entries) for (scale in listOf(1f, 1.8f, 2f)) {
+            shellShots(width.dp, 891.dp) {
+                render { PageFrame(scale, direction) { ShellHome(remember { FakeHome() }.slot) } }
+                idle()
+                shot("large-text-home-$width-$direction-$scale")
+                split += splitWords("home $width $direction $scale")
+            }
+            shellShots(width.dp, 891.dp) {
+                render {
+                    PageFrame(scale, direction) {
+                        ShellTheme { Column {
+                            for (title in listOf("Rediscover", "Concentration", "Late-night listening", "Throwback")) {
+                                MixCard(title, "Gypsy Quartet and more", null, Color(0xFF3E6FD8), {}, {}, Modifier.width(142.dp))
+                            }
+                        } }
+                    }
+                }
+                idle()
+                shot("large-text-mix-card-$width-$direction-$scale")
+                split += splitWords("mix card $width $direction $scale")
+            }
+        }
+        assertEquals(emptyList(), split)
     }
 
     private fun SemanticsNode.said() = (config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).joinToString(" ")
@@ -224,6 +269,7 @@ class ShellLargeTextScreensShotTest {
     @Test
     fun theArtIsNeverSquashedByLargeText() = shellShots(411.dp, 700.dp) {
         player("infinity", 2f)
+        text("TUNE THE MIX").assertIsDisplayed()
         shot("large-text-player-infinity-411x700")
         val art = control("Minimize player").bounds().bottom..text("Song 0").bounds().top
         // The layout's own rule: under 160 dp (and 16 above and below it) the page scrolls instead.

@@ -1,6 +1,7 @@
 package app.turtleplayer.bridge
 
 import app.turtleplayer.core.TrackKey
+import app.turtleplayer.events.InMemoryPlayEventStore
 import app.turtleplayer.search.LocalLibrary
 import app.turtleplayer.taste.SavedKind
 import app.turtleplayer.taste.SavedTrack
@@ -35,6 +36,38 @@ class LibrarySyncTest {
         id: String,
         artist: String = "Queen",
     ) = SongItem(id = id, title = "Title $id", thumbnail = null, artists = listOf(ArtistTiny(null, artist)), album = null, duration = 200)
+
+    @Test
+    fun localLyricsFollowSavedEditsAndNeverUseDrafts() = runBlocking {
+        val dir = Files.createTempDirectory("turtle-lyrics-test").toFile()
+        val db = getDatabaseBuilder(dir.resolve("metrolist.db")).build()
+        val library = LocalLibrary()
+        val cache = SongCache()
+        val search = TurtleSearch(library, InMemoryPlayEventStore(), cache) { it }
+        val sync = LibrarySync({ db }, library, cache, { likes }, LikeTimes(read = { null }, write = {}, nowMs = { now }))
+        val phrase = "velvet triangles orbit frozen marbles"
+        val draft = "violet lanterns beneath distant bridges"
+        suspend fun matches(text: String) = search.local(text, setOf("a"), typing = true)?.summaries?.firstOrNull()?.items?.firstOrNull()?.id
+        val job = sync.start(this)
+        try {
+            db.dao().insert(SongEntity(id = "a", title = "Saved", customArtist = "Band", duration = 200, inLibrary = added))
+            db.dao().saveUserLyrics("a", phrase, draft)
+            withTimeout(10_000) { while (matches(phrase) != "a") delay(50) }
+            assertNull(matches(draft))
+            assertNull(search.local(phrase, emptySet(), typing = true))
+            db.dao().saveUserLyrics("a", draft, null)
+            withTimeout(10_000) { while (matches(draft) != "a") delay(50) }
+            assertNull(matches(phrase))
+            db.dao().saveUserLyrics("a", null, phrase)
+            withTimeout(10_000) { while (matches(draft) != null) delay(50) }
+            assertNull(matches(phrase))
+        } finally {
+            job.cancel()
+            job.join()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun firstDatabaseFailureRetriesAndReachesReady() = runBlocking {

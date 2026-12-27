@@ -649,6 +649,15 @@ class InfinityMixTest {
         }
 
     @Test
+    fun temporaryArtistFilterChecksAllCreditsAndDoesNotChangeSavedPreferences() = runBlocking {
+        fun credit(song: SongItem) = song.copy(artists = song.artists + ArtistTiny("guest", "Guest"))
+        val m = mix(FakeSource(hits.map(::credit)) { radioOf(it).map(::credit) })
+        m.firstBatch()
+        assertTrue(m.mix.draft(4, emptySet(), setOf("guest")).songs.isEmpty())
+        assertTrue(m.mix.draft(4, emptySet()).songs.isNotEmpty())
+    }
+
+    @Test
     fun aDraftForAnEarlierMixIsRefused() =
         runBlocking {
             val m = mix(FakeSource(hits) { radioOf(it) })

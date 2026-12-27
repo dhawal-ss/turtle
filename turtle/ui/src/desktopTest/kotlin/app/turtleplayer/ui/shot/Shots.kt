@@ -53,6 +53,7 @@ import app.turtleplayer.ui.screens.ShellMoodsSource
 import app.turtleplayer.ui.screens.ShellInfinity
 import app.turtleplayer.ui.screens.ShellMixDetails
 import app.turtleplayer.ui.screens.ShellNavigation
+import app.turtleplayer.ui.screens.ShellOfflineSource
 import app.turtleplayer.ui.screens.ShellSearchLocal
 import app.turtleplayer.ui.screens.ShellTasteSource
 import app.turtleplayer.ui.theme.ShellColors
@@ -282,6 +283,8 @@ fun resetShellState() {
     ShellMixDetails.close()
     ShellInfinity.sheetOpen = false
     ShellSearchLocal.search = ShellSearchLocal.bridge
+    // No bridge in tests, so the queue says nothing about offline unless a test answers for the files.
+    ShellOfflineSource.read = { null }
     // Process-wide: a test that went offline must not leave the next one offline.
     PlaybackNetworkStateStore.publish(PlaybackNetworkState(scope = "", connected = true))
     // Explore's own load never reaches the network in tests: an idle source unless a test sets one.

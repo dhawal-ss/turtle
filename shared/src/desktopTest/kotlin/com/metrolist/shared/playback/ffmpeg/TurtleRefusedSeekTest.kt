@@ -145,7 +145,7 @@ private class RefusingInput(
 }
 
 /** A sound card nobody hears: it takes 16-bit audio at the speed it would be played. */
-private fun silentLine(sampleRate: Int): SourceDataLine {
+internal fun silentLine(sampleRate: Int): SourceDataLine {
     var open = false
     var frames = 0L
     return Proxy.newProxyInstance(SourceDataLine::class.java.classLoader, arrayOf(SourceDataLine::class.java)) { _, method, args ->

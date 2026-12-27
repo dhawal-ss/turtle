@@ -1139,6 +1139,7 @@ class TurtleRuntimeTest {
                                 hold?.await()
                                 available
                             },
+                            localFileReadable = { it == "file:///here.mp3" },
                         )
                     }
                 }
@@ -1211,6 +1212,18 @@ class TurtleRuntimeTest {
             slow.complete(Unit)
             assertEquals(setOf("studio"), withTimeout(10_000) { next.await() })
             assertEquals(6, reads.get(), "the next keystroke reuses the cancelled read")
+
+            // The queue's offline line: stored files only, never the song table's flags ("live" is flagged
+            // downloaded, but its file is gone), and one of the listener's own files only while it is there.
+            fun song(id: String, file: String? = null) =
+                SongItem(id = id, title = id, thumbnail = null, artists = emptyList(), album = null, isLocal = file != null, endpointParams = file)
+            val queued = listOf(song("studio"), song("live"), song("mine", "file:///here.mp3"), song("moved", "file:///gone.mp3"))
+            assertEquals(setOf("studio", "mine"), turtle.playsOffline(queued))
+            available = setOf("live")
+            assertEquals(setOf("live", "mine"), turtle.playsOffline(queued), "a finished download counts at once")
+            // No way to check files here (iOS): nothing is claimed, whatever the flags say.
+            available = null
+            assertEquals(null, turtle.playsOffline(queued))
         }
 
     /** YouTube for the Infinity Mix, holding every search until [open] completes; [entered] once one is waiting. */

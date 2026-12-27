@@ -713,7 +713,7 @@ object DownloadManager {
     internal fun availableDownloadAudio(metadata: DownloadedFile): File? =
         safePersistedFile(metadata.audioFilePath)?.takeIf { it.isFile && it.length() >= MIN_AUDIO_BYTES }
 
-    fun getLocalAudioPath(songId: String): String? = getDownloadMetadata(songId)?.let(::availableDownloadAudio)?.absolutePath
+    fun getLocalAudioPath(songId: String): String? = getDownloadMetadata(songId)?.let(::availableDownloadAudio)?.takeUnless(::isKnownBroken)?.absolutePath
 
     suspend fun getLocalPlaybackResource(
         songId: String,

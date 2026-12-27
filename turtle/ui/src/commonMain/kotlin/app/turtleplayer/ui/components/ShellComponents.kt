@@ -29,6 +29,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -405,11 +408,19 @@ fun MixCard(
             // The title keeps clear of Play's circle (8 dp inset) at both sizes: on desktop too, where Play
             // shows only on hover, so hovering never hides the end of the name. Line height scales with the size.
             val headline = Shell.type.headline
-            Text(
-                title, style = headline.copy(fontSize = headline.fontSize * 0.68f, lineHeight = headline.lineHeight * 0.68f), color = Color.White,
-                maxLines = 3, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = if (desktop) 56.dp else 52.dp),
-            )
+            val style = headline.copy(fontSize = headline.fontSize * 0.68f, lineHeight = headline.lineHeight * 0.68f)
+            val measurer = rememberTextMeasurer()
+            BoxWithConstraints(Modifier.matchParentSize()) {
+                val besidePlay = if (desktop) 56.dp else 52.dp
+                val room = with(LocalDensity.current) { (maxWidth - 10.dp - besidePlay).toPx() }
+                // A long word ("Rediscover") doesn't fit beside Play, at any text size: then the title goes above it, whole.
+                val above = remember(title, style, room, measurer) { measurer.measure(title, style).multiParagraph.minIntrinsicWidth > room }
+                FittedText(
+                    title, style = style, color = Color.White, maxLines = if (above) 2 else 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .padding(start = 10.dp, top = 10.dp, bottom = if (above) besidePlay - 4.dp else 10.dp, end = if (above) 10.dp else besidePlay),
+                )
+            }
             // Phones: a 36 dp button in a 48 dp touch target, its circle where the 8 dp inset puts it.
             HoverPlayButton(
                 !desktop || hovered || focusWithin, if (desktop) 44.dp else 36.dp, onPlay,
@@ -427,6 +438,9 @@ fun MixCard(
  * named [busyLabel] or Loading. A tap still runs [onClick]; upstream's toggle follows what the player
  * wants (Android's wantsPlayback, a cast receiver's state), which Shell can't see, so a busy button
  * shows neither Play nor Pause rather than one a tap might contradict.
+ *
+ * [reconnecting] is the exception: the player only reports it while it wants to play, so a tap always
+ * pauses. That wait can last minutes, so the button says how to end it: a pause glyph inside the arc.
  */
 @Composable
 fun PlayPauseButton(
@@ -440,9 +454,11 @@ fun PlayPauseButton(
     pauseLabel: String,
     busy: Boolean = false,
     busyLabel: String? = null,
+    reconnecting: Boolean = false,
 ) {
     val loadingLabel = stringResource(Res.string.shell_sp_loading)
     val label = when {
+        reconnecting -> pauseLabel
         busy -> busyLabel ?: loadingLabel
         playing -> pauseLabel
         else -> playLabel
@@ -452,7 +468,7 @@ fun PlayPauseButton(
         contentAlignment = Alignment.Center,
     ) {
         // Null while busy: no glyph under the spinner.
-        Crossfade(playing.takeUnless { busy }, animationSpec = ShellMotion.emphasized()) { shown ->
+        Crossfade(if (reconnecting) true else playing.takeUnless { busy }, animationSpec = ShellMotion.emphasized()) { shown ->
             when (shown) {
                 true -> PauseGlyph(contentColor, size * 0.42f)
                 false -> PlayGlyph(contentColor, size * 0.42f)
@@ -460,7 +476,7 @@ fun PlayPauseButton(
             }
         }
         // Only a busy button runs the transition, so idle ones never animate.
-        if (busy) {
+        if (busy || reconnecting) {
             // Reduced motion keeps the ring as a still sign that something is loading; the label says what.
             val angle = if (Shell.reducedMotion) null else rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
             Canvas(Modifier.matchParentSize()) {

@@ -25,6 +25,7 @@ import androidx.compose.runtime.compositionLocalOf
 import com.metrolist.shared.turtle.TurtleUiSlots
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import app.turtleplayer.ui.components.ShellTv
 import app.turtleplayer.ui.components.TvBringIntoView
@@ -34,6 +35,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -159,14 +163,25 @@ object Shell {
 private fun variable(resource: FontResource, weight: Int) =
     Font(resource, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
 
+/**
+ * In a mirrored layout, words are read in their own direction and still sit on the right. Turtle's
+ * words are English there too, and an English line taken as right-to-left puts its number last
+ * ("of 5 ready offline 2").
+ */
+private fun TextStyle.mirrored(): TextStyle = copy(textDirection = TextDirection.Content, textAlign = TextAlign.Right)
+
+/** The far side of a line, whichever way its own words run: the right, or the left in a mirrored layout. */
+internal val farSide: TextAlign @Composable get() = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Left else TextAlign.Right
+
 @Composable
 private fun shellType(): ShellType {
     val grotesk = FontFamily(variable(Res.font.space_grotesk, 500), variable(Res.font.space_grotesk, 700))
     val inter = FontFamily(variable(Res.font.inter, 400), variable(Res.font.inter, 500), variable(Res.font.inter, 600), variable(Res.font.inter, 700))
     val mono = FontFamily(variable(Res.font.jetbrains_mono, 500))
     // Remembered: a new ShellType each recomposition would invalidate every reader of LocalShellType.
-    return remember(grotesk, inter, mono) {
-        ShellType(
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return remember(grotesk, inter, mono, rtl) {
+        val type = ShellType(
             display = TextStyle(fontFamily = grotesk, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 32.sp, letterSpacing = (-0.035).em),
             headline = TextStyle(fontFamily = grotesk, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 28.sp, letterSpacing = (-0.02).em),
             sectionTitle = TextStyle(fontFamily = grotesk, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 26.sp, letterSpacing = (-0.02).em),
@@ -176,6 +191,12 @@ private fun shellType(): ShellType {
             label = TextStyle(fontFamily = inter, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 16.sp),
             index = TextStyle(fontFamily = mono, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.06.em),
         )
+        if (!rtl) type else type.run {
+            ShellType(
+                display.mirrored(), headline.mirrored(), sectionTitle.mirrored(), title.mirrored(),
+                body.mirrored(), bodySmall.mirrored(), label.mirrored(), index.mirrored(),
+            )
+        }
     }
 }
 

@@ -66,6 +66,7 @@ internal class ResultMerger(
     private val weights: RankingWeights,
     private val affinity: AffinityProvider,
     private val limits: GroupLimits,
+    private val preferSavedUpload: Boolean = false,
 ) {
     /** One upload of a track with the evidence that found it. */
     private class Candidate(val meta: TrackMeta) {
@@ -134,6 +135,17 @@ internal class ResultMerger(
         return key == query.tokens || key.joinToString("") == query.tokens.joinToString("")
     }
 
+    /**
+     * The query is exactly [album]'s title and artist, either way round ("nevermind nirvana"), and no
+     * song in [all] has that title: with a title track ("starboy the weeknd") the song is meant.
+     */
+    private fun isAlbumByName(album: AlbumResult, query: ParsedQuery, all: List<ResultItem>): Boolean {
+        val title = TextNormalizer.normalize(album.title).tokens
+        val artist = TextNormalizer.normalize(cleanArtistName(album.artist)).tokens
+        if (title.isEmpty() || artist.isEmpty() || (query.tokens != title + artist && query.tokens != artist + title)) return false
+        return all.none { it is TrackResult && TextNormalizer.normalize(TitleCanonicalizer.canonicalize(it.track.title, it.track.primaryArtist).base).tokens == title }
+    }
+
     private fun chooseTop(query: ParsedQuery, all: List<ResultItem>): ResultItem? {
         if (query.intent == Intent.MOOD) {
             return MixResult(MixSeed(query.tokens, query.mood, query.filters), score = 1f)
@@ -147,7 +159,7 @@ internal class ResultMerger(
                 all.firstOrNull { it is TrackResult }
             }
             Intent.ALBUM -> all.firstOrNull { it is AlbumResult }
-            Intent.SONG, Intent.SONG_BY_ARTIST -> all.firstOrNull { it is TrackResult }
+            Intent.SONG, Intent.SONG_BY_ARTIST -> all.firstOrNull { it is AlbumResult && isAlbumByName(it, query, all) } ?: all.firstOrNull { it is TrackResult }
             Intent.LYRICS -> all.firstOrNull { it is TrackResult && it.lyrics != null } ?: all.firstOrNull { it is TrackResult }
             else -> null
         }
@@ -236,7 +248,8 @@ internal class ResultMerger(
     private suspend fun scoreTrackGroup(query: ParsedQuery, group: List<Candidate>): TrackResult? {
         val inLibrary = { c: Candidate -> LocalSource.LIBRARY in c.localSources || LocalSource.HISTORY in c.localSources }
         val ordered = group.sortedWith(
-            compareByDescending<Candidate> { it.official }
+            compareByDescending<Candidate> { preferSavedUpload && query.filters.isEmpty && LocalSource.LIBRARY in it.localSources }
+                .thenByDescending { it.official }
                 .thenByDescending { inLibrary(it) }
                 .thenByDescending { it.popularity ?: 0f }
                 .thenByDescending { it.lexical?.score ?: 0f }
@@ -278,7 +291,7 @@ internal class ResultMerger(
             intentAgreement = blend(query, agreement),
             affinity = affinityValue,
             popularity = popularity,
-            version = versionAdjustment(query, versions) + if (official) weights.officialBoost else 0f,
+            version = versionAdjustment(query, versions, named = (shares[Field.VERSION] ?: 0f) > 0f) + if (official) weights.officialBoost else 0f,
             personal = when {
                 LocalSource.LIBRARY in sources -> weights.libraryBoost
                 LocalSource.HISTORY in sources -> weights.historyBoost
@@ -305,12 +318,13 @@ internal class ResultMerger(
         )
     }
 
-    private fun versionAdjustment(query: ParsedQuery, versions: Set<VersionTag>): Float {
+    /** [named]: the query has words of the version's own name ("chromatics" for a Chromatics remix), so it was asked for. */
+    private fun versionAdjustment(query: ParsedQuery, versions: Set<VersionTag>, named: Boolean): Float {
         val requested = query.filters.versions
         return when {
             requested.isNotEmpty() -> if (versions.any { it in requested }) weights.requestedVersionBoost else -weights.missingRequestedVersionPenalty
             VersionTag.COVER in versions || VersionTag.KARAOKE in versions -> -weights.coverOrKaraokePenalty
-            versions.isNotEmpty() -> -weights.unrequestedVersionPenalty
+            versions.isNotEmpty() && !named -> -weights.unrequestedVersionPenalty
             else -> 0f
         }
     }
@@ -458,21 +472,22 @@ internal class ResultMerger(
 
     /**
      * Evidence from the provider's rank, scaled by the share of query words the result matched
-     * ([coverage]). A result written in another script than the query (a romaji query, a kanji
-     * title) cannot be compared word by word and keeps its full rank evidence, and so do lyrics
-     * queries, whose words are rarely in titles.
+     * ([coverage]). A result with a script the query doesn't have (a romaji query, a kanji title)
+     * cannot be compared word by word and keeps its full rank evidence, and so do lyrics queries,
+     * whose words are rarely in titles.
      */
     private fun onlineEvidence(query: ParsedQuery, rank: Int, coverage: Float, texts: List<String>): Float {
         val evidence = weights.onlineFactor / (1f + 0.3f * rank)
-        if (query.intent == Intent.LYRICS || !sharesScript(query.normalizedTokens, texts)) return evidence
+        if (query.intent == Intent.LYRICS || !isComparable(query.normalizedTokens, texts)) return evidence
         return evidence * (weights.onlineUnmatchedFactor + (1f - weights.onlineUnmatchedFactor) * coverage)
     }
 
-    private fun sharesScript(queryTokens: List<String>, texts: List<String>): Boolean {
+    /** One script in common is not enough: 夜に駆ける by YOASOBI has Latin and kana, and still can't be found in "yoru ni kakeru". */
+    private fun isComparable(queryTokens: List<String>, texts: List<String>): Boolean {
         val queryScripts = scriptsOf(queryTokens.asSequence())
         if (queryScripts.isEmpty()) return false
         val textScripts = scriptsOf(texts.asSequence().flatMap { TextNormalizer.normalize(it).tokens })
-        return queryScripts.any { it in textScripts }
+        return textScripts.isNotEmpty() && queryScripts.containsAll(textScripts)
     }
 
     /** Intent agreement counts in proportion to how sure query understanding is. */

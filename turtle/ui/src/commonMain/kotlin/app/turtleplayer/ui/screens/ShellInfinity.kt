@@ -96,7 +96,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -173,7 +175,15 @@ import app.turtleplayer.ui.generated.resources.shell_genre_roadtrip
 internal object ShellInfinity {
     private val scope = MainScope()
     private var watcher: Job? = null
-    private val fills = InfinityFills(active = { isActive(it) })
+    private val ownedIds = MutableStateFlow<Set<String>?>(null)
+    private var ownedSaver: Job? = null
+    private val fills = InfinityFills(active = { isActive(it) }, onOwned = ::saveOwned)
+    val change: MixChange? get() = fills.change
+    fun skipping(id: String) = fills.skipping(id)
+    fun skipArtist(id: String) = fills.skipArtist(id)
+
+    /** The listener moved this queued song: tuning the mix no longer takes it out. */
+    fun placed(id: String) = fills.placed(id)
     private var title: String? = null
     private var resumeTried = false
 
@@ -233,6 +243,8 @@ internal object ShellInfinity {
             if (seed?.kind == openSeed?.kind && seed?.title == openSeed?.title) return
             openJob?.cancel()
         }
+        val intent = MixStartIntent(controller)
+        val timing = MixStartTiming()
         opening = true
         openSeed = seed
         problem = null
@@ -240,32 +252,54 @@ internal object ShellInfinity {
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 prepare()
-                val before = controller.state.value
+                if (intent.superseded(controller)) {
+                    timing.finish(MixOutcome.SUPERSEDED)
+                    return@launch
+                }
+                val before = intent.before
                 var fromEngine = true
                 val head = TurtleBridge.infinityMix(seed).ifEmpty {
                     fromEngine = false
                     if (seed != null || TurtleBridge.infinity.value.genres.isNotEmpty()) emptyList() else starters.shuffled()
                 }
-                if (startedElsewhere(before, controller.state.value)) {
+                timing.lookupFinished()
+                if (intent.superseded(controller)) {
+                    timing.finish(MixOutcome.SUPERSEDED)
                     // The listener chose something else while the mix was being built: theirs wins.
                     if (fromEngine) TurtleBridge.infinityAbandonResume()
                     return@launch
                 }
                 if (head.isEmpty()) {
+                    timing.finish(MixOutcome.EMPTY)
                     val problem = if (TurtleBridge.infinity.value.genres.isEmpty()) InfinityProblem.NOTHING_TO_GO_ON else InfinityProblem.NO_SONGS
                     return@launch if (seed != null) onNothing() else explain(problem)
                 }
                 if (!fromEngine) TurtleBridge.infinityOpenWith(head)
+                if (intent.superseded(controller)) {
+                    timing.finish(MixOutcome.SUPERSEDED)
+                    TurtleBridge.infinityAbandonResume()
+                    return@launch
+                }
                 val mark = ShellQueue.mark()
+                timing.dispatch()
                 ShellQueue.play(controller, head, mixTitle)
+                val pending = ShellQueue.mark()
                 // Only a queue seen playing is the mix; the player may refuse it (Android starts it asynchronously).
                 if (!ShellQueue.started(controller, head, START_MS)) {
+                    timing.finish(if (pending !== ShellQueue.mark()) MixOutcome.SUPERSEDED else MixOutcome.UNCONFIRMED)
+                    if (pending !== ShellQueue.mark()) return@launch
                     if (ShellQueue.activeTitle(controller.state.value) != mixTitle) {
                         ShellQueue.rollBack(mark)
                         TurtleBridge.infinityAbandonResume()
                     }
                     return@launch if (startedElsewhere(before, controller.state.value)) Unit else if (seed != null) onNothing() else explain(InfinityProblem.REFUSED)
                 }
+                if (pending !== ShellQueue.mark()) {
+                    timing.finish(MixOutcome.SUPERSEDED)
+                    return@launch
+                }
+                timing.accepted()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { timing.observe(controller, head.mapTo(HashSet()) { it.id }) }
                 fills.reset(if (fromEngine) head.map { it.id } else emptyList())
                 watch(controller, mixTitle)
                 // Playing now: storing the anchor must not hold the controls on "Starting".
@@ -276,7 +310,11 @@ internal object ShellInfinity {
                 // Another start took over meanwhile; the rest of this batch is not its.
                 if (openJob !== job) return@launch
                 fills.fill(controller, TurtleBridge.infinityRestAfter(head.size), head.mapTo(HashSet()) { it.id })
+            } catch (failure: Throwable) {
+                if (failure !is kotlinx.coroutines.CancellationException) timing.finish(MixOutcome.ERROR)
+                throw failure
             } finally {
+                timing.finishIfPending()
                 // A start that replaced this one, or a cancel, has already spoken for the flag.
                 if (openJob === job) opening = false
             }
@@ -310,13 +348,23 @@ internal object ShellInfinity {
                     TurtleBridge.infinityAbandonResume()
                     return@launch
                 }
-                fills.reset(restored.ids)
+                val saved = runCatching { TurtleBridge.uiPref(OWNED_PREF) }.getOrNull().orEmpty()
+                fills.reset(ownedIn(restored.ids, saved.split('\n').filterTo(HashSet()) { it.isNotBlank() }))
                 watch(controller, mixTitle)
                 resumed = true
             } finally {
                 // A one-shot marker: a launch that does not pick the mix up forgets it, unless a mix started meanwhile owns it.
                 if (!resumed && title == null) runCatching { TurtleBridge.setUiPref(ANCHOR_PREF, "") }
             }
+        }
+    }
+
+    /** Keeps which queued songs are the mix's own, newest last: one writer, so an older set can't land after a newer one. */
+    private fun saveOwned(ids: Set<String>) {
+        ownedIds.value = ids
+        if (ownedSaver?.isActive == true) return
+        ownedSaver = scope.launch {
+            ownedIds.filterNotNull().collect { runCatching { TurtleBridge.setUiPref(OWNED_PREF, it.joinToString("\n")) } }
         }
     }
 
@@ -350,7 +398,7 @@ internal object ShellInfinity {
 
     /**
      * After the dial or the picks change: swaps the mix songs after the next two for ones picked with
-     * the new blend, so steering is heard within a song. The old ones go only once the new ones are
+     * the new blend, so the prepared transition stays intact. The old ones go only once the new ones are
      * queued, and songs the listener added stay. [onDone] gets how it went; one that changed nothing
      * is also said in a snackbar, unless [quiet]. Returns false when no mix is playing.
      */
@@ -401,7 +449,8 @@ internal object ShellInfinity {
         fills.supersede()
         scope.launch {
             TurtleBridge.setInfinityGenres(genres, categories)
-            if (!resteer(controller)) play(controller, mixTitle)
+            // A listener who left the mix while saving must not be pulled back into it.
+            resteer(controller)
         }
     }
 
@@ -416,6 +465,9 @@ internal object ShellInfinity {
 
     // turtle.db's ui_infinity_anchor: the first song of the mix Shell last started.
     private const val ANCHOR_PREF = "infinity_anchor"
+
+    // turtle.db's ui_infinity_owned: the ids of the queued songs the mix put there itself, one per line.
+    private const val OWNED_PREF = "infinity_owned"
     private const val RESUME_WAIT_MS = 20_000L
 
     // Android's player service may have to start first.
@@ -607,6 +659,8 @@ internal fun ShellInfinitySheet() = ShellTheme {
         ShellInfinity.problem = null
     }
     val opening = ShellInfinity.opening && !playing
+    val needsPick = !playing && !opening && picks.isEmpty() && ShellInfinity.starters.isEmpty() &&
+        ShellInfinity.problem == InfinityProblem.NOTHING_TO_GO_ON
     // YouTube's own Moods & genres, as Explore loads them; Turtle's fixed chips when the page is not there.
     val moods = rememberMoodsState(true)
     val groups = moods.data?.groups.orEmpty().filter { it.items.isNotEmpty() }
@@ -657,7 +711,7 @@ internal fun ShellInfinitySheet() = ShellTheme {
                             ChipFlow(yours, picks, onToggle = toggle)
                         }
                         if (shownCategories.isNotEmpty()) {
-                            groups.forEach { group ->
+                            groups.forEachIndexed { index, group ->
                                 Spacer(Modifier.height(16.dp))
                                 group.title?.let {
                                     IndexLabel(it)
@@ -665,13 +719,13 @@ internal fun ShellInfinitySheet() = ShellTheme {
                                 }
                                 val ids = group.items.map { TurtleBridge.infinityCategory(it).id }
                                 val titles = group.items.associate { TurtleBridge.infinityCategory(it).id to it.title }
-                                ChipFlow(ids, picks, label = { titles[it] ?: it }, onToggle = toggle)
+                                ChipFlow(ids, picks, focusFirst = needsPick && index == 0, label = { titles[it] ?: it }, onToggle = toggle)
                             }
                         } else {
                             Spacer(Modifier.height(16.dp))
                             IndexLabel(stringResource(Res.string.shell_inf_genres))
                             Spacer(Modifier.height(8.dp))
-                            ChipFlow(InfinityGenres.all.filter { !it.mood }.map { it.id }, picks, onToggle = toggle)
+                            ChipFlow(InfinityGenres.all.filter { !it.mood }.map { it.id }, picks, focusFirst = needsPick, onToggle = toggle)
                             Spacer(Modifier.height(16.dp))
                             IndexLabel(stringResource(Res.string.shell_inf_moods))
                             Spacer(Modifier.height(8.dp))
@@ -711,7 +765,7 @@ internal fun ShellInfinitySheet() = ShellTheme {
                         )
                         Box(
                             // On a TV the remote starts on Start, so OK twice from Home plays the mix.
-                            Modifier.weight(1f).height(52.dp).tvStartFocus()
+                            Modifier.weight(1f).height(52.dp).tvStartFocus(enabled = !needsPick, once = true)
                                 .shellPressable({
                                     // Starting keeps the sheet up until the mix plays, so a start that fails can say so here.
                                     if (!opening) {
@@ -768,22 +822,23 @@ private fun TuningLine(likes: Int, passes: Int, weights: Map<String, Double>, pi
 private fun ChipFlow(
     ids: List<String>,
     picks: Set<String>,
+    focusFirst: Boolean = false,
     label: @Composable (String) -> String = { genreName(it) },
     onToggle: (String) -> Unit,
 ) {
     // Each chip's 48 dp touch target already spaces the rows.
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        ids.forEach { id -> GenreChip(label(id), id in picks) { onToggle(id) } }
+        ids.forEachIndexed { index, id -> GenreChip(label(id), id in picks, focusFirst && index == 0) { onToggle(id) } }
     }
 }
 
 @Composable
-private fun GenreChip(label: String, on: Boolean, onClick: () -> Unit) {
+private fun GenreChip(label: String, on: Boolean, focus: Boolean, onClick: () -> Unit) {
     val c = Shell.colors
     val bg by animateColorAsState(if (on) c.accent else c.surface2, ShellMotion.emphasized())
     val fg by animateColorAsState(if (on) c.onAccent else c.ink, ShellMotion.emphasized())
     Row(
-        Modifier.minimumInteractiveComponentSize().heightIn(min = 36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
+        Modifier.tvStartFocus(enabled = focus).minimumInteractiveComponentSize().heightIn(min = 36.dp).clip(CircleShape).background(bg).border(1.dp, if (on) Color.Transparent else c.hairline, CircleShape)
             .shellPressable(onClick, label = label, focusShape = CircleShape).padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

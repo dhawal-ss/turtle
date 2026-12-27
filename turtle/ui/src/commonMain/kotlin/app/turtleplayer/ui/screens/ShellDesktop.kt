@@ -771,7 +771,9 @@ private fun NowPlayingContent(song: SongItem, state: com.metrolist.shared.ui.pla
             }
         }
         PlaybackDirection { SpokenWordControls(song = song, controller = controller, modifier = Modifier.fillMaxWidth()) }
-        SteerCard(tint, captions = false)
+        if (ShellQueue.activeTitle(state) == stringResource(Res.string.shell_infinity_title)) {
+            SteerCard(tint, captions = false)
+        }
         UpNextCard(state.queue, state.currentQueueIndex) { controller.playQueueIndex(it) }
     }
 }

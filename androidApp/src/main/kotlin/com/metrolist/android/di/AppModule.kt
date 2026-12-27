@@ -60,6 +60,11 @@ val appModule =
             )
         }
 
+        // Turtle: what plays offline is what is stored, as the player checks it (turtle/HOOKS.md #101).
+        single<com.metrolist.shared.db.OfflineSongAvailability> {
+            com.metrolist.shared.db.OfflineSongAvailability { get<AudioCacheManager>().cachedSongIds() }
+        }
+
         single<LocalAudioSource> {
             LocalAudioSource { id, song ->
                 val storedSong = song ?: get<MusicDatabase>().dao().getSongById(id)?.toSongItem()

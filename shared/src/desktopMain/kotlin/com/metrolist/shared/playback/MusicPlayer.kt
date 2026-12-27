@@ -759,7 +759,9 @@ class MusicPlayer(
                     return@synchronized null
                 }
                 val old = audioPlayer
-                if (interruptedSource === old) resumeCommittedPlayback = old.wantsPlayback
+                // Turtle: a player that never opened its stream doesn't know the wish to play, which is still pending (HOOKS.md #106).
+                if (interruptedSource === old) resumeCommittedPlayback = pendingPlaybackIntent ?: old.wantsPlayback
+                pendingPlaybackIntent = null
                 if (warmingReplacement) old.pauseForHandoff()
                 if (recoveryPlaybackInstanceId == null) {
                     stoppedPlayback = currentPlaybackInstanceId.takeIf { it > 0L }?.let { it to old.getCurrentPosition() }

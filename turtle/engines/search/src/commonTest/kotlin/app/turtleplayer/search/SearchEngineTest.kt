@@ -302,6 +302,33 @@ class SearchEngineTest {
         assertTrue(unrelated.breakdown.relevance < otherScript.breakdown.relevance, "${unrelated.breakdown} vs ${otherScript.breakdown}")
     }
 
+    /** YouTube knows how a kanji title is read; the words on it can't show it, even where part of the title or the artist is in Latin or kana. */
+    @Test
+    fun aRomanizedTitleFindsTheSongTheProviderAnswersWith() = runTest {
+        val library = LocalLibrary().apply {
+            upsertAll(listOf(track("fix", "Coldplay", "Fix You", popularity = 0.85f), track("tears", "The Weeknd", "Save Your Tears", popularity = 0.9f), track("shape", "Ed Sheeran", "Shape of You", popularity = 0.95f)))
+        }
+        val cases = listOf(
+            Triple("yoru ni kakeru", track("yoru", "YOASOBI", "夜に駆ける", "THE BOOK"), "a Latin artist, kana in the title"),
+            Triple("zenzenzense", track("zense", "RADWIMPS", "前前前世", "君の名は。"), "a Latin artist"),
+            Triple("kanden", track("kanden", "米津玄師", "感電"), "nothing in Latin"),
+            Triple("kenshi yonezu", track("lemon", "米津玄師", "Lemon"), "a Latin title"),
+        )
+        for ((query, song, why) in cases) {
+            val online = FixedOnline(
+                OnlineResults(
+                    tracks = listOf(
+                        // Its words can be compared, and none match, so coming first online says little.
+                        OnlineTrack(track("other", "Someone Else", "Completely Different"), popularity = 0.6f),
+                        OnlineTrack(song, popularity = 0.6f),
+                    ),
+                ),
+            )
+            val final = engine(online = online, lib = library).search(query).last()
+            assertEquals(song.youtubeId, (final.top as? TrackResult)?.track?.youtubeId, "$query, $why: ${final.trackIds()}")
+        }
+    }
+
     @Test
     fun initialismArtistIsFoundWithoutDots() = runTest {
         val lib = LocalLibrary().apply { upsert(track("planes", "M.I.A.", "Paper Planes", "Kala")) }

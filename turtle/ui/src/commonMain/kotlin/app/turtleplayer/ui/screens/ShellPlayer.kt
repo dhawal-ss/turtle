@@ -130,6 +130,7 @@ import app.turtleplayer.ui.generated.resources.shell_inf_resteered
 import app.turtleplayer.ui.generated.resources.shell_inf_opening
 import app.turtleplayer.ui.generated.resources.shell_close_player
 import app.turtleplayer.ui.generated.resources.shell_devices
+import app.turtleplayer.ui.hasDeviceConnectSheet
 import app.turtleplayer.ui.generated.resources.shell_dial_0
 import app.turtleplayer.ui.generated.resources.shell_dial_1
 import app.turtleplayer.ui.generated.resources.shell_dial_2
@@ -514,14 +515,19 @@ fun ShellMiniPlayer(slot: MiniPlayerSlot) = ShellTheme {
                 AnimatedContent(song, transitionSpec = { quickFade }, contentKey = { it.id }, modifier = Modifier.weight(1f)) { s ->
                     Column {
                         Text(s.title, style = Shell.type.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.artists.joinToString(", ") { it.name }, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // The same two lines as ever: while the player waits for the connection, the second says so.
+                        val under = if (state.isReconnecting) stringResource(Res.string.shell_reconnecting) else s.artists.joinToString(", ") { it.name }
+                        Text(
+                            under, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = if (state.isReconnecting) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                        )
                     }
                 }
             }
             val addToPlaylist = com.metrolist.shared.ui.player.LocalPlayerPlatform.current.rememberPlaylistAdder()
             AddToPlaylistButton(song, { addToPlaylist(listOf(it)) }, c.ink, size = 48.dp, iconSize = 20.dp)
             LikeButton(song, SongLikeState.isLiked(song.id), size = 48.dp, visual = 40.dp, onToggled = rememberLikeSnackbar(song))
-            PlayPauseButton(state.isPlaying, controller::togglePlayPause, 48.dp, Color.Transparent, c.ink, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
+            PlayPauseButton(state.isPlaying, controller::togglePlayPause, 48.dp, Color.Transparent, c.ink, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting)
         }
     }
 }
@@ -732,7 +738,7 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                             state.isPlaying, { controller.togglePlayPause() }, 68.dp, c.ink, c.ground,
                             // A remote starts on play and pause, and comes back to it when lyrics or the queue close.
                             modifier = Modifier.focusRequester(tvHome),
-                            playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting,
+                            playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting,
                         )
                         GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), { controller.skipToPrevious() }, c.ink, size = 56.dp, iconSize = 30.dp)
                         GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), { controller.skipToNext() }, c.ink, size = 56.dp, iconSize = 30.dp)
@@ -790,7 +796,7 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                         verticalArrangement = Arrangement.Center,
                     ) {
                         // "Playing from" only makes sense with a source; a bare queue says "Now playing".
-                        IndexLabel(stringResource(if (source != null) Res.string.shell_playing_from else Res.string.shell_now_playing_label), color = c.ink.copy(alpha = 0.75f))
+                        IndexLabel(stringResource(if (infinityOn) Res.string.shell_inf_tune else if (source != null) Res.string.shell_playing_from else Res.string.shell_now_playing_label), color = c.ink.copy(alpha = 0.75f))
                         if (source != null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -870,7 +876,7 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                             state.isPlaying, { haptics.performHapticFeedback(HapticFeedbackType.VirtualKey); controller.togglePlayPause() }, 72.dp, c.ink, c.ground,
                             // A remote starts on play and pause, and comes back to it when a sheet or the queue closes.
                             modifier = Modifier.tvStartFocus(key = surface, enabled = surface == null && !ownDevicesOpen),
-                            playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting,
+                            playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting,
                         )
                         GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), { haptics.performHapticFeedback(HapticFeedbackType.VirtualKey); controller.skipToNext() }, c.ink, size = 60.dp, iconSize = 32.dp)
                         GlyphButton(
@@ -888,7 +894,12 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                     SpokenWordControls(song = song, controller = controller, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    GlyphButton(Glyphs.Devices, stringResource(Res.string.shell_devices), { surface = PlayerSurface.DEVICES }, if (state.castState.device != null) c.accent else c.ink.copy(alpha = 0.85f), iconSize = 20.dp)
+                    if (controller.supportsCasting || hasDeviceConnectSheet) {
+                        GlyphButton(
+                            Glyphs.Devices, stringResource(Res.string.shell_devices), { surface = PlayerSurface.DEVICES },
+                            if (state.castState.device != null) c.accent else c.ink.copy(alpha = 0.85f), iconSize = 20.dp,
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     // Spoken word reads along from its captions; the same pane, named for what it does.
                     val reads = ShellReadAlong.applies(song)
@@ -903,7 +914,7 @@ private fun NowPlaying(slot: PlayerSlot) = ShellTheme {
                 Spacer(Modifier.height(12.dp))
             },
         )
-        PhoneSurfaces(surface, { surface = it }, song, state, controller, services, live, tint, onOwnDevices = { surface = null; ownDevicesOpen = true }) { toast = it }
+        PhoneSurfaces(surface, { surface = it }, song, state, controller, services, live, tint, onOwnDevices = if (hasDeviceConnectSheet) ({ surface = null; ownDevicesOpen = true }) else null) { toast = it }
         if (ownDevicesOpen) {
             // Upstream's sheet holds Device Connect's Enable, pairing permission and transfer, which only androidApp can reach.
             val navigator = com.metrolist.shared.ui.navigation.LocalNavigator.current
@@ -963,7 +974,7 @@ internal fun SteerCard(tint: Color, modifier: Modifier = Modifier, captions: Boo
                             scope.launch {
                                 if (i != stop) ShellInfinity.settingChanging()
                                 TurtleBridge.setDiscoveryDial(i / 4.0)
-                                // Heard within a song: the mix's queued songs are rebuilt with the new blend.
+                                // Rebuild the mix without disturbing the next transition.
                                 if (i != stop) ShellInfinity.resteer(controller) { if (it == InfinitySteer.REMIXED) resteered++ }
                             }
                         }, label = stringResource(labels[i]), focusShape = segment, selected = i == stop),
@@ -1096,7 +1107,12 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
                 AnimatedContent(song, transitionSpec = { quickFade }, contentKey = { it.id }, modifier = Modifier.weight(1f, fill = false)) { s ->
                     Column {
                         Text(s.title, style = Shell.type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.artists.joinToString(", ") { it.name }, style = Shell.type.bodySmall.copy(fontSize = 12.sp), color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // The bar has room for two lines, so the wait takes the artist's.
+                        val under = if (state.isReconnecting) stringResource(Res.string.shell_reconnecting) else s.artists.joinToString(", ") { it.name }
+                        Text(
+                            under, style = Shell.type.bodySmall.copy(fontSize = 12.sp), color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = if (state.isReconnecting) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                        )
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -1117,7 +1133,7 @@ fun ShellDesktopPlayerBar(slot: DesktopPlayerBarSlot) = ShellTheme {
                         GlyphButton(Glyphs.Shuffle, stringResource(Res.string.shell_shuffle), toggle, if (shuffled) c.accent else c.ink2, size = 36.dp, iconSize = 18.dp, dot = shuffled, state = onOffState(shuffled))
                     }
                     GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), controller::skipToPrevious, c.ink, size = 36.dp, iconSize = 20.dp)
-                    PlayPauseButton(state.isPlaying, controller::togglePlayPause, 40.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
+                    PlayPauseButton(state.isPlaying, controller::togglePlayPause, 40.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting)
                     GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), controller::skipToNext, c.ink, size = 36.dp, iconSize = 20.dp)
                     slot.onCycleRepeat?.let { cycle ->
                         GlyphButton(repeatGlyph(repeat), stringResource(Res.string.shell_repeat), cycle, if (repeat != RepeatMode.OFF) c.accent else c.ink2, size = 36.dp, iconSize = 18.dp, dot = repeat != RepeatMode.OFF, state = repeatState(repeat))
@@ -1269,7 +1285,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PhoneSurfaces(
     services: ShellPlayerServices,
     live: LivePosition,
     tint: Color,
-    onOwnDevices: () -> Unit,
+    onOwnDevices: (() -> Unit)?,
     onToast: (String) -> Unit,
 ) {
     val c = Shell.colors
@@ -1300,7 +1316,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PhoneSurfaces(
             PlaybackDirection {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     GlyphButton(Glyphs.Previous, stringResource(Res.string.shell_previous), controller::skipToPrevious, c.ink, iconSize = 24.dp)
-                    PlayPauseButton(state.isPlaying, controller::togglePlayPause, 56.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading || state.isReconnecting)
+                    PlayPauseButton(state.isPlaying, controller::togglePlayPause, 56.dp, c.ink, c.ground, playLabel = stringResource(Res.string.shell_play), pauseLabel = stringResource(Res.string.shell_pause), busy = state.isLoading, reconnecting = state.isReconnecting)
                     GlyphButton(Glyphs.Next, stringResource(Res.string.shell_next), controller::skipToNext, c.ink, iconSize = 24.dp)
                 }
             }

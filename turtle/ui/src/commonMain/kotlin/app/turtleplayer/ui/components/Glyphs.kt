@@ -47,6 +47,7 @@ object Glyphs {
     val Less = vector("less", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12h8", filled = false)
     val Check = vector("check", "M5 12l4 4 10-10", filled = false, stroke = 3f)
     val ChevronDown = vector("chevron_down", "M6 9l6 6 6-6", filled = false, stroke = 2f)
+    val ChevronUp = vector("chevron_up", "M6 15l6-6 6 6", filled = false, stroke = 2f)
     val More = vector("more", "M5 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM12 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM19 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z", filled = true)
     /** What plays now, marked by a play triangle, then the lines of what comes next. */
     val Queue = vector("queue", "M4 4.5v5l4.5-2.5zM12 7h8M4 13h16M4 18.5h16", filled = false, stroke = 2f)

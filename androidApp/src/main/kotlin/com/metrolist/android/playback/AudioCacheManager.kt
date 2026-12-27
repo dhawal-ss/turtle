@@ -44,6 +44,7 @@ import com.metrolist.shared.playback.ffmpeg.SabrInputStream
 import com.metrolist.shared.playback.findPlaybackHttpStatusCode
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.audioCacheBudget
+import com.metrolist.shared.turtle.TurtleBrokenFiles
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import com.metrolist.shared.youtube.playback.toCachedFormatEntity
 import com.metrolist.shared.youtube.playback.withCachedFormat
@@ -513,6 +514,14 @@ class AudioCacheManager(
 
     // A corrupt cached file fails on every play; dropping it lets the next play stream and cache again.
     suspend fun removeCorruptCache(songId: String): Boolean = removeAudio(songId, KIND_CACHE)
+
+    /** Turtle: this song's file doesn't play, so it counts as not stored; a download stays on disk (HOOKS.md #105). */
+    suspend fun markBroken(songId: String) =
+        withContext(Dispatchers.IO) {
+            database.dao().cachedAudio(songId)?.let { TurtleBrokenFiles.mark(it.filePath, audioStamp(it.filePath)) }
+        }
+
+    private fun audioStamp(path: String): String = "${audioSize(path)}:${File(path).lastModified()}"
 
     suspend fun removeCache(
         songId: String,
@@ -1657,6 +1666,7 @@ class AudioCacheManager(
 
     private fun audioAvailable(path: String): Boolean =
         runCatching {
+            if (TurtleBrokenFiles.isBroken(path) { audioStamp(path) }) return@runCatching false
             val size = audioSize(path, throwOnError = true)
             if (size >= 0L) return@runCatching size >= MIN_AUDIO_BYTES
             if (!isContentUri(path)) return@runCatching false

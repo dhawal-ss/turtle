@@ -95,8 +95,10 @@ class TurtleRuntime(
     private val listening: TurtleListening? = null,
     /** Whether the device is online; offline, search's local stage keeps only songs that can play. */
     private val isOnline: () -> Boolean = { PlaybackNetworkStateStore.current.connected },
-    /** Desktop's offline-playable song ids (upstream's OfflineSongAvailability); null reads the song table's flags. */
+    /** Song ids whose audio is stored and readable (upstream's OfflineSongAvailability, bound on desktop and Android); null reads the song table's flags. */
     private val offlineSongIds: suspend () -> Set<String>? = { null },
+    /** Whether the file behind one of the listener's own songs can be read. Tests replace it. */
+    private val localFileReadable: (String?) -> Boolean = ::localSongFileReadable,
     /** How long the first fresh shelves wait for startup's history import. Tests shorten it. */
     private val historyImportWaitMs: Long = HISTORY_IMPORT_WAIT_MS,
     /** Why Turtle added each song of the current queue, for Shell's reason lines (SongWhys.kt). */
@@ -596,11 +598,23 @@ class TurtleRuntime(
         }
     }
 
+    /**
+     * Which of [songs] can play with no connection, from the files themselves and not the song table's
+     * flags, which outlive a deleted file. Null when this platform can't check its files (iOS), so nothing
+     * is claimed. Always a fresh read: a download that just finished counts at once.
+     */
+    suspend fun playsOffline(songs: List<SongItem>): Set<String>? {
+        val stored = offlineIdsFor(fresh = true) ?: return null
+        return songs.filter { song ->
+            if (song.isLocal || song.id.startsWith("local_")) localFileReadable(song.endpointParams) else song.id in stored
+        }.mapTo(HashSet()) { it.id }
+    }
+
     /** [query] when the search engine reads it as a mood phrase (an Infinity Mix can start from it); null otherwise. */
     suspend fun moodPhrase(query: String): String? = search.moodPhrase(query)
 
     /**
-     * Desktop's offline ids (file checks and a database pass), read one caller at a time so keystrokes
+     * The offline ids (file checks and a database pass), read one caller at a time so keystrokes
      * that overlap share one read; [fresh] always reads them again. A read whose caller a newer
      * keystroke cancels still finishes and fills the cache, so the keystroke waiting on the lock reuses it.
      */

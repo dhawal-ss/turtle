@@ -270,6 +270,24 @@ class ShellDesktopQueueShotTest {
         ui.mainClock.autoAdvance = true
     }
 
+    @Test
+    fun movingAnUpcomingSongAnnouncesPositionAndRejectsAStaleAction() = shellShots(1080.dp, 720.dp) {
+        val shell = ShellDesktopFixture(controller = FakePlaybackController(queue = fakeQueue(8), playing = true))
+        render { shell.Content() }
+        clickLabel("Queue")
+        text("Song 3").assertIsDisplayed()
+        val move = label("Song 3").fetchSemanticsNode().config[SemanticsActions.CustomActions].first { it.label == "Move up" }
+        ui.mainClock.autoAdvance = false
+        onUi { assertTrue(move.action()) }
+        advance(500)
+        idle()
+        assertEquals("song-3", shell.controller.state.value.queue[2].id)
+        assertEquals("Moved to 2 of 7", ShellSnackbar.current?.message)
+        onUi { assertFalse(move.action()) }
+        assertEquals(1, shell.controller.calls.count { it == "reorderQueue" })
+        ui.mainClock.autoAdvance = true
+    }
+
     /** "Play next" the player refuses moves nothing, and says so instead of "Plays next". */
     @Test
     fun queueRowPlayNextSaysSoWhenRefused() = shellShots(1080.dp, 720.dp) {
@@ -403,8 +421,8 @@ class ShellLearnPauseShotTest {
             assertTrue(ui.onAllNodes(hasText(note)).fetchSemanticsNodes().isEmpty(), "says it is paused when it is not")
 
             onUi { ShellDesktop.panel = DesktopPanel.MORE }
-            label("Don't save what I play for now").performScrollTo()
-            clickLabel("Don't save what I play for now")
+            label("Pause listening history until I turn it back on").performScrollTo()
+            clickLabel("Pause listening history until I turn it back on")
             assertTrue(Settings.shared.pauseListenHistory)
             assertTrue(ShellSnackbar.current?.message.orEmpty().startsWith("Turtle won't save or learn"))
 

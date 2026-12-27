@@ -239,6 +239,6 @@ class TurtleSearch(
         const val RERANK_TIMEOUT_MS = 800L
 
         // The online stage reads the page upstream already fetched, so even one character costs no request.
-        val PAGE_CONFIG = SearchConfig(minOnlineChars = 1)
+        val PAGE_CONFIG = SearchConfig(minOnlineChars = 1, preferSavedUpload = true)
     }
 }

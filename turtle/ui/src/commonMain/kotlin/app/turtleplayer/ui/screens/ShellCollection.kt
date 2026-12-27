@@ -150,6 +150,7 @@ import app.turtleplayer.ui.generated.resources.shell_col_saved
 import app.turtleplayer.ui.generated.resources.shell_col_shuffle
 import app.turtleplayer.ui.theme.LocalShellGround
 import app.turtleplayer.ui.theme.Shell
+import app.turtleplayer.ui.theme.farSide
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellPlatform
 import app.turtleplayer.ui.theme.ShellTheme
@@ -1455,7 +1456,7 @@ internal fun TrackRow(
                 if (seconds != null) formatTime(seconds * 1000) else "",
                 style = Shell.type.bodySmall,
                 color = c.ink2,
-                textAlign = TextAlign.End,
+                textAlign = farSide,
                 maxLines = 1,
                 modifier = Modifier.width(56.dp),
             )

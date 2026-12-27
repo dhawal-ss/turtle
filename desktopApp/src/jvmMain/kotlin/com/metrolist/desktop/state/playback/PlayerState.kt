@@ -17,6 +17,8 @@ import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.state.auth.AuthState
 import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.SongCacheManager
+import com.metrolist.desktop.storage.isKnownBroken
+import com.metrolist.desktop.storage.markBroken
 import com.metrolist.desktop.utils.ComposeTrayManager
 import com.metrolist.desktop.window.playbackWindowVisibility
 import com.metrolist.innertubex.extraction.AudioQuality
@@ -105,6 +107,8 @@ import com.metrolist.shared.state.PodcastLibrary
 import com.metrolist.shared.state.PodcastPlaybackProgress
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
+import com.metrolist.shared.turtle.TurtleConnectionWait
+import com.metrolist.shared.turtle.TurtleStalledSong
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.extraction.models.toContentHints
 import com.metrolist.shared.youtube.playback.JvmPlaybackNetworkMonitor
@@ -146,6 +150,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.getString
 import org.koin.core.context.GlobalContext
 import java.lang.ref.WeakReference
@@ -449,13 +454,20 @@ object PlayerState {
 
     @Volatile private var networkRecoveryActive = false
     private var interruptedNetworkPlaybackInstanceId: Long? = null
-    var isReconnecting by mutableStateOf(false)
-        private set
+    private var isRecoveringStream by mutableStateOf(false)
+
+    /** Turtle: the transition whose song waits for a connection to start (turtle/HOOKS.md #100); null when none does. */
+    private var waitingTransition by mutableStateOf<Long?>(null)
+    val isReconnecting: Boolean get() = isRecoveringStream || waitingTransition != null
     private var lastBlockedAutoSkipSongId: String? = null
     private val failureSkipBudget = PlaybackFailureSkipBudget()
     private val streamRecoveryBudgets = mutableMapOf<String, PlaybackRecoveryBudget>()
     private val attestationRecovery = DesktopAttestationRecoveryTracker()
     private const val REPORTING_TAG = "DeviceConnectReporting"
+    private const val CONNECTION_LOSS_NOTICE_MS = 3_000L
+
+    /** Turtle: a song on this computer, downloaded or kept from an earlier play. */
+    private val STORED_FILE_PROFILES = setOf("device-file", "downloaded-audio", "cached-audio")
     private const val TRANSITION_PREPARATION_LEAD_MS = 30_000L
     private const val TURTLE_EARLY_PRELOAD_POSITION_MS = 1_500L
 
@@ -1227,6 +1239,47 @@ object PlayerState {
         showPlayerError = true
     }
 
+    /**
+     * Turtle: a stored song whose file is broken counts as not stored from here on (turtle/HOOKS.md #105). Without a
+     * connection the queue goes on to the next stored song; otherwise the song is asked for again, which streams it now
+     * or once there is a connection. False when this is something else, and for the listener's own files, which can't
+     * be had again.
+     */
+    private suspend fun leavesBrokenFile(
+        failure: PlaybackFailure,
+        songId: String,
+    ): Boolean {
+        val resource = player.currentPlaybackResource.value?.takeIf { it.videoId == songId } ?: return false
+        if (resource.profileId !in STORED_FILE_PROFILES || !failure.isMediaSourceFailure) return false
+        val generation = playbackTransitionGeneration
+        withContext(Dispatchers.IO) { markBroken(java.io.File(resource.url.removePrefix("file:"))) }
+        if (isListenTogetherGuest() || deviceConnect.isFollowing || !isCurrentPlaybackTransition(generation)) return false
+        val goesOn = desiredPlayback.value && storedIndexWhenOffline() != null
+        if (!isCurrentPlaybackTransition(generation)) return true
+        val track = currentTrack?.takeIf { it.id == songId } ?: return false
+        when {
+            goesOn -> skipNext(fromFailure = true)
+            track.isLocal || track.id.startsWith("local_") -> return false
+            else -> {
+                if (failure.playbackPositionMs > 0L) pendingResumePosition = track.id to failure.playbackPositionMs
+                playTrackInternal(track, emptyList(), startPaused = !desiredPlayback.value)
+            }
+        }
+        return true
+    }
+
+    /** Turtle: the song lost its connection halfway and stays silent, so the next stored one plays (turtle/HOOKS.md #107). */
+    private suspend fun leavesStalledSong() {
+        val track = currentTrack ?: return
+        // Losing the place in an episode is worse than waiting for it.
+        if (track.isPodcast || repeatMode == RepeatMode.ONE || sleepTimerStopAfterCurrentSong || deviceConnect.isActive) return
+        val generation = playbackTransitionGeneration
+        if (storedIndexWhenOffline() == null || !isRecoveringStream || !isCurrentPlaybackTransition(generation)) return
+        // What was loaded of the next song before the connection went is only its start.
+        transitions.cancel()
+        skipNext(fromFailure = true)
+    }
+
     private fun handleTerminalPlaybackFailure(
         category: PlaybackFailureCategory,
         originalCategory: PlaybackFailureCategory = category,
@@ -1267,7 +1320,17 @@ object PlayerState {
                     }
                 }
             } else {
-                fetchPlaybackResource(song, showError = true, onFailure = { failure = it })
+                // Turtle: with no connection the song waits for one instead of failing (turtle/HOOKS.md #100).
+                val fetched = fetchPlaybackResource(song, showError = PlaybackNetworkStateStore.current.connected, onFailure = { failure = it })
+                if (fetched == null && lostConnection(song, failure)) {
+                    when (val end = awaitConnection(song, generation, canCommit) { failure = it }) {
+                        is TurtleConnectionWait.End.Found -> end.value
+                        TurtleConnectionWait.End.NotWanted -> return null
+                        TurtleConnectionWait.End.GaveUp -> null
+                    }
+                } else {
+                    fetched
+                }
             }
         if (resource == null) {
             withContext(Dispatchers.Main) {
@@ -1284,6 +1347,70 @@ object PlayerState {
         }
         return resource
     }
+
+    /**
+     * Turtle: whether [song] could not be had because there is no connection. The app looks for one every 2 s, so a
+     * connection that just went away gets a moment to be noticed.
+     */
+    private suspend fun lostConnection(
+        song: SongItem,
+        failure: Throwable?,
+    ): Boolean {
+        if (song.isLocal || song.id.startsWith("local_") || isListenTogetherGuest() || deviceConnect.isFollowing) return false
+        if (!PlaybackNetworkStateStore.current.connected) return true
+        return PlaybackNetworkRecovery.handles(PlaybackFailureClassifier.fromThrowable(failure)) &&
+            withTimeoutOrNull(CONNECTION_LOSS_NOTICE_MS) { PlaybackNetworkStateStore.state.first { !it.connected } } != null
+    }
+
+    /**
+     * Turtle: keeps the wish to play [song] while there is no connection and looks it up once there is one
+     * (TurtleConnectionWait, turtle/HOOKS.md #100). It is part of the song's own transition, so any other command ends
+     * it; so do a pause and music that moves to another device.
+     */
+    private suspend fun awaitConnection(
+        song: SongItem,
+        generation: Long,
+        canCommit: () -> Boolean,
+        onFailure: (Throwable) -> Unit,
+    ): TurtleConnectionWait.End<PlaybackResource> =
+        withContext(Dispatchers.Main) {
+            fun isCurrent() = isCurrentPlaybackTransition(generation) && canCommit()
+            if (!isCurrent()) return@withContext TurtleConnectionWait.End.NotWanted
+            if (player.currentSong.value?.id != song.id || player.currentPlaybackInstanceId != 0L) {
+                player.beginPendingPlayback(song)
+                updateCurrentTrack(song, startArtworkFetch = true)
+            }
+            if (!desiredPlayback.value) {
+                player.pause()
+                return@withContext TurtleConnectionWait.End.NotWanted
+            }
+            player.resume()
+            // A seek while it waits is kept here, as it is for any song that isn't loaded yet.
+            if (pendingResumePosition?.first != song.id) pendingResumePosition = song.id to 0L
+            showPlayerError = false
+            waitingTransition = generation
+            try {
+                val wanted =
+                    combine(desiredPlayback, castManager.state, deviceConnect.state) { desired, cast, _ ->
+                        desired && !cast.isConnected && !deviceConnect.isFollowing && isCurrent()
+                    }
+                TurtleConnectionWait().find(wanted, PlaybackNetworkStateStore.state.map { it.connected }) {
+                    val network = PlaybackNetworkStateStore.current
+                    var failure: Throwable? = null
+                    val resource = withContext(Dispatchers.IO) { fetchPlaybackResource(song, onFailure = { failure = it }) }
+                    failure?.let(onFailure)
+                    when {
+                        resource != null -> TurtleConnectionWait.End.Found(resource)
+                        network != PlaybackNetworkStateStore.current -> null
+                        PlaybackNetworkRecovery.handles(PlaybackFailureClassifier.fromThrowable(failure)) -> null
+                        else -> TurtleConnectionWait.End.GaveUp
+                    }
+                }
+            } finally {
+                // A newer song may be waiting by now.
+                if (waitingTransition == generation) waitingTransition = null
+            }
+        }
 
     private fun playbackErrorDetails(
         error: Throwable?,
@@ -1386,8 +1513,9 @@ object PlayerState {
         playbackNetworkMonitor.setPlaybackActive(false)
         playbackNetworkMonitor.start()
         scope.launch {
-            combine(player.playbackStateChanges, player.currentPlaybackResource) { _, resource ->
-                player.wantsPlayback && resource != null && resource.clientName != "local"
+            // Turtle: a song that waits for the connection has no resource yet, but must hear about it soon (turtle/HOOKS.md #100).
+            combine(player.playbackStateChanges, player.currentPlaybackResource, snapshotFlow { waitingTransition != null }) { _, resource, waits ->
+                waits || (player.wantsPlayback && resource != null && resource.clientName != "local")
             }.distinctUntilChanged().collect(playbackNetworkMonitor::setPlaybackActive)
         }
         scope.launch {
@@ -1532,6 +1660,14 @@ object PlayerState {
         }
 
         scope.launch {
+            TurtleStalledSong.watch(
+                snapshotFlow { isRecoveringStream },
+                PlaybackNetworkStateStore.state.map { it.connected },
+                ::leavesStalledSong,
+            )
+        }
+
+        scope.launch {
             player.streamFailure.collect { failure ->
                 val failedVideoId = failure.videoId
                 val failedPlaybackInstanceId = failure.playbackInstanceId ?: return@collect
@@ -1548,6 +1684,7 @@ object PlayerState {
                             currentTrack ?: return@collect
                         }
                 val videoId = track.id
+                if (leavesBrokenFile(failure, videoId)) return@collect
                 if (!PlaybackRecoveryPolicy.canRecover(failure)) {
                     reportPlayerError(failure.message, failure.cause, failure)
                     handleTerminalPlaybackFailure(failure.category)
@@ -1737,7 +1874,7 @@ object PlayerState {
                                 connected = { PlaybackNetworkStateStore.current.connected },
                                 wantsPlayback = { player.wantsPlayback },
                                 positionMs = { pendingResumePosition?.second ?: player.currentPlaybackPositionMs() },
-                                onReconnecting = { isReconnecting = it },
+                                onReconnecting = { isRecoveringStream = it },
                                 stateChanges =
                                     merge(
                                         player.playbackStateChanges.map { Unit },
@@ -3179,7 +3316,7 @@ object PlayerState {
                 // Turtle: read when the song is ready, so Pause pressed while it loads isn't lost (HOOKS.md #96).
                 fun wantsToPlay() = playbackTransitions.playbackIntent(!startPaused)
 
-                fun preparePaused() = !wantsToPlay() || resumePosition != null
+                fun preparePaused() = !wantsToPlay() || resumePosition != null || (pendingResumePosition?.second ?: 0L) > 0L
                 val forcedClientId = forcedPlaybackClientId()
                 val localResource =
                     withContext(Dispatchers.IO) {
@@ -3494,7 +3631,10 @@ object PlayerState {
         startPlaying: Boolean,
     ) {
         val previousSongId = player.currentSong.value?.id
-        val position = podcastResumePosition(song, (song.duration ?: resource.durationSeconds)?.times(1000L) ?: 0L)
+        // Turtle: a seek made while the song waited for a connection (turtle/HOOKS.md #100).
+        val position =
+            pendingResumePosition?.takeIf { it.first == song.id && it.second > 0L }?.second
+                ?: podcastResumePosition(song, (song.duration ?: resource.durationSeconds)?.times(1000L) ?: 0L)
         if (!isCurrentPlaybackTransition(generation)) return
         pendingResumePosition = song.id to (position ?: 0L)
         if (playCastTrack(song, generation, startPlaying, position ?: 0L, resource)) return
@@ -3527,6 +3667,28 @@ object PlayerState {
         song: SongItem,
         generation: Long,
     ) = video.attachBackgroundResource(song, generation)
+
+    /** Turtle: the nearest queue entry that plays without a connection; null while online (turtle/HOOKS.md #100). */
+    private suspend fun storedIndexWhenOffline(backward: Boolean = false): Int? {
+        if (PlaybackNetworkStateStore.current.connected || castManager.state.value.isConnected) return null
+        val entries = queue.state.value.entries
+        val current = queue.currentIndex.value
+        val index =
+            withContext(Dispatchers.IO) {
+                com.metrolist.shared.turtle.TurtleOfflineQueue.nearest(entries, current, repeatMode == RepeatMode.ALL, backward) {
+                    !isSongBlocked(it.song) && isStoredHere(it.song)
+                }
+            }
+        // An edit made during the file checks moves the indices.
+        return index.takeIf { queue.state.value.entries == entries && queue.currentIndex.value == current }
+    }
+
+    private fun isStoredHere(song: SongItem): Boolean =
+        if (song.isLocal || song.id.startsWith("local_")) {
+            localPlaybackResource(song.id, song.toContentHints())?.url?.let { java.io.File(it.removePrefix("file:")) }?.let { it.isFile && !isKnownBroken(it) } == true
+        } else {
+            DownloadManager.getLocalAudioPath(song.id) != null || SongCacheManager.getCachedFilePath(song.id) != null
+        }
 
     fun skipNext(
         fromEOF: Boolean = false,
@@ -3624,6 +3786,24 @@ object PlayerState {
                         )
                 }
 
+                // Turtle: offline, go past the songs that aren't on this computer; when none is, the next one waits for the connection (turtle/HOOKS.md #100).
+                suspend fun playOffline(waitAt: Int) {
+                    val stored = storedIndexWhenOffline()
+                    if (!isCurrentPlaybackTransition(generation)) return
+                    val target = queue.skipTo(stored ?: waitAt) ?: return
+                    queueChanged()
+                    val resource = withContext(Dispatchers.IO) { fetchSelectedPlaybackResource(target, generation) }
+                    if (resource != null && isCurrentPlaybackTransition(generation)) {
+                        playQueueTrack(target, resource, generation, startPlaying)
+                    }
+                }
+                if (!castManager.state.value.isConnected && !PlaybackNetworkStateStore.current.connected &&
+                    (decision.action == PlaybackQueueAction.PLAY_NEXT || decision.action == PlaybackQueueAction.RESTART_QUEUE)
+                ) {
+                    val after = queue.currentIndex.value + 1
+                    return@launch playOffline(waitAt = after.takeIf { it in queue.items.value.indices } ?: 0)
+                }
+
                 if (decision.action == PlaybackQueueAction.PLAY_NEXT && decision.song != null) {
                     var resolveFailure: Throwable? = null
                     val next =
@@ -3644,6 +3824,9 @@ object PlayerState {
                         val resource = next.second
                         if (resource != null) {
                             playQueueTrack(next.first, resource, generation, startPlaying)
+                        } else if (!castManager.state.value.isConnected && lostConnection(next.first, resolveFailure)) {
+                            // Turtle: the connection went away before the app noticed.
+                            playOffline(waitAt = queue.currentIndex.value)
                         } else {
                             player.beginPendingPlayback(next.first)
                             updateCurrentTrack(next.first, startArtworkFetch = true)
@@ -3744,7 +3927,15 @@ object PlayerState {
         desiredPlayback.value = startPlaying
         playbackTransitionJob =
             scope.launch {
-                val previous = if (isLive || currentPos <= 3_000L) previousIndex?.let(queue::skipTo) else null
+                val previous =
+                    if (isLive || currentPos <= 3_000L) {
+                        // Turtle: offline, the nearest earlier song that is on this computer (turtle/HOOKS.md #100).
+                        val stored = previousIndex?.let { storedIndexWhenOffline(backward = true) }
+                        if (!isCurrentPlaybackTransition(generation)) return@launch
+                        (stored ?: previousIndex)?.let(queue::skipTo)
+                    } else {
+                        null
+                    }
                 if (previous != null) {
                     val resource = withContext(Dispatchers.IO) { fetchSelectedPlaybackResource(previous, generation) }
                     if (resource != null && isCurrentPlaybackTransition(generation)) {

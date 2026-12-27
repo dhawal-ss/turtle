@@ -85,9 +85,11 @@ import app.turtleplayer.ui.components.tvPage
 import app.turtleplayer.ui.components.Glyph
 import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.HoverPlayButton
-import app.turtleplayer.ui.components.IndexLabel
 import app.turtleplayer.ui.components.InfinityCube
 import app.turtleplayer.ui.components.MixCard
+import app.turtleplayer.ui.components.FittedText
+import app.turtleplayer.ui.components.indexCase
+import androidx.compose.ui.platform.LocalLocale
 import app.turtleplayer.ui.components.PlayPauseButton
 import app.turtleplayer.ui.components.SectionHeader
 import app.turtleplayer.ui.components.ShellArt
@@ -118,7 +120,6 @@ import app.turtleplayer.ui.generated.resources.shell_home_offline_body
 import app.turtleplayer.ui.generated.resources.shell_home_offline_title
 import app.turtleplayer.ui.generated.resources.shell_infinity_label
 import app.turtleplayer.ui.generated.resources.shell_infinity_subtitle
-import app.turtleplayer.ui.generated.resources.shell_infinity_tagline
 import app.turtleplayer.ui.generated.resources.shell_infinity_title
 import app.turtleplayer.ui.generated.resources.shell_made_for_you
 import app.turtleplayer.ui.generated.resources.shell_pause_infinity
@@ -626,8 +627,8 @@ private fun InfinityCard(
         // On desktop the text hugs its content, so the play button follows it instead of being stranded
         // at the far edge of a wide window.
         Column(Modifier.weight(1f, fill = !desktop).then(if (desktop) Modifier.widthIn(max = 640.dp) else Modifier)) {
-            IndexLabel(stringResource(Res.string.shell_infinity_label))
-            Text(stringResource(Res.string.shell_infinity_tagline), style = if (wide) Shell.type.display.copy(fontSize = Shell.type.display.fontSize * 1.5f, lineHeight = Shell.type.display.lineHeight * 1.5f) else Shell.type.headline, color = c.ink)
+            // An IndexLabel that shrinks before large text splits its word: the cube and Play leave it little room.
+            FittedText(indexCase(stringResource(Res.string.shell_infinity_label), LocalLocale.current), Shell.type.index, c.index)
             // While a seeded mix plays, it says what it started from instead of the picks.
             val seed = genres.seed?.takeIf { playing }
             Text(
@@ -636,7 +637,7 @@ private fun InfinityCard(
                     picked.isEmpty() -> stringResource(Res.string.shell_infinity_subtitle)
                     else -> picked.joinToString(" · ") + if (genres.genres.size > 4) " · " + stringResource(Res.string.shell_inf_more_genres, genres.genres.size - 4) else ""
                 },
-                style = Shell.type.bodySmall, color = if (seed == null && picked.isEmpty()) c.ink2 else c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = Shell.type.bodySmall, color = if (seed == null && picked.isEmpty()) c.ink2 else c.accent, maxLines = if (picked.isEmpty() && seed == null) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
             )
             Text(stringResource(Res.string.shell_inf_tune), style = Shell.type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.padding(top = 6.dp))
         }

@@ -10,6 +10,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.ui.screens.DesktopPanel
 import app.turtleplayer.ui.screens.ShellDesktop
+import app.turtleplayer.ui.screens.ShellDevices
+import app.turtleplayer.ui.theme.ShellTheme
+import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.settings.Settings
 import com.russhwolf.settings.PropertiesSettings
 import kotlin.test.AfterTest
@@ -60,6 +63,40 @@ class ShellDesktopDevicesShotTest {
         assertFalse(ShellDesktop.panelState.dockedOpen, "Shell's panel stayed docked beside upstream's")
         assertFalse(ShellDesktop.panelState.overlayOpen, "Shell's panel stayed open over the page")
         assertTrue(ui.onAllNodes(hasText("Your devices")).fetchSemanticsNodes().isEmpty(), "devices list still on screen")
+    }
+
+    @Test
+    fun unsupportedCastingNeverScansEvenWhenPairingIsAvailable() {
+        deviceConnect(false)
+        for (pair in listOf(true, false)) shellShots(411.dp, 700.dp) {
+            val fake = FakePlaybackController()
+            val controller = object : PlaybackController by fake {
+                override val supportsCasting = false
+                override fun startCastDiscovery() = error("unsupported discovery")
+            }
+            val open: (() -> Unit)? = if (pair) ({}) else null
+            render { ShellTheme { ShellDevices(fake.state.value, controller, open) } }
+            assertEquals(pair, ui.onAllNodes(hasText("Your devices")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue(ui.onAllNodes(hasText("Looking for speakers", substring = true)).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun emptyScanOffersRetryAndBalancesDiscovery() = shellShots(411.dp, 700.dp) {
+        val fake = FakePlaybackController()
+        val calls = mutableListOf<String>()
+        val controller = object : PlaybackController by fake {
+            override fun startCastDiscovery() { calls += "start" }
+            override fun stopCastDiscovery() { calls += "stop" }
+        }
+        render { ShellTheme { ShellDevices(fake.state.value, controller) } }
+        text("Looking for speakers and TVs…").assertIsDisplayed()
+        advance(10_100)
+        idle()
+        text("No speakers or TVs found yet").assertIsDisplayed()
+        clickLabel("Search again")
+        text("Looking for speakers and TVs…").assertIsDisplayed()
+        assertEquals(listOf("start", "stop", "start"), calls)
     }
 
     @Test

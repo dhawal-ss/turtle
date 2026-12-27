@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shell_inf_sheet_title">Build your Infinity Mix</string>
-    <string name="shell_inf_sheet_body">Pick what goes in. It remembers, never ends, and every like or skip tunes it.</string>
+    <string name="shell_inf_sheet_body">Choose what goes in. Likes and quick skips help shape your mix.</string>
     <string name="shell_inf_genres">GENRES</string>
     <string name="shell_inf_moods">MOODS</string>
     <string name="shell_inf_start">Start Infinity Mix</string>
@@ -27,8 +27,8 @@
     <string name="shell_inf_blend_sparse_none">No favourites yet, so picks will be new until you like or finish some songs.</string>
     <!-- How the last Infinity Mix batch came out, shown while it plays. The form is chosen by %1$d, the favourites among %2$d upcoming songs. -->
     <plurals name="shell_inf_blend_actual">
-        <item quantity="one">Up next: %1$d of %2$d favourites</item>
-        <item quantity="other">Up next: %1$d of %2$d favourites</item>
+        <item quantity="one">Last batch: %1$d of %2$d favourites</item>
+        <item quantity="other">Last batch: %1$d of %2$d favourites</item>
     </plurals>
     <string name="shell_inf_resteered">Up next re-mixed</string>
     <string name="shell_genre_pop">Pop</string>
@@ -93,4 +93,11 @@
     <string name="shell_add_to_playlist">Add to playlist</string>
     <!-- More genres picked than the Home card lists, e.g. "+3". -->
     <string name="shell_inf_more_genres">+%1$d</string>
+    <string name="shell_inf_new_here">New mix starts here</string>
+    <string name="shell_inf_sooner">Hear sooner</string>
+    <string name="shell_inf_moved">Moved the first new pick up</string>
+    <string name="shell_inf_starts">New picks start with %1$s</string>
+    <string name="shell_inf_skip_artist">Skip %1$s in future picks for this mix</string>
+    <string name="shell_inf_artist_skipped">No more picks with %1$s this mix. Queued songs stay.</string>
+    <string name="shell_queue_position">Moved to %1$d of %2$d</string>
 </resources>

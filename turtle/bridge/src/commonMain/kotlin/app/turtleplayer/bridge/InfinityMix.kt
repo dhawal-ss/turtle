@@ -728,9 +728,9 @@ class InfinityMix internal constructor(
      * tagging them or saving anything: [commit] does that once they are about to be queued, so a
      * batch that is thrown away leaves no trace.
      */
-    suspend fun draft(count: Int, queued: Set<String>): InfinityDraft = mutex.withLock {
+    suspend fun draft(count: Int, queued: Set<String>, skipArtists: Set<String> = emptySet()): InfinityDraft = mutex.withLock {
         restoreLocked()
-        draftLocked(count, queued)
+        draftLocked(count, queued, skipArtists = skipArtists)
     }
 
     /**
@@ -944,6 +944,7 @@ class InfinityMix internal constructor(
         queued: Set<String>,
         local: Boolean = false,
         opening: Boolean = false,
+        skipArtists: Set<String> = emptySet(),
     ): InfinityDraft {
         val picks = ArrayList<SongItem>(count)
         val why = LinkedHashMap<String, InfinityWhy>()
@@ -958,7 +959,7 @@ class InfinityMix internal constructor(
         // The one "not interested" list (Turtle's own and upstream's block list), read once per batch.
         val profile = orNull { taste.profile() }
         val ruled = taste.controls
-        val batch = Batch(taken, Exclusions(ruled, ruledSongs(ruled, profile)), profile)
+        val batch = Batch(taken, Exclusions(ruled, ruledSongs(ruled, profile), skipArtists = skipArtists), profile)
         val familiar = familiarCandidates(batch).toCollection(ArrayDeque())
         val favouritesAvailable = familiar.size
         fillBudget = if (local) 0 else FILLS_PER_BATCH
@@ -1222,8 +1223,10 @@ class InfinityMix internal constructor(
         private val keys: SongKeys = songKeys,
         // Artists passed in this session; none for a read outside the lock, where that set may be changing.
         private val passed: Set<ArtistKey> = passedArtists.keys,
+        private val skipArtists: Set<String> = emptySet(),
     ) {
         operator fun contains(song: SongItem): Boolean {
+            if (skipArtists.isNotEmpty() && song.artists.any { it.id in skipArtists }) return true
             val meta = song.toTrackMeta()
             if (ruledByVote(song) || keys.of(meta) in ruledSongs) return true
             val artist = meta.artistKey.takeIf { meta.primaryArtist.isNotBlank() } ?: return false

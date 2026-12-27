@@ -5,8 +5,7 @@
     <string name="shell_filter_music">Music</string>
     <string name="shell_infinity_title">Infinity Mix</string>
     <string name="shell_infinity_label">INFINITY MIX · ∞</string>
-    <string name="shell_infinity_tagline">Never stops.</string>
-    <string name="shell_infinity_subtitle">Shuffled. Learns from every like and skip.</string>
+    <string name="shell_infinity_subtitle">Pick a mood or genre, or just press play.</string>
     <string name="shell_play_infinity">Play Infinity Mix</string>
     <string name="shell_pause_infinity">Pause Infinity Mix</string>
     <string name="shell_made_for_you">Made for you</string>

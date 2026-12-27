@@ -1,5 +1,8 @@
 package app.turtleplayer.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import app.turtleplayer.bridge.InfinityDraft
 import app.turtleplayer.bridge.TurtleBridge
 import com.metrolist.shared.model.SongItem
@@ -35,12 +38,32 @@ private class BridgeBatch(private val draft: InfinityDraft) : InfinityBatch {
     override suspend fun retract(ids: Set<String>) = TurtleBridge.infinityRetract(draft, ids)
 }
 
+/** A confirmed change, valid only in this order. A swap never moves the buffered next song. */
+internal class MixChange(val ids: List<String>, val first: Int, private val earlier: Int?) {
+    fun matches(queue: List<SongItem>, current: Int): Boolean =
+        current in 0 until first && ids.size == queue.size && ids.indices.all { ids[it] == queue[it].id }
+
+    fun sooner(current: Int): List<Int>? {
+        val target = earlier?.takeIf { current >= 0 && it > current + 1 } ?: return null
+        return ids.indices.map { index ->
+            when (index) {
+                first -> target
+                target -> first
+                else -> index
+            }
+        }
+    }
+}
+
+/** The mix's next songs that a re-steer leaves alone (InfinityMix.resteerRemovals keeps the same). */
+private const val KEPT_NEXT = 2
+
 /** How a re-steer ended. */
 internal enum class InfinitySteer {
     /** New songs are queued and the old picks they replace are gone. */
     REMIXED,
 
-    /** New songs are queued, but the player kept the old picks in front of them. */
+    /** New songs are queued, behind songs that stay: old picks the player kept, or ones the listener put there. */
     ADDED,
 
     /** Nothing new could be found or queued: Up next is as it was. */
@@ -59,10 +82,12 @@ internal enum class InfinitySteer {
  */
 internal class InfinityFills(
     private val active: (PlaybackController) -> Boolean,
-    private val next: suspend (count: Int, queued: Set<String>) -> InfinityBatch? = { count, queued -> TurtleBridge.infinityDraft(count, queued)?.let(::BridgeBatch) },
+    private val next: (suspend (count: Int, queued: Set<String>) -> InfinityBatch?)? = null,
     private val removals: suspend (queueIds: List<String>, currentIndex: Int) -> Set<Int> = { ids, index -> TurtleBridge.infinityResteerRemovals(ids, index) },
     private val landMs: Long = 3_000L,
     private val trimMs: Long = 1_000L,
+    /** Told which queued songs are the mix's own whenever that changes, so a relaunch can still tell them from the listener's. */
+    private val onOwned: (Set<String>) -> Unit = {},
 ) {
     // Held while a batch is gathered and queued, and through a re-steer.
     private val lock = Mutex()
@@ -80,27 +105,53 @@ internal class InfinityFills(
     private var owed = 0
     private var owedHead: Set<String> = emptySet()
 
-    // Ids the mix itself queued and that have been in the queue ever since.
-    private val owned = HashSet<String>()
+    // Ids the mix itself queued, that have been in the queue ever since and that the listener has not placed themselves.
+    private var owned: Set<String> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            onOwned(value)
+        }
+    private var skippedArtists by mutableStateOf(emptySet<String>())
 
-    /** A mix opened with [ids] (or none is playing any more): everything still under way for the last one stops. */
+    fun skipping(id: String): Boolean = id in skippedArtists
+
+    /** Only future picks change. An undo from a previous mix cannot change this one. */
+    fun skipArtist(id: String): () -> Unit {
+        val mix = epoch
+        skippedArtists = skippedArtists + id
+        return { if (mix == epoch) skippedArtists = skippedArtists - id }
+    }
+    var change by mutableStateOf<MixChange?>(null)
+        private set
+
+    /** A mix opened with [ids] of its own (or none is playing any more): everything still under way for the last one stops. */
     fun reset(ids: Collection<String> = emptyList()) {
+        skippedArtists = emptySet()
+        change = null
         epoch++
         supersede()
         owed = 0
         owedHead = emptySet()
-        owned.clear()
-        owned += ids
+        owned = ids.toSet()
+    }
+
+    /** The listener put this song where it is, so it is theirs now: a re-steer leaves it alone. */
+    fun placed(id: String) {
+        owned = owned - id
     }
 
     /** Stops gathering songs for a setting that has just changed. */
     fun supersede() {
+        change = null
         gathering?.cancel()
     }
 
     /** The queue changed: a pick the listener took out is no longer the mix's, should they add it back. */
     fun seen(queueIds: Collection<String>) {
-        owned.retainAll(queueIds.toHashSet())
+        // Once two occurrences exist, the survivor could be a manual addition.
+        owned = ownedIn(queueIds, owned)
+        if (change?.ids != queueIds) change = null
     }
 
     /** [fill], unless a fill or re-steer is already running: that one tops the queue up. */
@@ -140,8 +191,22 @@ internal class InfinityFills(
                     Append.Nothing -> return@withLock InfinitySteer.KEPT
                     Append.Superseded -> return@withLock InfinitySteer.SUPERSEDED
                 }
-            val replaced = if (added.size >= minOf(count, old.size)) old else old.take(added.size)
-            if (trim(controller, replaced.toHashSet(), mix)) InfinitySteer.REMIXED else InfinitySteer.ADDED
+            if (mine != revision || mix != epoch || !active(controller)) return@withLock InfinitySteer.SUPERSEDED
+            val replaced = old.take(added.size)
+            val trimmed = trim(controller, replaced.toHashSet(), mix, mine)
+            if (mine != revision || mix != epoch || !active(controller)) return@withLock InfinitySteer.SUPERSEDED
+            val now = controller.state.value
+            val ids = now.queue.map { it.id }
+            val first = ids.indexOfFirst { it in added }
+            if (first > now.currentQueueIndex && now.currentQueueIndex >= 0 && ids.count { it == ids[first] } == 1) {
+                val earlier = if (ids.distinct().size != ids.size) null else {
+                    (now.currentQueueIndex + 2 until first).firstOrNull { ids[it] in owned }
+                }
+                change = MixChange(ids, first, earlier)
+            }
+            // With nothing of the mix's to replace, songs that stand in front of the new ones are not re-mixed.
+            val behindOthers = replaced.isEmpty() && first > now.currentQueueIndex + KEPT_NEXT + 1
+            if (trimmed && !behindOthers) InfinitySteer.REMIXED else InfinitySteer.ADDED
         }
     }
 
@@ -183,13 +248,23 @@ internal class InfinityFills(
             batch.retract(ids)
             return Append.Superseded
         }
-        if (head.isEmpty()) controller.addToQueue(songs) else ShellQueue.appendBehindHead(controller, head, songs)
+        // A manual addition can race either the lookup or commit. Never claim its slot.
+        val existing = controller.state.value.queue.mapTo(HashSet()) { it.id }
+        val fresh = songs.filterNot { song -> song.id in existing || song.artists.any { it.id in skippedArtists } }.distinctBy { it.id }
+        val requested = fresh.mapTo(HashSet()) { it.id }
+        if (fresh.isEmpty()) {
+            batch.retract(ids)
+            return Append.Nothing
+        }
+        if (head.isEmpty()) controller.addToQueue(fresh) else ShellQueue.appendBehindHead(controller, head, fresh)
         // Android appends asynchronously; a player may also refuse some songs or all of them.
-        withTimeoutOrNull(landMs) { controller.state.first { s -> present(s, ids).size == ids.size } }
-        val landed = present(controller.state.value, ids)
+        withTimeoutOrNull(landMs) { controller.state.first { s -> present(s, requested).size == requested.size } }
+        val counts = controller.state.value.queue.groupingBy { it.id }.eachCount()
+        val landed = requested.filterTo(HashSet()) { counts[it] == 1 }
         if (landed.size < ids.size) batch.retract(ids - landed)
+        if (mix != epoch || !active(controller)) return Append.Superseded
         if (landed.isEmpty()) return Append.Nothing
-        owned += landed
+        owned = owned + landed
         owed = 0
         owedHead = emptySet()
         return Append.Landed(landed)
@@ -197,7 +272,10 @@ internal class InfinityFills(
 
     private suspend fun gather(count: Int, queued: Set<String>): InfinityBatch? =
         coroutineScope {
-            val job = async { next(count, queued) }
+            val job = async {
+                if (next != null) next(count, queued)
+                else TurtleBridge.infinityDraft(count, queued, skippedArtists)?.let(::BridgeBatch)
+            }
             gathering = job
             try {
                 job.await()
@@ -216,12 +294,12 @@ internal class InfinityFills(
     }
 
     /** Takes the old picks [ids] out, judged again on the queue as it is now; false when the player kept them. */
-    private suspend fun trim(controller: PlaybackController, ids: Set<String>, mix: Int): Boolean {
+    private suspend fun trim(controller: PlaybackController, ids: Set<String>, mix: Int, mine: Int): Boolean {
         repeat(TRIM_TRIES) {
             val state = controller.state.value
             val indices = removable(state).filterTo(HashSet()) { state.queue[it].id in ids }
             val now = controller.state.value
-            if (mix != epoch || !active(controller)) return true
+            if (mine != revision || mix != epoch || !active(controller)) return true
             // Moved while the bridge looked: these indices would hit other songs.
             if (now.currentQueueIndex != state.currentQueueIndex || now.queue != state.queue) return@repeat
             if (indices.isEmpty()) return true
@@ -235,4 +313,10 @@ internal class InfinityFills(
     private companion object {
         const val TRIM_TRIES = 3
     }
+}
+
+/** The songs of [owned] that are certainly still the mix's: in the queue exactly once, since of two copies one may be the listener's. */
+internal fun ownedIn(queueIds: Collection<String>, owned: Set<String>): Set<String> {
+    val copies = queueIds.groupingBy { it }.eachCount()
+    return owned.filterTo(HashSet()) { copies[it] == 1 }
 }

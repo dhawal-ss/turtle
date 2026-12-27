@@ -7,6 +7,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.unit.dp
 import app.turtleplayer.ui.screens.InfinityProblem
+import app.turtleplayer.ui.screens.MixOutcome
+import app.turtleplayer.ui.screens.MixStartTiming
 import app.turtleplayer.ui.screens.ShellInfinity
 import app.turtleplayer.ui.screens.ShellQueue
 import kotlin.test.AfterTest
@@ -25,6 +27,7 @@ class ShellFirstMixShotTest {
     fun reset() {
         ShellInfinity.cancelOpening()
         resetShellState()
+        MixStartTiming.latest.value = null
         ShellInfinity.starters = emptyList()
         ShellInfinity.problem = null
     }
@@ -49,6 +52,7 @@ class ShellFirstMixShotTest {
             clickLabel("Start Infinity Mix")
             ui.waitUntil(timeoutMillis = 5_000) { ShellInfinity.problem != null }
             assertEquals(InfinityProblem.NOTHING_TO_GO_ON, ShellInfinity.problem)
+            assertEquals(MixOutcome.EMPTY, MixStartTiming.latest.value?.outcome)
             assertTrue(ShellInfinity.sheetOpen, "the sheet closed without a word")
             ui.onNode(hasText("Pick a mood or genre to start", substring = true)).fetchSemanticsNode()
         }
@@ -69,6 +73,7 @@ class ShellFirstMixShotTest {
         ui.waitUntil(timeoutMillis = 5_000) { !ShellInfinity.sheetOpen }
         val state = shell.controller.state.value
         assertTrue(state.isPlaying)
+        ui.waitUntil(timeoutMillis = 5_000) { MixStartTiming.latest.value?.outcome == MixOutcome.PLAYING }
         assertEquals(songs.map { it.id }.toSet(), state.queue.map { it.id }.toSet())
         assertEquals("Infinity Mix", ShellQueue.activeTitle(state))
         assertFalse(ShellInfinity.opening)

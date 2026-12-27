@@ -224,7 +224,7 @@ val turtleModule: Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             saves = get(),
             listening = get(),
-            // Desktop binds it (AppModule); Android has none, so the song table's flags decide, as upstream.
+            // Desktop and Android bind it (AppModule, HOOKS.md #101); iOS has none, so the song table's flags decide, as upstream.
             offlineSongIds = { getOrNull<OfflineSongAvailability>()?.songIds() },
             songWhys = get(),
         )
@@ -379,8 +379,8 @@ object TurtleBridge {
      * draft to [infinityCommit] right before queueing it. Null when unavailable or it failed. Off the
      * calling thread: Shell asks for this from a MainScope, which is the UI thread on both platforms.
      */
-    suspend fun infinityDraft(count: Int, queued: Set<String>): InfinityDraft? =
-        infinityStep("extend the mix", null) { it.draft(count, queued) }
+    suspend fun infinityDraft(count: Int, queued: Set<String>, skipArtists: Set<String> = emptySet()): InfinityDraft? =
+        infinityStep("extend the mix", null) { it.draft(count, queued, skipArtists) }
 
     /** The mix opens with [songs] from Home, since [infinityMix] had nothing to go on. Call right before playing them. */
     suspend fun infinityOpenWith(songs: List<SongItem>) = infinityStep("open with songs from Home", Unit) { it.openWith(songs) }
@@ -505,6 +505,20 @@ object TurtleBridge {
             throw e
         } catch (e: Exception) {
             TurtleLog.error("search: local stage unavailable", e)
+            null
+        }
+
+    /**
+     * Which of [songs] can really play with no connection (TurtleRuntime.playsOffline). Null when that
+     * can't be known here, and then nothing may say a song is ready offline. Off the calling thread.
+     */
+    suspend fun playsOffline(songs: List<SongItem>): Set<String>? =
+        try {
+            withContext(Dispatchers.Default) { runtime?.playsOffline(songs) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TurtleLog.error("offline: could not check what is stored", e)
             null
         }
 

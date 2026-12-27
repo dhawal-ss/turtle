@@ -38,7 +38,6 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -50,6 +49,7 @@ import app.turtleplayer.ui.components.Glyphs
 import app.turtleplayer.ui.components.rememberHover
 import app.turtleplayer.ui.components.shellPressable
 import app.turtleplayer.ui.theme.Shell
+import app.turtleplayer.ui.theme.farSide
 import app.turtleplayer.ui.theme.ShellMotion
 import app.turtleplayer.ui.theme.ShellPlatform
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
@@ -374,7 +374,7 @@ private fun TrailingValue(value: String?, accent: Boolean, alpha: Float, last: B
         value,
         style = Shell.type.label.copy(fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium),
         color = (if (accent) c.accent else c.ink2).copy(alpha = alpha),
-        textAlign = TextAlign.End,
+        textAlign = farSide,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.widthIn(max = 148.dp),

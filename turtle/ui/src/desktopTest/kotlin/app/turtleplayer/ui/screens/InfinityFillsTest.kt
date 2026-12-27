@@ -88,6 +88,35 @@ class InfinityFillsTest {
     }
 
     @Test
+    fun soonerSwapsOnlyMixSlotsAndLeavesThePreparedSongAndManualAddsInPlace() = runBlocking {
+        val p = player("m0", "m1", "hand", "m2", "m3", "m4")
+        val f = fills { batch("n0", "n1") }
+        assertEquals(InfinitySteer.REMIXED, f.resteer(p, 2))
+        val change = checkNotNull(f.change)
+        assertEquals(4, change.first)
+        assertTrue(change.matches(p.state.value.queue, 0))
+        val order = checkNotNull(change.sooner(0))
+        val moved = order.map(p.queue()::get)
+        assertEquals(listOf("m0", "m1", "hand", "n0", "m2", "n1"), moved)
+        assertEquals(p.queue(), order.map(moved::get))
+        assertEquals(null, change.sooner(2))
+        assertTrue(!change.matches(p.state.value.queue.reversed(), 0))
+        f.seen(moved)
+        assertEquals(null, f.change)
+    }
+
+    @Test
+    fun duplicateQueuesAndUnknownOwnersDoNotOfferASwap() = runBlocking {
+        for (unknown in listOf(false, true)) {
+            val p = if (unknown) player() else player("m0", "m1", "m2", "m2", "m3")
+            val f = fills { batch("n0", "n1") }
+            if (unknown) f.reset()
+            f.resteer(p, 2)
+            assertEquals(null, checkNotNull(f.change).sooner(0))
+        }
+    }
+
+    @Test
     fun nothingFoundLeavesTheQueueAlone() = runBlocking {
         for (empty in listOf(batch(), null)) {
             val p = player()
@@ -102,6 +131,7 @@ class InfinityFillsTest {
         val f = fills { batch("n0") }.also { it.reset(p.queue()) }
         assertEquals(InfinitySteer.REMIXED, f.resteer(p, 6))
         assertEquals(listOf("m0", "m1", "m2", "m4", "m5", "m6", "n0"), p.queue())
+        assertEquals(6, f.change?.first)
     }
 
     @Test
@@ -211,6 +241,114 @@ class InfinityFillsTest {
         assertEquals(InfinitySteer.REMIXED, f.resteer(p, 2))
         assertEquals(listOf("m0", "m1", "m2", "m3", "n0", "n1"), p.queue())
         assertTrue(p.calls().none { it == "skipToNext" || it.startsWith("play") })
+    }
+
+    @Test
+    fun partialBatchCannotRemoveMoreThanLandedEvenWhenMinimumWasMet() = runBlocking {
+        val p = player("m0", "m1", "m2", "m3", "m4", "m5", "m6")
+        val f = fills { batch("n0", "n1") }.also { it.reset(p.queue()) }
+        f.resteer(p, 2)
+        assertEquals(listOf("m0", "m1", "m2", "m5", "m6", "n0", "n1"), p.queue())
+    }
+
+    @Test
+    fun entriesOfUnknownOriginAreNeverAssumedToBelongToTheMix() = runBlocking {
+        val p = player()
+        val f = fills { batch("n0") }.also { it.reset() }
+        f.resteer(p, 1)
+        assertEquals(opening + "n0", p.queue())
+    }
+
+    @Test
+    fun aRelaunchedMixStillReplacesItsOwnPicksAndOnlyThose() = runBlocking {
+        var saved = emptySet<String>()
+        fun session(next: suspend (Int) -> InfinityBatch?) =
+            InfinityFills({ true }, { count, _ -> next(count) }, ::bridgeRule, landMs = 50, trimMs = 50, onOwned = { saved = it })
+        val before = session { null }
+        before.reset(opening)
+        // By hand: one new song, and a second copy of m3.
+        before.seen(listOf("m0", "m1", "m2", "mine", "m3", "m3", "m4"))
+        assertEquals(setOf("m0", "m1", "m2", "m4"), saved)
+
+        val p = player("m0", "m1", "m2", "mine", "m3", "m4")
+        val after = session { batch("n0", "n1") }
+        after.reset(ownedIn(p.queue(), saved))
+        assertEquals(InfinitySteer.REMIXED, after.resteer(p, 2))
+        assertEquals(listOf("m0", "m1", "m2", "mine", "m3", "n0", "n1"), p.queue())
+        after.seen(p.queue())
+        assertEquals(setOf("m0", "m1", "m2", "n0", "n1"), saved)
+    }
+
+    /** A mix saved by an older version has no record of its picks: nothing goes, so it must not say it re-mixed. */
+    @Test
+    fun aMixThatReplacedNothingSaysItOnlyAddedSongs() = runBlocking {
+        val p = player("m0", "m1", "m2", "m3", "m4")
+        val f = fills { batch("n0", "n1") }
+        f.reset(emptySet())
+        assertEquals(InfinitySteer.ADDED, f.resteer(p, 2))
+        assertEquals(listOf("m0", "m1", "m2", "m3", "m4", "n0", "n1"), p.queue())
+        // With only its next two left there is nothing in front to be wrong about.
+        val short = player("m0", "m1", "m2")
+        val g = fills { batch("n0", "n1") }
+        g.reset(emptySet())
+        assertEquals(InfinitySteer.REMIXED, g.resteer(short, 2))
+    }
+
+    @Test
+    fun aPickTheListenerMovedStaysThroughTuning() = runBlocking {
+        val p = player("m0", "m1", "m2", "m4", "m3")
+        val f = fills { batch("n0", "n1") }
+        f.placed("m4")
+        f.resteer(p, 2)
+        assertEquals(listOf("m0", "m1", "m2", "m4", "n0", "n1"), p.queue())
+    }
+
+    @Test
+    fun survivingDuplicateIsProtectedAfterTheOtherCopyDisappears() = runBlocking {
+        val p = player()
+        val f = fills { batch("n0", "n1") }
+        f.seen(opening + "m3")
+        f.seen(opening)
+        f.resteer(p, 2)
+        assertEquals(listOf("m0", "m1", "m2", "m3", "n0", "n1"), p.queue())
+    }
+
+    @Test
+    fun songAddedByHandDuringLookupDoesNotCountAsAReplacement() = runBlocking {
+        val p = player()
+        val f = fills {
+            p.addToQueue(listOf(song("n0")))
+            batch("n0", "n1", "n1")
+        }
+        f.resteer(p, 2)
+        assertEquals(listOf("m0", "m1", "m2", "m4", "n0", "n1"), p.queue())
+        assertEquals(listOf("n0"), retracted)
+        assertEquals(5, f.change?.first)
+    }
+
+    @Test
+    fun artistSkipCoversInFlightPicksAndUndoExpiresWithTheMix() = runBlocking {
+        val p = player()
+        lateinit var f: InfinityFills
+        f = fills {
+            f.skipArtist("guest")
+            object : InfinityBatch {
+                override val songs = listOf(song("n0").copy(artists = listOf(ArtistTiny("guest", "Guest"))), song("n1"))
+                override suspend fun commit() = songs
+                override suspend fun retract(ids: Set<String>) { retracted += ids }
+            }
+        }
+        f.resteer(p, 2)
+        assertEquals(listOf("n0"), retracted)
+        assertEquals(listOf("m0", "m1", "m2", "m4", "n1"), p.queue())
+        f.skipArtist("other").invoke()
+        assertTrue(!f.skipping("other"))
+        val undo = f.skipArtist("another")
+        f.reset()
+        assertTrue(!f.skipping("guest"))
+        f.skipArtist("another")
+        undo()
+        assertTrue(f.skipping("another"))
     }
 
     private fun Player.calls() = fake.calls

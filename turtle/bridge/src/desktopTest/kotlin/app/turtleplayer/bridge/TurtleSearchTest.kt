@@ -37,6 +37,20 @@ class TurtleSearchTest {
     )
 
     @Test
+    fun savedRecordingWinsInsideAnUploadGroupButNeverOverridesLiveOrBlocks() = runBlocking {
+        val saved = song("saved", "Bohemian Rhapsody", "Queen")
+        val library = LocalLibrary().apply { upsert(saved.toTrackMeta()) }
+        val cache = SongCache().apply { replaceLibrary(listOf(saved)) }
+        var hide = false
+        val search = TurtleSearch(library, InMemoryPlayEventStore(), cache) { items -> items.filterNot { hide && it.id == saved.id } }
+        suspend fun firstId(q: String) = search.rerank(q, page)?.summaries?.first()?.items?.first()?.id
+        assertEquals(saved.id, firstId("bohemian rhapsody"))
+        assertEquals(live.id, firstId("bohemian rhapsody live"))
+        hide = true
+        assertEquals(official.id, firstId("bohemian rhapsody"))
+    }
+
+    @Test
     fun offlineAndBlockedFiltersPrecedeCutoffs() = runBlocking {
         val songs = List(120) { song("song$it", "Silver $it", "Band $it") }
         val library = LocalLibrary().apply { upsertAll(songs.map { it.toTrackMeta() }) }

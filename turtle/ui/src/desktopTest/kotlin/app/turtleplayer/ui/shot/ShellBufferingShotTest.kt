@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.unit.dp
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -21,6 +22,10 @@ import kotlin.test.assertTrue
  * (Android's wantsPlayback, a cast receiver's state), which Shell can't see, and a remembered latch
  * guessed wrong for a button composed while busy and for a song started while paused. A busy button
  * now spins with neither Play nor Pause, is named Loading, and a tap still reaches togglePlayPause.
+ *
+ * Reconnecting is known: both players report it only while they want to play (PlaybackNetworkRecovery and
+ * TurtleConnectionWait end it on a pause), and it can last two minutes. There the button is Pause, so the
+ * listener can see how to stop waiting (27 Dec 2026).
  */
 class ShellBufferingShotTest {
     @BeforeTest
@@ -51,12 +56,22 @@ class ShellBufferingShotTest {
     }
 
     @Test
-    fun reconnectingAlsoShowsLoading() = shellShots(1400.dp, 900.dp) {
+    fun reconnectingCanBePaused() = shellShots(1400.dp, 900.dp) {
         val shell = ShellDesktopFixture(FakePlaybackController(playing = true))
         render { shell.Content() }
-        onUi { shell.controller.update { it.copy(isPlaying = false, isLoading = false, isReconnecting = true) } }
-        assertEquals("Loading", barButton().label())
-        assertEquals(0, count("Pause"), "a reconnecting button shows Pause")
+        // A song that waits for the connection is loading as well.
+        for (loading in listOf(false, true)) {
+            onUi { shell.controller.update { it.copy(isPlaying = false, isLoading = loading, isReconnecting = true) } }
+            val bar = barButton()
+            assertEquals("Pause", bar.label(), "loading $loading")
+            assertEquals(0, count("Play"), "a reconnecting button shows Play")
+            shell.controller.calls.clear()
+            click(ui.onNode(SemanticsMatcher("node ${bar.id}") { it.id == bar.id }))
+            assertEquals(1, shell.controller.calls.count { it == "togglePlayPause" }, "calls: ${shell.controller.calls}")
+        }
+        onUi { shell.controller.update { it.copy(isPlaying = false, isLoading = true, isReconnecting = true) } }
+        assertTrue(ui.onAllNodes(hasText("Reconnecting…"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(), "nothing says what it waits for")
+        shot("reconnecting-bar")
     }
 
     /**

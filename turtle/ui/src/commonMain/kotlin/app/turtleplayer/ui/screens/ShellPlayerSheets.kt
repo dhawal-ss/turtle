@@ -28,6 +28,7 @@ import androidx.compose.ui.zIndex
 import app.turtleplayer.ui.components.ShellSnackbar
 import app.turtleplayer.ui.generated.resources.shell_col_move_down
 import app.turtleplayer.ui.generated.resources.shell_col_move_up
+import app.turtleplayer.ui.generated.resources.shell_np_offline_prepare
 import app.turtleplayer.ui.generated.resources.shell_np_queue_clear
 import app.turtleplayer.ui.generated.resources.shell_np_queue_cleared
 import app.turtleplayer.ui.generated.resources.shell_np_queue_removed
@@ -106,11 +107,23 @@ import app.turtleplayer.ui.generated.resources.shell_learn_off_song
 import app.turtleplayer.ui.generated.resources.shell_learn_on_song
 import app.turtleplayer.ui.generated.resources.shell_inf_from_here
 import app.turtleplayer.ui.generated.resources.shell_infinity_title
+import androidx.compose.ui.focus.onFocusChanged
+import app.turtleplayer.ui.generated.resources.shell_artist_item_more
+import app.turtleplayer.ui.generated.resources.shell_inf_artist_skipped
+import app.turtleplayer.ui.generated.resources.shell_inf_skip_artist
+import app.turtleplayer.ui.generated.resources.shell_queue_position
+import app.turtleplayer.ui.generated.resources.shell_inf_new_here
+import app.turtleplayer.ui.generated.resources.shell_inf_sooner
+import app.turtleplayer.ui.generated.resources.shell_inf_moved
+import app.turtleplayer.ui.generated.resources.shell_inf_starts
 import app.turtleplayer.ui.generated.resources.shell_np_add_to_playlist
 import app.turtleplayer.ui.generated.resources.shell_np_close
 import app.turtleplayer.ui.generated.resources.shell_np_connected
 import app.turtleplayer.ui.generated.resources.shell_np_devices_none
 import app.turtleplayer.ui.generated.resources.shell_np_devices_searching
+import app.turtleplayer.ui.generated.resources.shell_np_devices_empty
+import app.turtleplayer.ui.generated.resources.shell_np_devices_failed
+import app.turtleplayer.ui.generated.resources.shell_np_devices_retry
 import app.turtleplayer.ui.generated.resources.shell_np_disconnect
 import app.turtleplayer.ui.generated.resources.shell_np_download
 import app.turtleplayer.ui.generated.resources.shell_np_downloaded
@@ -156,6 +169,7 @@ import app.turtleplayer.ui.theme.Shell
 import app.turtleplayer.ui.theme.ShellMotion
 import com.metrolist.shared.api.lyrics.LyricsUtils
 import com.metrolist.shared.cast.CastConnectionStatus
+import com.metrolist.shared.cast.CastError
 import com.metrolist.shared.model.LyricsEntry
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.displayThumbnailUrl
@@ -227,6 +241,10 @@ internal fun ShellQueueList(
     var localOrder by remember { mutableStateOf<List<Int>?>(null) }
     var localFor by remember { mutableStateOf<List<SongItem>?>(null) }
     val shown = localOrder?.takeIf { localFor == queue && it.size == upcoming.size && it.toSet() == upcoming.toSet() } ?: upcoming
+    val latest = ShellInfinity.change
+    val change = remember(latest, queue, current, shown) {
+        latest?.takeIf { shown == upcoming && it.matches(queue, current) }
+    }?.takeIf { ShellInfinity.isActive(controller) }
     // Keyed by song id and its occurrence, not position, so rows below a removal or move keep their keys.
     val rowKeys = remember(shown, queue) {
         val seen = HashMap<String, Int>()
@@ -258,21 +276,32 @@ internal fun ShellQueueList(
         ShellSnackbar.show(message, undoText, onAction = undo.restore, onDismiss = undo.discard)
         return true
     }
-    // False when nothing moved: no reorder here, the same order, or the platform refused it.
-    fun commit(order: List<Int>): Boolean {
+    // False when nothing moved: no reorder here, the same order, or the platform refused it. [placed] is the
+    // queue index of the song the listener moved, which tuning the mix then leaves where they put it.
+    fun commit(order: List<Int>, placed: Int?): Boolean {
         val apply = editor?.reorder
-        if (apply == null || order == upcoming || !apply(played + order)) {
+        val live = controller.state.value
+        if (apply == null || order == upcoming || live.queue != queue || live.currentQueueIndex != current || !apply(played + order)) {
             localOrder = null
             return false
         }
         localOrder = order
         localFor = queue
+        placed?.let(queue::getOrNull)?.let { ShellInfinity.placed(it.id) }
         return true
     }
+
+    val nextSongs = remember(queue, upcoming) { upcoming.map(queue::get) }
+    val (stages, download) = rememberQueueDownloader()
+    // On a speaker, a TV or another device that plays it, what is stored here says nothing about what will play there.
+    val offline = rememberQueueOffline(nextSongs, stages, elsewhere = state.castState.isConnected || rememberPlaysThroughOwnDevices(), canDownload = download != null)
+    var reviewing by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val edgePx = with(LocalDensity.current) { 64.dp.toPx() }
     val reorder = remember(listState) { CollectionReorder(listState, scope) }
+    // The queue index of the row being dragged, which stays the same while the rows around it move.
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
     SideEffect {
         reorder.update(
             rowKeys,
@@ -281,10 +310,11 @@ internal fun ShellQueueList(
                 localFor = queue
             },
             {
+                draggedIndex = shown.getOrNull(rowKeys.indexOf(reorder.draggingKey))
                 localOrder = shown
                 localFor = queue
             },
-            { localOrder?.let(::commit) },
+            { localOrder?.let { commit(it, draggedIndex) } },
             edgePx,
         )
     }
@@ -316,6 +346,9 @@ internal fun ShellQueueList(
                     // FlowRow breaks lines on a weighted item's minimum width (its longest word), which kept
                     // Clear beside the title and squeezed the title onto two lines; its one-line width counts instead.
                     IndexLabel(stringResource(Res.string.shell_next_in_queue), Modifier.weight(1f).width(androidx.compose.foundation.layout.IntrinsicSize.Max))
+                    if (offline?.canStart == true && !reviewing && !isTv()) {
+                        GlyphButton(Glyphs.Download, stringResource(Res.string.shell_np_offline_prepare), { reviewing = true }, c.ink2, iconSize = 18.dp)
+                    }
                     if (editor != null && upcoming.isNotEmpty()) {
                         Text(
                             stringResource(Res.string.shell_np_queue_clear), style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = c.ink,
@@ -325,7 +358,34 @@ internal fun ShellQueueList(
                         )
                     }
                 }
+                if (change != null) {
+                    Text(stringResource(Res.string.shell_inf_starts, queue[change.first].title), style = Shell.type.bodySmall, color = c.accent)
+                    val order = change.sooner(current)
+                    val apply = editor?.reorder
+                    if (order != null && apply != null) {
+                        val moved = stringResource(Res.string.shell_inf_moved)
+                        Text(
+                            stringResource(Res.string.shell_inf_sooner), style = Shell.type.label, color = c.accent,
+                            modifier = Modifier.shellPressable({
+                                fun unchanged(expected: List<SongItem>): Boolean {
+                                    val live = controller.state.value
+                                    return live.currentQueueIndex == current && live.queue == expected && ShellInfinity.isActive(controller)
+                                }
+                                if (ShellInfinity.change !== change || !unchanged(queue) || !apply(order)) {
+                                    ShellSnackbar.show(moveFailedText)
+                                } else {
+                                    val expected = order.map(queue::get)
+                                    ShellSnackbar.show(moved, undoText, onAction = {
+                                        // A swap is its own inverse. Never undo over a newer edit or a skip.
+                                        if (!unchanged(expected) || !apply(order)) ShellSnackbar.show(moveFailedText)
+                                    })
+                                }
+                            }).padding(vertical = 12.dp, horizontal = 8.dp),
+                        )
+                    }
+                }
                 if (upcoming.isNotEmpty() && totalSec > 0) IndexLabel(pluralStringResource(Res.plurals.shell_np_queue_left, upcoming.size, upcoming.size, queueLength(totalSec)))
+                if (offline != null && (reviewing || !offline.canStart)) QueueOfflineLine(offline, reviewing, { reviewing = !reviewing }, stages, download)
             }
         }
         if (upcoming.isEmpty()) {
@@ -339,19 +399,41 @@ internal fun ShellQueueList(
             // Songs Turtle added for a reason the listener can turn down, as the label under them says.
             val why = whys[song.id]?.takeIf { it.canDismiss }
             val whyTitle = why?.let { whyText(it) }
+            val artist = song.artists.firstOrNull()
+            val artistId = artist?.id?.takeIf { it.isNotBlank() && artist.name.isNotBlank() && ShellInfinity.isActive(controller) && !ShellInfinity.skipping(it) }
+            val skipped = stringResource(Res.string.shell_inf_artist_skipped, artist?.name.orEmpty())
+            val up = stringResource(Res.string.shell_queue_position, position, shown.size)
+            val down = stringResource(Res.string.shell_queue_position, position + 2, shown.size)
             QueueRow(
-                song, playing = false, isPlaying = false,
+                song, playing = false, isPlaying = false, startsMix = change?.first == index,
+                // With nothing stored at all the line above says it for every song, so only a download shows on its row.
+                offlineNote = if (offline != null && (reviewing || !offline.connected) && offline.isMissing(song) && (!offline.canStart || song.id in stages)) offlineRowText(stages[song.id]) else null,
                 onClick = { controller.playQueueIndex(index) },
                 onRemove = if (editor != null) ({ remove(setOf(index), removedText) }) else null,
-                onMove = if (canReorder) ({ to: Int -> commit(shown.moved(position, to)) }) else null,
+                onMove = if (canReorder) ({ to: Int ->
+                    val moved = commit(shown.moved(position, to), index)
+                    ShellSnackbar.show(if (!moved) moveFailedText else if (to < position) up else down)
+                    moved
+                }) else null,
+                onSkipArtist = artistId?.let { id ->
+                    {
+                        if (ShellInfinity.isActive(controller) && controller.state.value.queue == queue && !ShellInfinity.skipping(id)) {
+                            ShellSnackbar.show(skipped, undoText, onAction = ShellInfinity.skipArtist(id))
+                        }
+                    }
+                },
                 // The snackbar is a polite live region, so screen readers hear the move too, or that it failed.
-                onPlayNext = if (canReorder && position > 0) ({ ShellSnackbar.show(if (commit(shown.moved(position, 0))) playsNextText else moveFailedText) }) else null,
+                onPlayNext = if (canReorder && position > 0) ({
+                    val moved = commit(shown.moved(position, 0), index)
+                    ShellSnackbar.show(if (moved) playsNextText else moveFailedText)
+                    moved
+                }) else null,
                 onArtist = song.artists.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { id -> { services.openArtist(id) } },
                 onAddToPlaylist = { services.addToPlaylist(song) },
                 onNotForReason = if (why != null && whyTitle != null) ({ ShellWhy.notForReason(controller, editor, why, whyTitle) }) else null,
                 position = position,
                 count = shown.size,
-                handle = if (canReorder) ({ ReorderHandle(key, reorder, position, shown.size) { from, to -> commit(shown.moved(from, to)) } }) else null,
+                handle = if (canReorder) ({ ReorderHandle(key, reorder, position, shown.size) { from, to -> commit(shown.moved(from, to), shown.getOrNull(from)) } }) else null,
                 modifier = if (dragging) Modifier.zIndex(1f).graphicsLayer { translationY = reorder.offsetOf(key) } else Modifier.animateItem(fadeInSpec = null),
             )
         }
@@ -369,14 +451,18 @@ private fun QueueRow(
     onClick: () -> Unit,
     onRemove: (() -> Boolean)?,
     modifier: Modifier = Modifier,
-    onMove: ((Int) -> Unit)? = null,
+    onMove: ((Int) -> Boolean)? = null,
     position: Int = 0,
     count: Int = 0,
     handle: (@Composable () -> Unit)? = null,
-    onPlayNext: (() -> Unit)? = null,
+    onPlayNext: (() -> Boolean)? = null,
     onArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onSkipArtist: (() -> Unit)? = null,
     onNotForReason: (() -> Unit)? = null,
+    startsMix: Boolean = false,
+    /** Set on a song that won't play without a connection, when the queue is showing which. */
+    offlineNote: String? = null,
 ) {
     val c = Shell.colors
     val (source, hovered) = rememberHover()
@@ -388,19 +474,23 @@ private fun QueueRow(
     val notForReasonLabel = stringResource(Res.string.shell_why_not_for_reason)
     // Long-press or right-click: the row's own menu, as song rows elsewhere have.
     var menu by remember { mutableStateOf(false) }
-    val hasMenu = onPlayNext != null || onArtist != null || onAddToPlaylist != null || onNotForReason != null
+    var focused by remember { mutableStateOf(false) }
+    val skipLabel = stringResource(Res.string.shell_inf_skip_artist, song.artists.firstOrNull()?.name.orEmpty())
+    val hasMenu = onSkipArtist != null || onPlayNext != null || onArtist != null || onAddToPlaylist != null || onNotForReason != null
     val openMenu: (() -> Unit)? = if (hasMenu) ({ menu = true }) else null
     // Screen readers can't drag or swipe: the same edits as custom actions.
     val actions = buildList {
-        if (onPlayNext != null) add(CustomAccessibilityAction(playNextLabel) { onPlayNext(); true })
+        if (onPlayNext != null) add(CustomAccessibilityAction(playNextLabel) { onPlayNext() })
+        if (onSkipArtist != null) add(CustomAccessibilityAction(skipLabel) { onSkipArtist(); true })
         if (onNotForReason != null) add(CustomAccessibilityAction(notForReasonLabel) { onNotForReason(); true })
         if (onRemove != null) add(CustomAccessibilityAction(removeLabel) { onRemove() })
-        if (onMove != null && position > 0) add(CustomAccessibilityAction(upLabel) { onMove(position - 1); true })
-        if (onMove != null && position < count - 1) add(CustomAccessibilityAction(downLabel) { onMove(position + 1); true })
+        if (onMove != null && position > 0) add(CustomAccessibilityAction(upLabel) { onMove(position - 1) })
+        if (onMove != null && position < count - 1) add(CustomAccessibilityAction(downLabel) { onMove(position + 1) })
     }
     SwipeToRemove(enabled = onRemove != null && !ShellPlatform.desktop, onRemove = { onRemove?.invoke() == true }, modifier = modifier) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(6.dp)).background(bg).hoverable(source)
+                .onFocusChanged { focused = it.hasFocus }
                 // The playing row pauses and resumes, so it says so rather than "activate".
                 .shellPressable(
                     onClick, label = song.title,
@@ -418,7 +508,12 @@ private fun QueueRow(
                 Text(song.title, style = Shell.type.label.copy(fontWeight = FontWeight.SemiBold), color = if (playing) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(song.artists.joinToString(", ") { it.name }, style = Shell.type.bodySmall, color = c.ink.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // Songs Turtle added say why (Infinity Mix, Smart Shuffle, radio, Turtle mixes), so steering is visible in Up next.
+                if (startsMix) IndexLabel(stringResource(Res.string.shell_inf_new_here), color = c.accent)
                 TurtleWhyLabel(song.id, Modifier.padding(top = 2.dp))
+                if (offlineNote != null) Text(offlineNote, style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (openMenu != null && ShellPlatform.desktop && (hovered || focused || menu)) {
+                GlyphButton(Glyphs.More, stringResource(Res.string.shell_artist_item_more, song.title), openMenu, c.ink2, iconSize = 18.dp)
             }
             if (playing && isPlaying) Equalizer(height = 12.dp, modifier = Modifier.padding(horizontal = 12.dp))
             if (onRemove != null) {
@@ -431,6 +526,9 @@ private fun QueueRow(
         if (hasMenu) {
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 onPlayNext?.let { QueueMenuItem(Glyphs.Next, playNextLabel) { menu = false; it() } }
+                if (onMove != null && position > 0) QueueMenuItem(Glyphs.ChevronUpDown, upLabel) { menu = false; onMove(position - 1) }
+                if (onMove != null && position < count - 1) QueueMenuItem(Glyphs.ChevronUpDown, downLabel) { menu = false; onMove(position + 1) }
+                onSkipArtist?.let { QueueMenuItem(Glyphs.Less, skipLabel) { menu = false; it() } }
                 onAddToPlaylist?.let { QueueMenuItem(Glyphs.Add, stringResource(Res.string.shell_np_add_to_playlist)) { menu = false; it() } }
                 onArtist?.let { QueueMenuItem(Glyphs.Artist, stringResource(Res.string.shell_np_go_to_artist)) { menu = false; it() } }
                 onNotForReason?.let { QueueMenuItem(Glyphs.Less, notForReasonLabel) { menu = false; it() } }
@@ -670,7 +768,9 @@ internal fun ShellSleepTimer(services: ShellPlayerServices, onDone: () -> Unit) 
 @Composable
 internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController, onOwnDevices: (() -> Unit)? = null) {
     val c = Shell.colors
-    DisposableEffect(controller) {
+    if (!controller.supportsCasting && onOwnDevices == null) return
+    var attempt by remember(controller) { mutableIntStateOf(0) }
+    if (controller.supportsCasting) DisposableEffect(controller, attempt) {
         controller.startCastDiscovery()
         onDispose { controller.stopCastDiscovery() }
     }
@@ -692,11 +792,12 @@ internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController
             Text(
                 stringResource(Res.string.shell_np_your_devices_off_hint),
                 style = Shell.type.bodySmall,
-                color = c.ink2.copy(alpha = 0.7f),
+                color = c.ink2,
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
             )
         }
     }
+    if (!controller.supportsCasting) return
     state.castDevices.forEach { device ->
         val active = cast.device?.id == device.id
         ActionRow(
@@ -706,13 +807,29 @@ internal fun ShellDevices(state: PlaybackUiState, controller: PlaybackController
             trailing = if (active && connected) stringResource(Res.string.shell_np_connected) else null,
         ) { if (active) controller.disconnectCast() else controller.castTo(device) }
     }
-    if (state.castDevices.isEmpty()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Equalizer(color = c.ink2, height = 10.dp)
-            Spacer(Modifier.width(12.dp))
-            Text(stringResource(Res.string.shell_np_devices_searching), style = Shell.type.bodySmall, color = c.ink2)
+    if (state.castDevices.isEmpty() && local) {
+        val failed = cast.error == CastError.DISCOVERY_FAILED
+        var waiting by remember(controller, attempt, failed) { mutableStateOf(!failed) }
+        LaunchedEffect(controller, attempt, failed) {
+            if (!failed) {
+                delay(10_000)
+                waiting = false
+            }
         }
-        Text(stringResource(Res.string.shell_np_devices_none), style = Shell.type.bodySmall, color = c.ink2.copy(alpha = 0.7f), modifier = Modifier.padding(horizontal = 12.dp))
+        if (waiting) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Equalizer(color = c.ink2, height = 10.dp)
+                Spacer(Modifier.width(12.dp))
+                Text(stringResource(Res.string.shell_np_devices_searching), style = Shell.type.bodySmall, color = c.ink2)
+            }
+        } else {
+            Text(
+                stringResource(if (failed) Res.string.shell_np_devices_failed else Res.string.shell_np_devices_empty),
+                style = Shell.type.body, color = c.ink, modifier = Modifier.padding(12.dp),
+            )
+            Text(stringResource(Res.string.shell_np_devices_none), style = Shell.type.bodySmall, color = c.ink2, modifier = Modifier.padding(horizontal = 12.dp))
+            ActionRow(null, stringResource(Res.string.shell_np_devices_retry), accent = true) { attempt++ }
+        }
     }
     if (connected) {
         ActionRow(Glyphs.Close, stringResource(Res.string.shell_np_disconnect)) { controller.disconnectCast() }

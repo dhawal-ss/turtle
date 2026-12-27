@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Up next in the queue: how many of its songs are stored on this device and play with no connection. -->
+    <plurals name="shell_np_offline_all">
+        <item quantity="one">Next song ready offline</item>
+        <item quantity="other">All %1$d songs ready offline</item>
+    </plurals>
+    <!-- %1$d songs are stored, of %2$d in the queue. -->
+    <plurals name="shell_np_offline_some">
+        <item quantity="one">%1$d of %2$d ready offline</item>
+        <item quantity="other">%1$d of %2$d ready offline</item>
+    </plurals>
+    <!-- The same two on a desktop, where the music may be playing on another device. -->
+    <plurals name="shell_np_offline_all_here">
+        <item quantity="one">Next song ready offline on this computer</item>
+        <item quantity="other">All %1$d songs ready offline on this computer</item>
+    </plurals>
+    <plurals name="shell_np_offline_some_here">
+        <item quantity="one">%1$d of %2$d ready offline on this computer</item>
+        <item quantity="other">%1$d of %2$d ready offline on this computer</item>
+    </plurals>
+    <!-- Nothing in the queue is stored yet. The button that opens this is a download arrow; its name is next. -->
+    <string name="shell_np_offline_zero">Nothing ready offline yet</string>
+    <string name="shell_np_offline_prepare">Get the queue ready for offline</string>
+    <plurals name="shell_np_offline_download_all">
+        <item quantity="one">Download it</item>
+        <item quantity="other">Download all\u00a0%1$d</item>
+    </plurals>
+    <!-- No connection, and nothing in the queue is stored. -->
+    <string name="shell_np_offline_none">You’re offline and nothing up next is on this device</string>
+    <!-- On a queue row: this song is not on the device. -->
+    <string name="shell_np_offline_row">Needs a connection</string>
+    <string name="shell_np_offline_row_waiting">Waiting to download</string>
+    <string name="shell_np_offline_row_running">Downloading</string>
+    <string name="shell_np_offline_row_paused">Download paused</string>
+    <string name="shell_np_offline_row_failed">Didn’t download</string>
+    <!-- What pressing "3 of 10 ready offline" does, for screen readers. -->
+    <string name="shell_np_offline_review">Show which songs need a connection</string>
+    <string name="shell_np_offline_review_close">Stop showing which songs need a connection</string>
+    <plurals name="shell_np_offline_download">
+        <item quantity="one">Download the other song</item>
+        <item quantity="other">Download the other\u00a0%1$d</item>
+    </plurals>
+</resources>

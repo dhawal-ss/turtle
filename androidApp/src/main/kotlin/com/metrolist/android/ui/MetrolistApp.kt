@@ -1207,7 +1207,8 @@ fun MetrolistApp(
                     }
 
                     LaunchedEffect(Unit) {
-                        playerBottomSheetState.snapTo(0.dp)
+                        // Turtle: a player that was open when Android rebuilt the screen stays open (HOOKS.md #104).
+                        playerBottomSheetState.startOffScreenUnlessOpen()
                     }
 
                     LaunchedEffect(incomingIntent) {

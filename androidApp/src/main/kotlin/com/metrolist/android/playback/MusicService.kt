@@ -145,6 +145,7 @@ import com.metrolist.shared.state.PodcastLibrary
 import com.metrolist.shared.state.PodcastPlaybackProgress
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
+import com.metrolist.shared.turtle.TurtleStalledSong
 import com.metrolist.shared.utils.normalizePlaybackTempo
 import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkRunner
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -435,6 +436,7 @@ class MusicService :
 
     val isQueueLoading: StateFlow<Boolean> get() = queueCoordinator.isQueueLoading
     val isReconnecting = MutableStateFlow(false)
+    private val offlineWait = TurtleOfflineWait()
     val isPlaybackLoading: StateFlow<Boolean> get() = queueCoordinator.isPlaybackLoading
     val queueTitle: StateFlow<String?> get() = queueCoordinator.queueTitle
 
@@ -1524,6 +1526,9 @@ class MusicService :
         transitions.observe(sleepTimerController)
         queueCoordinator.observeAutoLoadMore()
         serviceScope.launch {
+            TurtleStalledSong.watch(isReconnecting, PlaybackNetworkStateStore.state.map { it.connected }, ::leavesStalledSong)
+        }
+        serviceScope.launch {
             combine(
                 player.currentPosition
                     .map {
@@ -1651,7 +1656,9 @@ class MusicService :
             )
             return
         }
-        if (isCorruptCachedAudioFailure(player.currentPlaybackResource.value, failure.cause)) {
+        val broken = isCorruptCachedAudioFailure(player.currentPlaybackResource.value, failure.cause)
+        if (broken) {
+            audioCacheManager.markBroken(videoId)
             val removed = audioCacheManager.removeCorruptCache(videoId)
             PlaybackEventLog.warn(
                 PlaybackEventKind.RECOVERY,
@@ -1663,6 +1670,12 @@ class MusicService :
         }
         transitions.cancelAndroidCrossfade()
         transitions.cancelNextTrackPreload()
+        // Turtle: asked for again, the song now counts as not stored: it is streamed, or offline the queue goes on (HOOKS.md #105).
+        if (broken && !AndroidListenTogetherManager.isGuestPlaybackLocked && !AndroidDeviceConnect.manager.remote.isActive) {
+            player.finishInterruptedPlayback(failedPlaybackInstanceId, failure.playbackPositionMs)
+            player.skipToQueueItem(player.currentMediaItemIndex.value, failure.playbackPositionMs, resumePlayback = player.wantsPlayback)
+            return
+        }
         if (!PlaybackRecoveryPolicy.canRecover(failure)) {
             failure.cause?.let { cause ->
                 PlaybackErrorReporter.report(
@@ -2393,6 +2406,13 @@ class MusicService :
                 }
                 return false
             }
+            // Turtle: the network is back but doesn't work yet (HOOKS.md #103).
+            if (offlineWait.isRetry(request.requestId) &&
+                PlaybackNetworkRecovery.handles(PlaybackFailureClassifier.fromThrowable(playbackFailure))
+            ) {
+                waitForConnection(sessionId, request, lookUpFailed = true)
+                return false
+            }
             playbackFailure?.let { error ->
                 PlaybackErrorReporter.report(
                     error,
@@ -2474,8 +2494,63 @@ class MusicService :
         if (!isCurrentQueueRequest(sessionId, request)) return
         if (next != null && !AndroidListenTogetherManager.isGuestPlaybackLocked && !AndroidDeviceConnect.manager.remote.isActive) {
             player.skipToQueueItem(next, resumePlayback = player.wantsPlayback)
+        } else if (next == null) {
+            waitForConnection(sessionId, request)
         } else {
             player.pause()
+        }
+    }
+
+    /** Turtle: the song lost its connection halfway and stays silent, so the next stored one plays (HOOKS.md #107). */
+    private suspend fun leavesStalledSong() {
+        val song = player.currentSong.value ?: return
+        // Losing the place in an episode is worse than waiting for it.
+        if (song.isPodcast || repeatMode.value == Player.REPEAT_MODE_ONE || sleepTimerController.isStopAfterCurrentSong) return
+        val requestId = player.latestQueuePlaybackRequestId
+        val available = audioCacheManager.cachedSongIds(player.songQueue.value.mapTo(mutableSetOf()) { it.id })
+        val next =
+            nextOfflineQueueIndex(
+                player.songQueue.value,
+                player.currentMediaItemIndex.value,
+                repeatAll = repeatMode.value == Player.REPEAT_MODE_ALL,
+            ) { it.isLocal || it.id.startsWith("local_") || it.id in available } ?: return
+        if (requestId != player.latestQueuePlaybackRequestId || !isReconnecting.value || PlaybackNetworkStateStore.current.connected ||
+            AndroidListenTogetherManager.isGuestPlaybackLocked || AndroidDeviceConnect.manager.remote.isActive ||
+            castManager.state.value.isConnected
+        ) {
+            return
+        }
+        player.skipToQueueItem(next, resumePlayback = player.wantsPlayback)
+    }
+
+    // Turtle: waits for the connection instead of pausing at once (TurtleOfflineWait, HOOKS.md #103). A new command cancels this.
+    private suspend fun waitForConnection(
+        sessionId: Long,
+        request: QueuePlaybackRequest,
+        lookUpFailed: Boolean = false,
+    ) {
+        val remote = AndroidDeviceConnect.manager.remote
+
+        fun playsHere() = !AndroidListenTogetherManager.isGuestPlaybackLocked && !remote.isActive && !castManager.state.value.isConnected
+        if (!playsHere()) return player.pause()
+        isReconnecting.value = player.wantsPlayback
+        val returned =
+            try {
+                offlineWait.connectionReturned(
+                    request.requestId,
+                    combine(player.wantsPlaybackState, remote.state, castManager.state) { wanted, _, _ -> wanted && playsHere() },
+                    PlaybackNetworkStateStore.state.map { it.connected },
+                    lookUpFailed,
+                )
+            } finally {
+                isReconnecting.value = false
+            }
+        // Whoever took over meanwhile (another song, another device, the host of a session) is left alone.
+        if (!isCurrentQueueRequest(sessionId, request) || !playsHere() || !player.wantsPlayback) return
+        if (!returned) {
+            player.pause()
+        } else if (player.retryPendingQueuePlayback(request.positionMs, resumePlayback = true)) {
+            offlineWait.retriesAs(player.latestQueuePlaybackRequestId)
         }
     }
 

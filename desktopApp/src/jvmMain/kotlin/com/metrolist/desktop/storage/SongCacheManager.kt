@@ -317,7 +317,7 @@ object SongCacheManager {
     private fun cachedEntry(songId: String): CachedSongEntry? =
         _cachedSongs.value
             .find { it.songId == songId }
-            ?.takeIf { entry -> safeFile(entry.filePath)?.let { it.isFile && it.length() >= 1024L } == true }
+            ?.takeIf { entry -> safeFile(entry.filePath)?.let { it.isFile && it.length() >= 1024L && !isKnownBroken(it) } == true }
 
     suspend fun getCachedPlaybackResource(
         songId: String,
@@ -327,7 +327,7 @@ object SongCacheManager {
             synchronized(indexLock) {
                 val entry =
                     entriesById[songId]
-                        ?.takeIf { safeFile(it.filePath)?.let { file -> file.isFile && file.length() >= 1024L } == true }
+                        ?.takeIf { safeFile(it.filePath)?.let { file -> file.isFile && file.length() >= 1024L && !isKnownBroken(file) } == true }
                         ?: return@synchronized null
                 accessTimes.record(songId, System.currentTimeMillis())
                 _accessTimeRevision.value += 1L
