@@ -447,4 +447,7 @@ object DesktopDataMigration {
 }
 
 /** The desktop startup hook (HOOKS.md #70). Top level, so the upstream line is one plain call. */
-fun migrateDesktopDataAtStartup() = DesktopDataMigration.runAtStartup()
+fun migrateDesktopDataAtStartup() {
+    TurtleWindowsName.refreshAtStartup()
+    DesktopDataMigration.runAtStartup()
+}

@@ -8,6 +8,21 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
+## 0.1.5
+
+A small one, for Windows. The other apps are the same as 0.1.4 with a new number.
+
+- **The Windows taskbar says Turtle.** If you updated in the same folder as an older version, a
+  right-click on the taskbar icon could still say Metrolist. Windows remembers a program's name by
+  where it is and doesn't look again. Turtle now clears the old name when it starts.
+
+Things to know:
+
+- If the taskbar still shows the old name the first time, close Turtle and open it again. If that
+  doesn't help, please tell us.
+- Everything new in 0.1.4 is in here too, so have a look at those notes if you skipped it.
+- Intel Macs stay on 0.1.3.
+
 ## 0.1.4
 
 Mostly about what happens when the internet goes away.
