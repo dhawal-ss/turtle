@@ -8,6 +8,33 @@ If you're cutting a release: it needs a `## <version>` section here that matches
 checks it on every test run, and the section's text becomes the release notes. So write it for the
 people downloading, the way you'd tell a friend what's new ("How we write" in `turtle/AGENTS.md`).
 
+## 0.1.6
+
+For Windows again. The other apps are the same as 0.1.5 with a new number.
+
+- **Windows has an installer.** Get `Turtle-windows-x64-setup.exe`. It puts Turtle in the Start menu
+  and in Windows' list of installed apps, with a normal uninstall, and doesn't ask for admin rights.
+  Turtle still updates itself after that. The zip is still there if you'd rather have a folder you can
+  move around.
+- **Restart now works.** When an update was ready and you pressed Restart, the window could close while
+  Turtle kept running where you couldn't see it. Then the update couldn't go in, and you stayed on the
+  old version without being told. Turtle closes properly now, and gives up waiting after 15 seconds.
+
+Things to know:
+
+- On 0.1.3, 0.1.4 or 0.1.5, don't use the Restart button to get this one, because the old button can
+  still hang. Close Turtle with the X, wait ten seconds and open it again. If it's still the old
+  version, restart the computer, or end Turtle in Task Manager, and try once more.
+- Going from the zip to the installer keeps your library and settings. Install it, check that
+  everything is there, then delete the old folder. If you made your zip copy portable with
+  `portable.txt`, its data stays in that folder and the installed Turtle won't see it.
+- Uninstalling leaves your library and settings in `%LOCALAPPDATA%\TurtlePlayer`. Delete that folder if
+  you want them gone too.
+- Turtle isn't signed, so Windows may say it doesn't know the publisher. Windows Defender also blocked
+  the 0.1.5 zip on one of our computers. Its files scanned clean once unpacked, so we think that was a
+  false alarm. If Defender stops this version for you, please tell us.
+- Intel Macs stay on 0.1.3.
+
 ## 0.1.5
 
 A small one, for Windows. The other apps are the same as 0.1.4 with a new number.

@@ -348,7 +348,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows portable zip
+    name: Windows installer and zip
     needs: prepare
     if: needs.prepare.outputs.build == 'true'
     concurrency:
@@ -428,11 +428,20 @@ jobs:
         shell: pwsh
         run: ./turtle/scripts/name-windows-launcher.ps1 dist/Metrolist-Desktop-Windows.zip release-assets/Turtle-windows-x64.zip
 
-      - name: Keep the zip
+      # From that zip, so both carry the same files.
+      - name: Make the installer
+        shell: pwsh
+        run: ./turtle/scripts/make-windows-setup.ps1 release-assets/Turtle-windows-x64.zip release-assets
+
+      - name: Install, update and remove Turtle with it
+        shell: pwsh
+        run: ./turtle/scripts/try-windows-setup.ps1 release-assets/Turtle-windows-x64-setup.exe release-assets/Turtle-windows-x64.zip
+
+      - name: Keep both
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, the pair upstream's nightly.yml uses
         with:
           name: turtle-windows
-          path: release-assets/*.zip
+          path: release-assets/
           retention-days: 14
 
   # The unsigned IPA for iPhone and iPad, which the listener signs with a sideloading tool
@@ -683,7 +692,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           cp artifacts/turtle-android/androidApp-release.apk release-assets/
-          cp artifacts/turtle-windows/*.zip release-assets/
+          cp artifacts/turtle-windows/Turtle-windows-x64.zip artifacts/turtle-windows/Turtle-windows-x64-setup.exe release-assets/
           # The rest join when their job passed. The README's download buttons link to these names.
           optional() { # <artifact folder> <file name>
             if [[ -f "artifacts/$1/$2" ]]; then

@@ -122,7 +122,8 @@ The files a release carries. The README's download buttons link straight to thes
 | File | For | Built by job |
 | --- | --- | --- |
 | `androidApp-release.apk` | Android and Android TV | `android` |
-| `Turtle-windows-x64.zip` | Windows | `windows` |
+| `Turtle-windows-x64-setup.exe` | Windows, the installer | `windows` |
+| `Turtle-windows-x64.zip` | Windows, a folder to unzip anywhere. Also what every Windows copy updates from, installed ones too | `windows` |
 | `Turtle-macos-arm64.dmg` | macOS on Apple silicon, unsigned. Intel Macs had one up to 0.1.3 | `macos` |
 | `Turtle-linux-x64.AppImage` | Linux | `linux` |
 | `Turtle-ios.ipa` | iPhone and iPad, unsigned | `ios` |
@@ -255,8 +256,8 @@ releases are never offered as a Turtle update. Each copy is logged in
   library, history, settings or update cache. Device Connect and casting listen on local ports, so
   use those in one app at a time (not checked on a device).
 - Still shared with Metrolist: the `metrolist://` and `metrolist-auth://` link handlers (whichever app
-  started last owns them) and the installer registry key that upstream's manager uses. Turtle ships no
-  installer, so upstream's updater can't install; Turtle's own does (see [Updates](#updates)).
+  started last owns them) and the installer registry key that upstream's manager uses. Turtle's installer
+  doesn't use that key, so upstream's updater can't install; Turtle's own does (see [Updates](#updates)).
 - The window's taskbar identity is `Turtle.Desktop` (HOOKS.md #66), so Turtle and Metrolist group
   separately and media controls name Turtle.
 - Playlist covers referenced from the library database keep pointing at Metrolist's folder; they still
@@ -272,11 +273,11 @@ out), at start and then at most once an hour, and offers each version once.
 | Platform | What happens | Code |
 | --- | --- | --- |
 | Android, Android TV | Upstream's updater installs `androidApp-release.apk` in the app after checking GitHub's SHA-256 and Turtle's signing certificate. Turtle turns its automatic install on once per install, so after Android's one-time "install unknown apps" permission an update installs by itself when nothing is playing (Android 12+). Settings, Updates turns it off and the choice is kept | HOOKS.md #64, `PlatformUpdates.android.kt` |
-| Windows (zip), macOS (DMG), Linux (AppImage) | Turtle's own updater downloads this platform's file, refuses it unless its size and SHA-256 match GitHub's `digest`, unpacks it beside the install and swaps it in after Turtle quits ("Restart now" does it straight away). A failed swap puts the old copy back. Portable data (`.metrolist`, `portable.txt`) is kept | `TurtleSelfUpdate.kt`, `PlatformUpdates.desktop.kt` |
+| Windows (installed or unzipped), macOS (DMG), Linux (AppImage) | Turtle's own updater downloads this platform's file, refuses it unless its size and SHA-256 match GitHub's `digest`, unpacks it beside the install and swaps it in after Turtle quits ("Restart now" does it straight away). A failed swap puts the old copy back. Portable data (`.metrolist`, `portable.txt`) is kept | `TurtleSelfUpdate.kt`, `PlatformUpdates.desktop.kt` |
 | iPhone, iPad, and a desktop copy that can't update itself | A notice, once per version, with "Open releases" and "Not now" | `TurtleUpdateCheck.kt`, `ShellUpdateNotice.kt` |
 
 - A desktop copy updates itself only when it runs from a released package Turtle can write to: the
-  unzipped Windows folder (it has `install-manifest.json` and `app/`), an AppImage, or a `.app`
+  Windows folder, installed or unzipped (it has `install-manifest.json` and `app/`), an AppImage, or a `.app`
   bundle. A development run, a read-only folder, Windows or Linux on ARM, or a release without
   GitHub's digest gets the notice instead.
 - Turtle's desktop notice replaces upstream's "update available" snackbar: on first start it copies
@@ -290,8 +291,28 @@ out), at start and then at most once an hour, and offers each version once.
 - Tested: download checks, zip unpacking (including a zip that tries to write outside its folder),
   and the Windows swap and rollback with real PowerShell, on Windows. The AppImage swap has a test
   that runs only on Linux, and the macOS path (`hdiutil`, `ditto`) has not been run on a Mac.
-  Nothing has updated a real installed copy from a real release yet; do that with the first
-  release by installing a build made with `-PappVersion=0.0.1`.
+- Until 0.1.6, "Restart now" ended the program from inside the click, which could leave Turtle running
+  without a window, so the swap found its files in use. It now closes the way the window does
+  (`TurtleUiSlots.desktopQuit`) and is stopped after 15 seconds if that gets stuck. Tested on Windows on
+  27 Dec 2026 with whole packages: with an exit made to hang on purpose, 0.1.5 never ended, and the
+  fixed build ended after 15 seconds and updated.
+
+### The Windows installer
+
+`turtle/windows/Turtle.iss` (Inno Setup 6), built from the shipped zip by
+`turtle/scripts/make-windows-setup.ps1`, so both carry the same files.
+
+- It installs for one person without admin rights, in `%LOCALAPPDATA%\Programs\Turtle` unless they pick
+  another folder. Turtle can write there, so it updates itself from the zip like any other copy.
+- An installed Turtle uses the same data folder as an unzipped one, `%LOCALAPPDATA%\TurtlePlayer`, and
+  uninstalling leaves it alone.
+- Setup closes an open Turtle, a hidden one too, and drops an update that was waiting. It refuses a
+  folder that holds something else, because an update or an uninstall removes `app` and `runtime` whole.
+- `AppId` must never change. `TurtleWindowsInstall.kt` finds the "Installed apps" entry by it and
+  corrects the version there after Turtle has updated itself.
+- Not signed. Windows may warn about an unknown publisher until Turtle has a certificate.
+- `turtle/scripts/try-windows-setup.ps1` installs, opens, updates and removes it on GitHub's Windows
+  machine for every release, before the files are kept.
 
 ### Crash reporting (Sentry)
 
@@ -377,7 +398,7 @@ secret: Actions > Turtle builds > Run workflow. Each job attaches its app to the
 | --- | --- | --- |
 | Android phones and tablets | `Turtle-android.apk`, the benchmark build, signed with the runner's debug key | Sideload it. It will not install over a copy signed with another key; uninstall that first |
 | Android TV | The same APK: it has a TV launcher entry and banner | `adb install`, or a file manager on the TV. The Shell has a lean TV layout of its own (a rail of Playing, Home, Search, Library, Explore and Settings; three actions per page; a Now Playing that rests into a picture). What it leaves out and what was tested are in the 4 Dec 2026 readiness notes. Settings, Recommendations, TV layout forces it on any Android device |
-| Windows | `Turtle-windows-x64.zip` | Unzip and run. Carries a ready-made Java start-up cache (`app/turtle.aot`), made by opening the app once while packaging (`turtle/scripts/name-windows-launcher.ps1`). If that fails the workflow warns and the zip ships without it, which only makes Turtle open about a second slower |
+| Windows | `Turtle-windows-x64-setup.exe` and `Turtle-windows-x64.zip` | Install the first, or unzip the second and run it. Both carry a ready-made Java start-up cache (`app/turtle.aot`), made by opening the app once while packaging (`turtle/scripts/name-windows-launcher.ps1`). If that fails the workflow warns and the zip ships without it, which only makes Turtle open about a second slower |
 | macOS | `Turtle-macos-arm64.dmg` (Apple Silicon), unsigned | Open the DMG, drag the app out and open it. macOS blocks it the first time; System Settings, Privacy & Security, Open Anyway lets it through (since macOS 15 a right-click and Open no longer does) |
 | Linux | `Turtle-linux-x64.AppImage` | `chmod +x`, then run |
 | iOS | Nothing yet | The unsigned IPA builds on GitHub's Mac and a debug build starts on iPhone and iPad simulators (5 Dec); no device has run it; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
@@ -394,6 +415,5 @@ Turtle's own version, as a release does.
 | --- | --- |
 | Rename the desktop package itself (`packageName = "Metrolist"`) | About 20 upstream lines across packaging, and the hook budget has no room. The workflows rename what people see instead, after packaging: `turtle/scripts/name-windows-launcher.ps1` gives Windows `Turtle.exe`, and `turtle/scripts/name-mac-app.sh` with `mac-package-version.init.gradle` gives the Mac `Turtle.app`, "Turtle" in the menu bar and Dock, the launcher `Contents/MacOS/Turtle` and the id `app.turtleplayer.desktop` (the script edits the bundle's `Info.plist` and signs the bundle again, ad hoc as the build did). `turtle/scripts/name-linux-app.sh` does the same for the AppImage: launcher, menu entry, icon and window. `turtle/scripts/build-ios.sh` renames a copy of upstream's Xcode project, and stops if a name or a permission question still says Metrolist. Still upstream's name, on purpose: the folders and keys people's data is stored under, because renaming them would lose the data, and code names nobody sees |
 | Turtle's own link schemes and Discord app | Needs new upstream lines in the Android manifest, desktop registration and Discord configuration, plus a Discord application |
-| Windows installer | Upstream's `MetrolistManager` contract is Metrolist's; Turtle ships a portable zip, which updates itself (see [Updates](#updates)) |
 | Windows ARM64 and the GraalVM native x64 build | Upstream builds these with Blacksmith and extra toolchains; the JVM x64 zip covers the pilot |
 | iOS builds and updates | Sideloaded IPA only, not built yet; see [iOS: sideloaded IPA only](#ios-sideloaded-ipa-only) |
