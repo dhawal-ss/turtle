@@ -4,9 +4,11 @@ import app.turtleplayer.bridge.TurtleBridge
 import app.turtleplayer.bridge.TurtleSelfUpdate
 import app.turtleplayer.bridge.TurtleStartCache
 import app.turtleplayer.bridge.TurtleUpdateCheck
+import app.turtleplayer.bridge.TurtleWindowsInstall
 import app.turtleplayer.ui.screens.TurtleUpdateNotice
 import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.turtle.TurtleUiSlots
 import com.metrolist.shared.update.ReleaseVersion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -17,8 +19,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.system.exitProcess
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 
 internal actual fun startPlatformUpdates() = TurtleDesktopUpdates.start()
 
@@ -60,8 +65,11 @@ internal object TurtleDesktopUpdates {
             val installed = BuildConfig.APP_VERSION
             val installation = runCatching { TurtleSelfUpdate.installation() }.getOrNull()
             installation?.let { runCatching { resume(it, installed) } }
-            // A Windows folder unzipped in another time zone opens slowly until this has run once.
-            if (installation?.kind == TurtleSelfUpdate.Kind.WINDOWS_FOLDER) runCatching { TurtleStartCache.repair(installation.target) }
+            if (installation?.kind == TurtleSelfUpdate.Kind.WINDOWS_FOLDER) {
+                // A folder unzipped in another time zone opens slowly until this has run once.
+                runCatching { TurtleStartCache.repair(installation.target) }
+                runCatching { TurtleWindowsInstall.refresh(installation.target, installed) }
+            }
             val suffix = runCatching { TurtleSelfUpdate.fileSuffix() }.getOrNull() ?: return@launch
             while (isActive) {
                 try {
@@ -119,8 +127,24 @@ internal object TurtleDesktopUpdates {
         TurtleSelfUpdate.applyOnExit(installation, restartNow = false)
         TurtleUpdateNotice.restart = {
             TurtleSelfUpdate.applyOnExit(installation, restartNow = true)
-            // As upstream's own restartApp() on desktop.
-            exitProcess(0)
+            quitForUpdate(TurtleUiSlots.desktopQuit)
+        }
+    }
+
+    /**
+     * Ends Turtle so the update can go in. It has to be the app's own way of closing: ending the program
+     * straight from a click waits for the very thread that was clicked, so Turtle stayed behind without a
+     * window and kept its files in use. Should closing get stuck anyway, [end] stops Turtle after [patience].
+     */
+    internal fun quitForUpdate(
+        quit: (() -> Unit)?,
+        patience: Duration = 15.seconds,
+        end: () -> Unit = { Runtime.getRuntime().halt(0) },
+    ) {
+        thread(isDaemon = true, name = "TurtleRestart") {
+            if (quit == null || runCatching(quit).isFailure) thread(isDaemon = true) { exitProcess(0) }
+            Thread.sleep(patience.inWholeMilliseconds)
+            end()
         }
     }
 

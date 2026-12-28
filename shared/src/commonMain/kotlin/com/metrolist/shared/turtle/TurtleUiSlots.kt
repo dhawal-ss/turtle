@@ -51,6 +51,9 @@ object TurtleUiSlots {
     /** Desktop player services for Shell's panels (lyrics, queue edits, sleep timer); null on phones. */
     var desktopExtras: DesktopPlayerExtras? = null
 
+    /** Closes the desktop app the way its own window does: the window first, then what it plays and saves. Null on phones. */
+    var desktopQuit: (() -> Unit)? = null
+
     /** Shell's add-to-playlist sheet in place of upstream's chooser (phones); null keeps upstream's. */
     var playlistPicker: (@Composable (PlaylistPickerSlot) -> Unit)? = null
 
